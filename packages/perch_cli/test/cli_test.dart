@@ -156,6 +156,39 @@ void main() {
       });
     }
 
+    test('doctor with an extra argument exits 64, runner not called', () async {
+      final h = harness();
+      final code = await h.runCli(<String>['doctor', 'extra']);
+      expect(code, 64);
+      expect(h.err.toString(), isNotEmpty);
+      expect(h.calls, isEmpty);
+    });
+
+    group('C6b tolerant JSON extraction', () {
+      const preamble =
+          'Waiting for another flutter command to release the startup '
+          'lock...\n';
+      const json = '{"frameworkVersion":"3.50.0","channel":"stable"}';
+
+      test('non-JSON preamble before the JSON still succeeds', () async {
+        final h = harness(behavior: respondWith(0, '$preamble$json\n'));
+        final code = await h.runCli(<String>['doctor']);
+        expect(code, 0);
+        expect(h.out.toString(), contains('3.50.0'));
+        expectFlutterVersionCall(h);
+      });
+
+      test('trailing text after the JSON still succeeds', () async {
+        final h = harness(
+          behavior: respondWith(0, '$json\nSome trailing notice.\n'),
+        );
+        final code = await h.runCli(<String>['doctor']);
+        expect(code, 0);
+        expect(h.out.toString(), contains('3.50.0'));
+        expectFlutterVersionCall(h);
+      });
+    });
+
     for (final os in <String>['macos', 'linux', 'windows']) {
       test('C7 reports the host OS $os', () async {
         final h = harness(

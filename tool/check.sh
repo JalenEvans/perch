@@ -9,9 +9,17 @@
 # (${FVM_CACHE_PATH:-$HOME/fvm}/versions/<v>) and call its bin/flutter and
 # bin/dart directly. Nothing is pinned in the repo (no .fvmrc).
 #
-# Format policy: Dart 3.7 introduced the "tall" style, so formatting differs
-# between SDKs. The format check runs ONLY when the SDK's Dart is >= 3.7
-# (we format with the current toolchain); it is skipped on older SDKs.
+# Format policy: the format check runs ONLY when the SDK's Dart is >= 3.7 and
+# is skipped on older SDKs. The reason is formatter drift between SDK versions
+# (we format with the current toolchain, so older formatters would disagree).
+# It is NOT a style-version issue: the packages' language version (sdk
+# >=3.0.0) keeps the short style even on Flutter 3.50.
+#
+# FVM_CACHE_PATH: root of the FVM cache (default: $HOME/fvm). On Windows FVM
+# uses %LOCALAPPDATA%\fvm, so set FVM_CACHE_PATH there.
+#
+# Scope: this script does NOT build native code (no APK/iOS builds); it only
+# runs pub get, format, analyze and Dart/Flutter tests.
 set -euo pipefail
 
 if [[ $# -ne 1 ]]; then
@@ -30,7 +38,16 @@ if [[ ! -x "$FLUTTER" ]]; then
   exit 1
 fi
 
-DART_VERSION="$("$DART" --version 2>&1 | sed -E 's/.*version: ([0-9]+\.[0-9]+).*/\1/')"
+if ! DART_OUTPUT="$("$DART" --version 2>&1)"; then
+  echo "error: '$DART --version' failed:" >&2
+  echo "$DART_OUTPUT" >&2
+  exit 1
+fi
+DART_VERSION="$(printf '%s\n' "$DART_OUTPUT" | sed -nE 's/.*Dart SDK version: ([0-9]+\.[0-9]+).*/\1/p' | head -n1)"
+if [[ -z "$DART_VERSION" ]]; then
+  echo "error: could not parse Dart version from: $DART_OUTPUT" >&2
+  exit 1
+fi
 DART_MAJOR="${DART_VERSION%%.*}"
 DART_MINOR="${DART_VERSION##*.}"
 if (( DART_MAJOR > 3 || (DART_MAJOR == 3 && DART_MINOR >= 7) )); then
@@ -63,7 +80,7 @@ for rel in packages/perch_protocol packages/perch_cli apps/perch_shell; do
     step "$rel" "dart format (skipped: Dart $DART_VERSION < 3.7)"
   fi
 
-  if grep -q '^  flutter:' pubspec.yaml; then
+  if grep -Eq '^[[:space:]]+sdk:[[:space:]]*flutter([[:space:]]|$)' pubspec.yaml; then
     step "$rel" "flutter analyze"
     "$FLUTTER" analyze --fatal-infos
     if [[ -d test ]] && [[ -n "$(find test -name '*_test.dart' -print -quit)" ]]; then

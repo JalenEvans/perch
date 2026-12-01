@@ -138,12 +138,19 @@ Future<int> _doctor({
 }
 
 /// Returns the `frameworkVersion` string from [stdout], or null if [stdout]
-/// is not a JSON object with a string `frameworkVersion`.
+/// does not contain a JSON object with a string `frameworkVersion`.
+///
+/// Flutter can print non-JSON text around the object (for example a
+/// "Waiting for another flutter command to release the startup lock..."
+/// preamble), so only the span from the first `{` to the last `}` is decoded.
 String? _parseFrameworkVersion(Object? stdout) {
   if (stdout is! String) return null;
+  final start = stdout.indexOf('{');
+  final end = stdout.lastIndexOf('}');
+  if (start == -1 || end < start) return null;
   final Object? decoded;
   try {
-    decoded = jsonDecode(stdout);
+    decoded = jsonDecode(stdout.substring(start, end + 1));
   } on FormatException {
     return null;
   }

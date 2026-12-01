@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:perch_shell/src/perch_app.dart';
 import 'package:perch_shell/src/waiting_screen.dart';
 
 Widget wrap(Widget child) {
@@ -25,19 +26,43 @@ void main() {
         tester,
       ) async {
         final handle = tester.ensureSemantics();
-        await tester.pumpWidget(wrap(WaitingScreen(platformLabel: label)));
+        try {
+          await tester.pumpWidget(wrap(WaitingScreen(platformLabel: label)));
 
-        expect(
-          find.bySemanticsLabel(RegExp('waiting for connection')),
-          findsOneWidget,
-        );
-        expect(find.bySemanticsLabel(RegExp(label)), findsOneWidget);
-        expect(
-          find.bySemanticsLabel('Perch on $label: waiting for connection'),
-          findsOneWidget,
-        );
-        handle.dispose();
+          expect(
+            find.bySemanticsLabel(RegExp('waiting for connection')),
+            findsOneWidget,
+          );
+          expect(find.bySemanticsLabel(RegExp(label)), findsOneWidget);
+          expect(
+            find.bySemanticsLabel('Perch on $label: waiting for connection'),
+            findsOneWidget,
+          );
+        } finally {
+          handle.dispose();
+        }
       });
     }
+  });
+
+  group('app root smoke', () {
+    testWidgets('PerchApp with a label renders it without errors', (
+      tester,
+    ) async {
+      await tester.pumpWidget(const PerchApp(platformLabel: 'Android'));
+
+      expect(find.text('Waiting for connection'), findsOneWidget);
+      expect(find.text('Android'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('PerchApp without a label builds and shows the status', (
+      tester,
+    ) async {
+      await tester.pumpWidget(const PerchApp());
+
+      expect(find.text('Waiting for connection'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

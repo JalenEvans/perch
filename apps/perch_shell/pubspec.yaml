@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # Deliberately unused for now: keeps the shell resolving against the protocol
+  # on every SDK; the handshake lands in M2.
   perch_protocol:
     path: ../../packages/perch_protocol
 

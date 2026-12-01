@@ -88,6 +88,20 @@ void main() {
     });
   });
 
+  group('P4b VM number and unknown-key edge cases', () {
+    test('protocolVersion 1.0 (a double) is rejected', () {
+      final json = validJson()..['protocolVersion'] = 1.0;
+      expect(() => Hello.fromJson(json), protocolErrorOn('protocolVersion'));
+    });
+
+    test('unknown extra keys are ignored', () {
+      final json = validJson()
+        ..['futureField'] = 'x'
+        ..['another'] = <String, Object?>{'a': 1};
+      expect(Hello.fromJson(json), hello());
+    });
+  });
+
   group('P5 platform', () {
     test('unknown platform rejected', () {
       final json = validJson()..['platform'] = 'windows';
