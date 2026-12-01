@@ -69,6 +69,7 @@ Future<int> runAndroid(
   required StringSink out,
   required StringSink err,
   required Future<void>? terminate,
+  required Duration bannerTimeout,
 }) async {
   final usage = androidUsage(parser);
   final command = results.command;
@@ -109,7 +110,7 @@ Future<int> runAndroid(
       return removed == null ? exitProblem : exitOk;
     case 'run':
       expectArgs(0, '');
-      return _run(adb, starter, serial, out, err, terminate);
+      return _run(adb, starter, serial, out, err, terminate, bannerTimeout);
     case 'forward':
       expectArgs(2, ' <hostPort> <devicePort>');
       final hostPort = _port(rest[0], 'hostPort', usage);
@@ -146,6 +147,18 @@ Future<int> _ping(
     if (!inList || line.isEmpty || line.startsWith('*')) continue;
     final parts = line.split(RegExp(r'\s+'));
     if (parts.length >= 2 && parts[1] == 'device') ready.add(parts[0]);
+  }
+
+  // Without --serial, more than one ready device is ambiguous: every later
+  // adb call would fail with "more than one device/emulator".
+  if (serial == null && ready.length > 1) {
+    err
+      ..writeln('More than one Android device is ready: ${ready.join(', ')}.')
+      ..writeln(
+        'Pin one with `perch setup --serial <id>` '
+        '(or pass `perch android --serial <id> ...`).',
+      );
+    return exitProblem;
   }
 
   final found = serial == null
@@ -194,6 +207,9 @@ Future<int> _install(
   return exitOk;
 }
 
+String _describe(Duration d) =>
+    d.inMilliseconds % 1000 == 0 ? '${d.inSeconds}s' : '${d.inMilliseconds}ms';
+
 /// `adb shell run-as <shell package> <args>`.
 List<String> _runAs(List<String> args) =>
     <String>['shell', 'run-as', kShellPackage, ...args];
@@ -205,6 +221,7 @@ Future<int> _run(
   StringSink out,
   StringSink err,
   Future<void>? terminate,
+  Duration bannerTimeout,
 ) async {
   // Clear old logs so a stale VM service line can't be picked up, then
   // restart the shell so it boots the freshly pushed kernel.
@@ -227,10 +244,36 @@ Future<int> _run(
     return exitProblem;
   }
 
-  // Relay only the VM service line: the Flutter tool scrapes our stdout.
   var found = false;
   final done = Completer<int>();
-  unawaited(logcat.stderr.drain<void>());
+  Timer? bannerTimer;
+
+  // Ends the session once: records [code], optionally kills logcat.
+  void finish(int code, {required bool kill}) {
+    if (done.isCompleted) return;
+    bannerTimer?.cancel();
+    done.complete(code);
+    if (kill) logcat.kill();
+  }
+
+  // If the pushed kernel doesn't boot (e.g. built with another Flutter
+  // version), the banner never appears; don't hang the Flutter tool forever.
+  bannerTimer = Timer(bannerTimeout, () {
+    err
+      ..writeln(
+        'The Perch shell did not report a Dart VM service within '
+        '${_describe(bannerTimeout)}.',
+      )
+      ..writeln(
+        'The pushed kernel probably failed to boot. The project must use the '
+        "exact Flutter version the Perch shell was built with. Run "
+        '`perch android uninstall` to go back to the shell\'s own app.',
+      );
+    finish(exitProblem, kill: true);
+  });
+
+  // Relay only the VM service line: the Flutter tool scrapes our stdout.
+  unawaited(logcat.stderr.drain<void>().catchError((Object _) {}));
   final lines = logcat.stdout
       .transform(const Utf8Decoder(allowMalformed: true))
       .transform(const LineSplitter())
@@ -239,25 +282,24 @@ Future<int> _run(
       final uri = parseVmServiceLine(line);
       if (uri == null) return;
       found = true;
+      bannerTimer?.cancel();
       out.writeln('$vmServiceBanner $uri');
+    },
+    onError: (Object error) {
+      err.writeln('Lost the adb logcat stream: $error');
+      finish(exitProblem, kill: true);
     },
     onDone: () {
       if (done.isCompleted) return;
       if (!found) {
         err.writeln('adb logcat ended before the Dart VM service started.');
       }
-      done.complete(found ? exitOk : exitProblem);
+      finish(found ? exitOk : exitProblem, kill: false);
     },
   );
 
   // Terminating (Ctrl-C / SIGTERM from the Flutter tool) is a normal end.
-  unawaited(
-    terminate?.then((_) {
-      if (done.isCompleted) return;
-      done.complete(exitOk);
-      logcat.kill();
-    }),
-  );
+  unawaited(terminate?.then((_) => finish(exitOk, kill: true)));
 
   final code = await done.future;
   await lines.cancel();

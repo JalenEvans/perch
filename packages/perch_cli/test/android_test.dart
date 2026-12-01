@@ -24,6 +24,9 @@ class FakeProcess implements Process {
 
   void emit(String text) => _stdout.add(utf8.encode(text));
 
+  /// Makes the stdout stream emit an error event, as a broken pipe would.
+  void emitError(Object error) => _stdout.addError(error);
+
   /// Ends the stream and the process, as if adb logcat exited by itself.
   void finish([int code = 0]) {
     unawaited(_stdout.close());
@@ -89,7 +92,7 @@ class Rig {
         return process;
       };
 
-  Future<int> go(List<String> args) {
+  Future<int> go(List<String> args, {Duration? bannerTimeout}) {
     return run(
       args,
       runner: _runner,
@@ -98,6 +101,7 @@ class Rig {
       operatingSystem: 'macos',
       starter: _starter,
       terminate: terminate.future,
+      bannerTimeout: bannerTimeout,
     ).timeout(const Duration(seconds: 5));
   }
 
@@ -258,6 +262,37 @@ void main() {
       );
       expect(await rig.go(<String>['android', 'ping']), 1);
       expect('${rig.out}${rig.err}', isNotEmpty);
+    });
+  });
+
+  group('M2 ping with multiple devices', () {
+    const two = 'emu-1\tdevice\nR58M12345\tdevice\n';
+
+    test('two ready devices and no --serial: exit 1, err mentions --serial',
+        () async {
+      final rig = Rig(handler: (_) => devices(two));
+      expect(await rig.go(<String>['android', 'ping']), 1);
+      expect(rig.err.toString(), contains('--serial'));
+    });
+
+    test('two ready devices with a matching --serial: exit 0', () async {
+      final rig = Rig(handler: (_) => devices(two));
+      expect(
+        await rig.go(<String>['android', '--serial', 'R58M12345', 'ping']),
+        0,
+      );
+    });
+
+    test('one ready device and no --serial: still exit 0', () async {
+      final rig = Rig(handler: (_) => devices('emu-1\tdevice\n'));
+      expect(await rig.go(<String>['android', 'ping']), 0);
+    });
+
+    test('one ready plus one offline device and no --serial: exit 0', () async {
+      final rig = Rig(
+        handler: (_) => devices('emu-1\tdevice\nR58M12345\toffline\n'),
+      );
+      expect(await rig.go(<String>['android', 'ping']), 0);
     });
   });
 
@@ -502,6 +537,84 @@ void main() {
       expect(await done, 0);
       expect(rig.process.killed, isTrue);
       expect(rig.outLines, isEmpty);
+    });
+  });
+
+  group('M2 banner timeout', () {
+    const short = Duration(milliseconds: 50);
+
+    test('no banner within the timeout: exit 1, hint on err, logcat killed',
+        () async {
+      final rig = Rig();
+      // Logcat never emits the banner and never closes.
+      final code =
+          await rig.go(<String>['android', 'run'], bannerTimeout: short);
+
+      expect(code, 1);
+      expect(rig.err.toString(), contains('perch android uninstall'));
+      expect(rig.process.killed, isTrue);
+      expect(rig.outLines, isEmpty);
+    });
+
+    test('banner before the timeout: the timeout does not fire', () async {
+      final rig = Rig();
+      var completed = false;
+      final done =
+          rig.go(<String>['android', 'run'], bannerTimeout: short).then((c) {
+        completed = true;
+        return c;
+      });
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('$_vmLine http://127.0.0.1:9/t=/\n');
+      await until(() => rig.outLines.isNotEmpty);
+
+      // Wait well past the timeout.
+      await Future<void>.delayed(short * 4);
+      expect(completed, isFalse);
+      expect(rig.process.killed, isFalse);
+      expect(rig.err.toString(), isEmpty);
+
+      rig.process.finish();
+      expect(await done, 0);
+      expect(rig.err.toString(), isEmpty);
+    });
+
+    test('banner before the timeout: terminate still exits 0', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run'], bannerTimeout: short);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('$_vmLine http://127.0.0.1:9/t=/\n');
+      await until(() => rig.outLines.isNotEmpty);
+      await Future<void>.delayed(short * 3);
+      rig.terminate.complete();
+
+      expect(await done, 0);
+      expect(rig.process.killed, isTrue);
+    });
+  });
+
+  group('M2 logcat stream error', () {
+    test('a stdout error exits 1 and kills logcat, without throwing', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emitError(const SocketException('broken pipe'));
+
+      expect(await done, 1);
+      expect(rig.process.killed, isTrue);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('an error after a relayed banner still exits 1', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('$_vmLine http://127.0.0.1:9/t=/\n');
+      await until(() => rig.outLines.isNotEmpty);
+      rig.process.emitError(const SocketException('broken pipe'));
+
+      expect(await done, 1);
+      expect(rig.process.killed, isTrue);
     });
   });
 

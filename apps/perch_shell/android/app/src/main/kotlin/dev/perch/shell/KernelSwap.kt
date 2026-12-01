@@ -38,8 +38,10 @@ object KernelSwap {
         val loader = FlutterInjector.instance().flutterLoader()
 
         // Run the loader now (later calls are no-ops) so extraction is
-        // finished before we touch the file. Passing null args matches a
-        // normal launcher start, which has no extra engine flags.
+        // finished before we touch the file. Because we initialize first with
+        // null args, any engine flags carried by the launch intent are
+        // currently ignored (the engine's own later call is a no-op).
+        // TODO: pass the intent's engine flags here once launches carry them.
         loader.startInitialization(appContext)
         loader.ensureInitializationComplete(appContext, null)
 
@@ -56,14 +58,17 @@ object KernelSwap {
         }
 
         // The CLI pushes to /data/local/tmp, then `run-as dev.perch.shell cp`s
-        // it here (amendment A-001): adb shell can't write the app's external
-        // files dir on API 30. Resolves to /data/user/0/dev.perch.shell/files.
+        // it here, because adb shell can't write the app's external files dir
+        // on API 30. Resolves to /data/user/0/dev.perch.shell/files.
         val pushed = File(appContext.filesDir, "perch/$KERNEL")
 
         try {
             if (pushed.isFile) {
-                replaceAtomically(target) { tmp -> pushed.copyTo(tmp, overwrite = true) }
+                // Marker first: if we die after it but before the swap, the
+                // next launch just does a harmless restore. The other order
+                // could leave a swapped kernel with no marker to undo it.
                 marker.createNewFile()
+                replaceAtomically(target) { tmp -> pushed.copyTo(tmp, overwrite = true) }
                 Log.i(TAG, "Swapped kernel: ${pushed.path} -> ${target.path}")
             } else if (marker.exists()) {
                 // A previous launch swapped the kernel; restore the APK's copy.

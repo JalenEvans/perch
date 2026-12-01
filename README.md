@@ -5,7 +5,7 @@ starts with the **Perch Dev Client**, a prebuilt shell app that loads your
 Flutter code over the network using JIT on Android and iOS, so you can iterate
 on a device without a cable or a native rebuild.
 
-> **Status:** early skeleton. Nothing here is functional yet.
+> **Status:** early skeleton. Only the Android flow below works so far.
 
 ## Layout
 
@@ -29,6 +29,56 @@ committed.
   native template per SDK) are planned for milestone 2
 - Android 11 (API 30)+
 - iOS 15+
+
+## Try it (Android, Flutter 3.50.0)
+
+Verified on an API 30 emulator.
+
+1. Build and install the shell:
+
+   ```sh
+   cd apps/perch_shell && flutter build apk --debug && adb install -r build/app/outputs/flutter-apk/app-debug.apk
+   ```
+
+2. Get a `perch` binary, either compiled:
+
+   ```sh
+   dart compile exe packages/perch_cli/bin/perch.dart -o <dir>/perch
+   ```
+
+   or on your PATH via `dart pub global activate --source path packages/perch_cli`.
+
+3. Register the device:
+
+   ```sh
+   perch setup [--serial <adb-serial>] [--perch-command <path-to-perch>]
+   ```
+
+   This enables Flutter's custom-devices feature and registers the `perch`
+   device. `perch setup --print` shows the JSON. To undo:
+   `flutter custom-devices delete -d perch` and
+   `flutter config --no-enable-custom-devices`.
+
+4. In your project (same Flutter version as the shell, currently exactly
+   3.50.0), run `flutter run -d perch`. Hot reload (`r`) and hot restart (`R`)
+   work. `flutter run` prints the DevTools URL, but DevTools isn't verified yet.
+
+The custom device calls `perch android ping|install|uninstall|run|forward` as its
+hooks.
+
+Limitations:
+
+- adb is required (USB or emulator; wireless adb should work but is unverified).
+- The project must use the shell's exact Flutter version.
+- Plugins not compiled into the shell aren't available.
+- App `print()` output isn't shown in `flutter run` yet.
+- Running `perch setup` twice adds a duplicate entry.
+- Use one adb device at a time, or pass `--serial` to `perch setup`.
+- iOS isn't supported yet.
+
+Recovery: if the shell shows a blank screen or crashes after a Flutter/shell
+upgrade or a bad push, run `perch android uninstall` (or clear the shell's app
+data). The pushed kernel survives `adb install -r`.
 
 ## Development
 

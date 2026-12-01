@@ -26,6 +26,8 @@ export 'src/vm_service.dart' show parseVmServiceLine;
 /// The version of the `perch` CLI.
 const String perchVersion = '0.1.0';
 
+const Duration _defaultBannerTimeout = Duration(seconds: 60);
+
 /// Runs the `perch` CLI with [args] and returns the process exit code.
 ///
 /// Returns 0 on success, 64 on a usage error and 1 on a runtime problem.
@@ -36,6 +38,9 @@ const String perchVersion = '0.1.0';
 /// [Process.start]. Long-running commands (`android run`, `android forward`)
 /// finish cleanly when [terminate] completes; without it, `android forward`
 /// returns as soon as the forward is in place.
+///
+/// `android run` exits 1 if the shell prints no VM service banner within
+/// [bannerTimeout] (60 seconds when null).
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -44,6 +49,7 @@ Future<int> run(
   required String operatingSystem,
   ProcessStarter? starter,
   Future<void>? terminate,
+  Duration? bannerTimeout,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -94,6 +100,7 @@ Future<int> run(
           out: out,
           err: err,
           terminate: terminate,
+          bannerTimeout: bannerTimeout ?? _defaultBannerTimeout,
         );
       case 'setup':
         return await runSetup(
