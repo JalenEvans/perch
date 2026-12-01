@@ -1,18 +1,26 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 
+import 'src/waiting_screen.dart';
+
 void main() {
-  runApp(const PerchPlaceholder());
+  runApp(
+    WidgetsApp(
+      color: const Color(0xFF121212),
+      builder: (BuildContext context, Widget? child) =>
+          WaitingScreen(platformLabel: _platformLabel(defaultTargetPlatform)),
+    ),
+  );
 }
 
-/// Placeholder root widget; the real UI replaces this in a later chunk.
-class PerchPlaceholder extends StatelessWidget {
-  const PerchPlaceholder({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return const Directionality(
-      textDirection: TextDirection.ltr,
-      child: Center(child: Text('Perch')),
-    );
+String _platformLabel(TargetPlatform platform) {
+  switch (platform) {
+    case TargetPlatform.android:
+      return 'Android';
+    case TargetPlatform.iOS:
+      return 'iOS';
+    default:
+      return platform.name;
   }
 }
