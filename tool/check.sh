@@ -66,8 +66,12 @@ for rel in packages/perch_protocol packages/perch_cli apps/perch_shell; do
   if grep -q '^  flutter:' pubspec.yaml; then
     step "$rel" "flutter analyze"
     "$FLUTTER" analyze --fatal-infos
-    step "$rel" "flutter test"
-    "$FLUTTER" test
+    if [[ -d test ]] && [[ -n "$(find test -name '*_test.dart' -print -quit)" ]]; then
+      step "$rel" "flutter test"
+      "$FLUTTER" test
+    else
+      step "$rel" "flutter test (skipped: no *_test.dart files)"
+    fi
   else
     step "$rel" "dart analyze"
     "$DART" analyze --fatal-infos
