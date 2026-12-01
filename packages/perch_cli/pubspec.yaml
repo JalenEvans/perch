@@ -1,0 +1,19 @@
+name: perch_cli
+description: Command-line tool for Perch, the wireless dev client for Flutter.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: '>=3.0.0 <4.0.0'
+
+executables:
+  perch: perch
+
+dependencies:
+  args: ^2.4.0
+  perch_protocol:
+    path: ../perch_protocol
+
+dev_dependencies:
+  lints: ^2.1.0
+  test: ^1.24.0
