@@ -153,6 +153,7 @@ Future<int> runAndroid(
         out,
         err,
         host: host,
+        serial: serial,
         autoShell: !(command['no-auto-shell'] as bool),
       );
     case 'uninstall':
@@ -246,6 +247,7 @@ Future<int> _install(
   StringSink out,
   StringSink err, {
   required ShellHost host,
+  required String? serial,
   required bool autoShell,
 }) async {
   // Only the kernel is pushed: the shell's own snapshots match its engine.
@@ -258,7 +260,12 @@ Future<int> _install(
 
   // The kernel only boots on a shell built from the same engine, so make
   // sure the installed shell matches the project's Flutter SDK first.
-  if (!await _ensureMatchingShell(adb, host, autoShell: autoShell)) {
+  if (!await _ensureMatchingShell(
+    adb,
+    host,
+    serial: serial,
+    autoShell: autoShell,
+  )) {
     return exitProblem;
   }
 
@@ -287,6 +294,7 @@ Future<int> _install(
 Future<bool> _ensureMatchingShell(
   _Adb adb,
   ShellHost host, {
+  required String? serial,
   required bool autoShell,
 }) async {
   final sdk = await resolveFlutterSdk(host);
@@ -312,20 +320,40 @@ Future<bool> _ensureMatchingShell(
   if (!autoShell) {
     final cacheRoot = host.resolveCacheRoot();
     if (cacheRoot == null) return false;
+    final apk = shellApkPath(cacheRoot, sdk.engineRev12);
     host.err
       ..writeln(have)
       ..writeln(want)
-      ..writeln('To fix it, run `perch shell build`, then '
-          '`adb install -r ${shellApkPath(cacheRoot, sdk.engineRev12)}`.');
+      ..writeln('To fix it, run `perch shell build`, then `adb install $apk`.')
+      ..writeln(
+        'If that fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE (a shell '
+        'signed with a different debug key), run '
+        '`adb uninstall $kShellPackage` first.',
+      );
     return false;
   }
 
   host.out
     ..writeln(have)
     ..writeln(want);
+  // Build (or reuse) the new shell before touching the device, so a failed
+  // build never leaves the device without a shell.
   final apk = await ensureShellApk(host, sdk);
   if (apk == null) return false;
-  if (await adb(<String>['install', '-r', apk]) == null) return false;
+
+  // Shells built by other Flutter/AGP versions may be signed with a
+  // different debug key, so `install -r` would fail with
+  // INSTALL_FAILED_UPDATE_INCOMPATIBLE. Uninstall first; that fails
+  // harmlessly when no shell is installed, so its result is ignored.
+  try {
+    await host.runner(
+      'adb',
+      adbArgs(<String>['uninstall', kShellPackage], serial: serial),
+    );
+  } on ProcessException {
+    // adb itself is missing; the install below reports it.
+  }
+  if (await adb(<String>['install', apk]) == null) return false;
   host.out.writeln('Installed the Perch shell from $apk');
   return true;
 }

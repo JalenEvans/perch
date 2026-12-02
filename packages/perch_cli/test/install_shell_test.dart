@@ -33,8 +33,13 @@ List<String> dumpsysCall({String? serial}) => adbArgs(
       serial: serial,
     );
 
+/// Signatures differ between shells built by different Flutter/AGP versions,
+/// so a replacement is uninstall + a plain install (never `install -r`).
+List<String> uninstallCall({String? serial}) =>
+    adbArgs(<String>['uninstall', kShellPackage], serial: serial);
+
 List<String> installCall(String apk, {String? serial}) =>
-    adbArgs(<String>['install', '-r', apk], serial: serial);
+    adbArgs(<String>['install', apk], serial: serial);
 
 /// The existing kernel push flow, as run after any shell (re)install.
 List<List<String>> kernelFlow(Directory dir, {String? serial}) {
@@ -100,7 +105,7 @@ void main() {
       ]);
     });
 
-    test('mismatch with a cached apk: install -r, then the kernel flow',
+    test('mismatch with a cached apk: uninstall, install, then the kernel flow',
         () async {
       final rig = await ShellRig.create(handler: respond(stale));
       rig.putApk();
@@ -109,22 +114,27 @@ void main() {
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(),
+        uninstallCall(),
         installCall(rig.apkPath),
         ...kernelFlow(dir),
       ]);
       expect(rig.builds, isEmpty, reason: 'cache hit means no build');
     });
 
-    test('mismatch without a cache: builds the shell, then installs it',
+    test('mismatch without a cache: builds the shell, then replaces it',
         () async {
       late ShellRig rig;
       int? buildsAtInstall;
+      int? buildsAtUninstall;
       rig = await ShellRig.create(
         handler: respond(
           stale,
           other: (call) {
             if (call.arguments.contains('install')) {
               buildsAtInstall = rig.builds.length;
+            }
+            if (call.arguments.contains('uninstall')) {
+              buildsAtUninstall = rig.builds.length;
             }
             return null;
           },
@@ -138,8 +148,14 @@ void main() {
       expect(
           rig.builds[1].arguments.take(2).toList(), <String>['build', 'apk']);
       expect(buildsAtInstall, 2, reason: 'build finishes before adb install');
+      expect(
+        buildsAtUninstall,
+        2,
+        reason: 'never uninstall the old shell before the new one is built',
+      );
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(),
+        uninstallCall(),
         installCall(rig.apkPath),
         ...kernelFlow(dir),
       ]);
@@ -153,6 +169,7 @@ void main() {
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(),
+        uninstallCall(),
         installCall(rig.apkPath),
         ...kernelFlow(dir),
       ]);
@@ -166,7 +183,8 @@ void main() {
       final dir = await bundleDir();
 
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
-      expect(rig.runnerArgs[1], installCall(rig.apkPath));
+      expect(rig.runnerArgs[1], uninstallCall());
+      expect(rig.runnerArgs[2], installCall(rig.apkPath));
     });
 
     test('the project SDK falls back to `which flutter`', () async {
@@ -263,9 +281,65 @@ void main() {
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(),
+        uninstallCall(),
         installCall(rig.apkPath),
       ]);
       expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('a failed uninstall (e.g. not installed) is ignored', () async {
+      final rig = await ShellRig.create(
+        handler: respond(
+          stale,
+          other: (call) => call.arguments.contains('uninstall')
+              ? failed(1, 'Failure [DELETE_FAILED_INTERNAL_ERROR]')
+              : null,
+        ),
+      );
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        uninstallCall(),
+        installCall(rig.apkPath),
+        ...kernelFlow(dir),
+      ]);
+    });
+
+    test('a failed uninstall still lets a failing install exit 1', () async {
+      final rig = await ShellRig.create(
+        handler: respond(
+          stale,
+          other: (call) => call.arguments.contains('uninstall') ||
+                  call.arguments.contains('install')
+              ? failed()
+              : null,
+        ),
+      );
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        uninstallCall(),
+        installCall(rig.apkPath),
+      ]);
+    });
+
+    test('the replacement is a plain install: no -r anywhere', () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs.expand((a) => a), isNot(contains('-r')));
+      expect(
+        rig.runnerArgs.where((a) => a.contains('install')).single,
+        <String>['install', rig.apkPath],
+      );
     });
 
     test('shell build failure: exit 1, no install and no push', () async {
@@ -296,7 +370,7 @@ void main() {
         expect(code, 1);
         final message = rig.err.toString();
         expect(message, contains('perch shell build'));
-        expect(message, contains('adb install -r'));
+        expect(message, contains('adb install'));
         expect(message, contains(rig.apkPath));
         expect(rig.runnerArgs, <List<String>>[dumpsysCall()]);
         expect(rig.builds, isEmpty);
@@ -343,7 +417,7 @@ void main() {
       ]);
     });
 
-    test('--serial applies to dumpsys, install -r and the kernel push',
+    test('--serial applies to dumpsys, uninstall, install and the kernel push',
         () async {
       final rig = await ShellRig.create(handler: respond(stale));
       rig.putApk();
@@ -355,6 +429,7 @@ void main() {
       expect(code, 0);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(serial: 'emu-1'),
+        uninstallCall(serial: 'emu-1'),
         installCall(rig.apkPath, serial: 'emu-1'),
         ...kernelFlow(dir, serial: 'emu-1'),
       ]);
