@@ -427,6 +427,11 @@ Future<int> _install(
     return exitProblem;
   }
 
+  if (isPubWorkspaceMember(projectDir)) {
+    reportPubWorkspace(projectDir, err);
+    return exitProblem;
+  }
+
   final app = target();
   if (app == null) return exitProblem;
   final package = app.package;
@@ -791,12 +796,12 @@ Future<String?> _ensureMatchingShell(
 
 /// Makes sure the project's own app on the device is the project shell
 /// build for the project's current native code, SDK engine and [flavor],
-/// (re)installing it with `adb install -r` (which keeps the app's data) if
-/// not.
+/// (re)installing it with `adb install -r -d` (which keeps the app's data)
+/// if not, also over an app that isn't a perch build.
 ///
-/// The app is never uninstalled: when the installed app is not a perch
-/// project build, or `install -r` is refused because of a different
-/// signing key, this stops and tells the user to run `adb uninstall`.
+/// The app is never uninstalled: when the install is refused because of a
+/// different signing key, this stops and tells the user to run
+/// `adb uninstall`.
 ///
 /// Returns the versionName now on the device (the kernel's stamp), or null
 /// after writing a message.
@@ -826,31 +831,26 @@ Future<String?> _ensureMatchingProjectShell(
   final dump = await adb(<String>['shell', 'dumpsys', 'package', package]);
   if (dump == null) return null;
   final versionName = parseShellVersionName('${dump.stdout}');
-  if (versionName != null) {
-    final installed = parseProjectBuildId(versionName);
-    if (installed == null) {
-      host.err
-        ..writeln(
-          '$package is installed on the device, but it is not a Perch project '
-          'shell build (its version is $versionName).',
-        )
-        ..writeln(
-          'perch never uninstalls your app, since that erases its data. To '
-          'use the project shell, run `$adbUninstall` yourself, then try '
-          'again.',
-        );
-      return null;
-    }
-    if (installed.engineRev12 == sdk.engineRev12 &&
-        installed.fingerprint == plan.fingerprint.fp8) {
-      return versionName;
-    }
+  final installed =
+      versionName == null ? null : parseProjectBuildId(versionName);
+  if (installed != null &&
+      installed.engineRev12 == sdk.engineRev12 &&
+      installed.fingerprint == plan.fingerprint.fp8) {
+    return versionName;
   }
 
-  final have = versionName == null
-      ? 'The project shell ($package) is not installed on the device.'
-      : 'The installed project shell ($versionName) was built from other '
-          'native code, for another Flutter engine or by another perch.';
+  final String have;
+  if (versionName == null) {
+    have = 'The project shell ($package) is not installed on the device.';
+  } else if (installed == null) {
+    // E.g. a normal `flutter run` debug build: replaced in place below,
+    // which keeps its data.
+    have = '$package on the device ($versionName) is not a Perch project '
+        'shell build; it is replaced in place, keeping its data.';
+  } else {
+    have = 'The installed project shell ($versionName) was built from other '
+        'native code, for another Flutter engine or by another perch.';
+  }
   final want = 'It needs ${plan.buildName} '
       '(Flutter ${sdk.version}, engine ${sdk.engineRev12}).';
 
@@ -861,7 +861,7 @@ Future<String?> _ensureMatchingProjectShell(
       ..writeln(want)
       ..writeln(
         'To fix it, run `perch shell build --shell project$flavorArg`, then '
-        '`adb install -r ${plan.apk}`.',
+        '`adb install -r -d ${plan.apk}` (it keeps the app\'s data).',
       );
     return null;
   }
@@ -879,11 +879,14 @@ Future<String?> _ensureMatchingProjectShell(
   );
   if (apk == null) return null;
 
+  // -r keeps the app's data; -d allows a lower versionCode than the
+  // installed app's (e.g. the user's own build), which only the same
+  // signing key can replace anyway.
   final ProcessResult result;
   try {
     result = await host.runner(
       'adb',
-      adbArgs(<String>['install', '-r', apk], serial: serial),
+      adbArgs(<String>['install', '-r', '-d', apk], serial: serial),
     );
   } on ProcessException catch (e) {
     host.err.writeln(
@@ -907,7 +910,7 @@ Future<String?> _ensureMatchingProjectShell(
         );
     } else {
       host.err.writeln(
-        '`adb install -r $apk` failed with exit code ${result.exitCode}.',
+        '`adb install -r -d $apk` failed with exit code ${result.exitCode}.',
       );
       if (output.isNotEmpty) host.err.writeln(output);
     }

@@ -46,6 +46,18 @@ void main() {
       'android/build/reports/x.html',
       'android/app/build',
       'android/app/build/outputs/apk/debug/app-debug.apk',
+      // Native tool caches and IDE files shared with the native fingerprint.
+      'android/.kotlin/sessions/1.salive',
+      'android/app/.kotlin/errors/x.log',
+      'android/.cxx/Debug/abc/build.ninja',
+      'android/app/.cxx/Debug/abc/build.ninja',
+      'android/captures/x.hprof',
+      'android/app/debug/x86/libapp.so',
+      'android/app/profile/arm64/libapp.so',
+      'android/app/release/arm64/libapp.so',
+      'perch_app.iml',
+      'android/perch_app_android.iml',
+      'lib/x.iml',
     ];
     for (final path in excluded) {
       test('"$path" is excluded', () {
@@ -99,6 +111,13 @@ void main() {
       'android/app/src/main/kotlin/com/example/build/Foo.kt',
       'android/app/src/main/res/values/colors.xml',
       'android/key.properties',
+      // Source sets are not output dirs.
+      'android/app/src/debug/AndroidManifest.xml',
+      'android/app/src/release/AndroidManifest.xml',
+      'android/app/src/main/kotlin/com/example/debug/Bar.kt',
+      'android/app/debug.keystore',
+      'lib/x.imlx',
+      'lib/iml',
     ];
     for (final path in included) {
       test('"$path" is copied', () {

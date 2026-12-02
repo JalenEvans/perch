@@ -1,3 +1,7 @@
+import 'dart:io';
+
+import 'package:xml/xml.dart';
+
 import 'paths.dart';
 import 'plugins.dart';
 import 'source_mask.dart';
@@ -35,6 +39,23 @@ final RegExp _javaSuper = RegExp(
   r'(?![\w$.])',
 );
 
+/// Whether [offset] in the (masked) Java [source] is inside an unclosed
+/// `<...>` of the current declaration: walking back to the previous `{`, `}`
+/// or `;`, there are more `<` than `>`.
+bool _insideTypeArguments(String source, int offset) {
+  var depth = 0;
+  for (var i = offset - 1; i >= 0; i--) {
+    final c = source[i];
+    if (c == '{' || c == '}' || c == ';') break;
+    if (c == '>') depth++;
+    if (c == '<') {
+      if (depth == 0) return true;
+      depth--;
+    }
+  }
+  return false;
+}
+
 String _perchFor(String flutterClass) => flutterClass == 'FlutterActivity'
     ? kPerchFlutterActivity
     : kPerchFlutterFragmentActivity;
@@ -62,7 +83,12 @@ ActivityRewrite rewriteActivitySuperclass(String path, String source) {
 
   // Match on a copy with comments and strings blanked out (same offsets).
   final masked = maskSource(source);
-  final matches = pattern.allMatches(masked).toList();
+  final matches = pattern
+      .allMatches(masked)
+      // `<T extends FlutterActivity>` is a type bound, not a superclass.
+      .where((m) =>
+          pattern != _javaSuper || !_insideTypeArguments(masked, m.start))
+      .toList();
   if (matches.isEmpty) return ActivityRewrite(source, 0);
 
   final out = StringBuffer();
@@ -80,8 +106,34 @@ ActivityRewrite rewriteActivitySuperclass(String path, String source) {
   return ActivityRewrite(out.toString(), matches.length);
 }
 
-// Anchored at the project root: build outputs, history, other platforms.
-const List<List<String>> _anchoredExclusions = <List<String>>[
+// THE table of native build outputs and tool caches (relative to the
+// project root). Both the project copy and the native fingerprint use it,
+// so they can't drift apart.
+//
+// Excluded at any depth: Kotlin's, CMake's, Gradle's and the IDE's dirs.
+const Set<String> _nativeOutputDirsAnywhere = <String>{
+  '.kotlin',
+  '.cxx',
+  '.gradle',
+  '.idea',
+};
+
+// Anchored at the project root: Android build outputs and the generated
+// local.properties. `app/debug|profile|release` are AGP output dirs, not the
+// `app/src/<variant>` source sets.
+const List<List<String>> _nativeOutputsAnchored = <List<String>>[
+  <String>['android', 'build'],
+  <String>['android', 'captures'],
+  <String>['android', 'local.properties'],
+  <String>['android', 'app', 'build'],
+  <String>['android', 'app', 'debug'],
+  <String>['android', 'app', 'profile'],
+  <String>['android', 'app', 'release'],
+];
+
+// Anchored at the project root, copy only: non-Android outputs, history and
+// other platforms.
+const List<List<String>> _copyOnlyAnchored = <List<String>>[
   <String>['build'],
   <String>['.dart_tool'],
   <String>['.git'],
@@ -90,26 +142,17 @@ const List<List<String>> _anchoredExclusions = <List<String>>[
   <String>['linux'],
   <String>['windows'],
   <String>['web'],
-  <String>['android', 'build'],
-  <String>['android', 'app', 'build'],
-  <String>['android', 'local.properties'],
 ];
 
-// Excluded at any depth: Gradle's and the IDE's caches.
-const Set<String> _anywhereExclusions = <String>{'.gradle', '.idea'};
-
-/// Whether the project entry at [relativePath] (relative to the project
-/// root, `/`-separated, an optional trailing `/` ignored) is left out of the
-/// copy of the project a project shell is built from: it or an ancestor is
-/// a build output, cache, VCS dir or another platform's folder.
-bool isExcludedFromProjectCopy(String relativePath) {
+List<String>? _segments(String relativePath) {
   final trimmed = relativePath.endsWith('/')
       ? relativePath.substring(0, relativePath.length - 1)
       : relativePath;
-  if (trimmed.isEmpty) return false;
-  final segments = trimmed.split('/');
-  if (segments.any(_anywhereExclusions.contains)) return true;
-  for (final prefix in _anchoredExclusions) {
+  return trimmed.isEmpty ? null : trimmed.split('/');
+}
+
+bool _startsWithAny(List<String> segments, List<List<String>> prefixes) {
+  for (final prefix in prefixes) {
     if (segments.length < prefix.length) continue;
     var match = true;
     for (var i = 0; i < prefix.length; i++) {
@@ -122,6 +165,110 @@ bool isExcludedFromProjectCopy(String relativePath) {
   }
   return false;
 }
+
+/// Whether [segments] (relative to the project root) is, or is inside, a
+/// native build output or tool cache.
+bool _isNativeOutput(List<String> segments) =>
+    segments.any(_nativeOutputDirsAnywhere.contains) ||
+    segments.last.endsWith('.iml') ||
+    _startsWithAny(segments, _nativeOutputsAnchored);
+
+/// Whether the project entry at [relativePath] (relative to the project
+/// root, `/`-separated, an optional trailing `/` ignored) is left out of the
+/// copy of the project a project shell is built from: it or an ancestor is
+/// a native build output or tool cache (the table the native fingerprint
+/// also skips), a build output, VCS dir or another platform's folder.
+bool isExcludedFromProjectCopy(String relativePath) {
+  final segments = _segments(relativePath);
+  if (segments == null) return false;
+  return _isNativeOutput(segments) ||
+      _startsWithAny(segments, _copyOnlyAnchored);
+}
+
+// Play Store deferred components replace Flutter's loader set-up, which the
+// Perch loader relies on.
+final Map<String, RegExp> _deferredComponentSymbols = <String, RegExp>{
+  'FlutterInjector.setInstance':
+      RegExp(r'\bFlutterInjector\s*\.\s*setInstance\b'),
+  'FlutterPlayStoreSplitApplication':
+      RegExp(r'\bFlutterPlayStoreSplitApplication\b'),
+  'PlayStoreDeferredComponentManager':
+      RegExp(r'\bPlayStoreDeferredComponentManager\b'),
+};
+
+/// Something in a project the project shell can't support, and where.
+class UnsupportedUse {
+  /// Creates a finding.
+  const UnsupportedUse(this.symbol, this.path);
+
+  /// The symbol found, e.g. `FlutterInjector.setInstance`.
+  final String symbol;
+
+  /// Where, relative to the project root.
+  final String path;
+}
+
+/// The first use of Play Store deferred components in the project at
+/// [projectDir] (`FlutterInjector.setInstance`,
+/// `FlutterPlayStoreSplitApplication` or `PlayStoreDeferredComponentManager`
+/// in the Kotlin/Java sources of any `android/app/src/<set>`, comments and
+/// strings ignored, or as a manifest's application class), or null.
+UnsupportedUse? findDeferredComponents(String projectDir) {
+  final src = Directory('$projectDir/android/app/src');
+  if (!src.existsSync()) return null;
+  final List<FileSystemEntity> entries;
+  try {
+    entries = src.listSync(recursive: true, followLinks: false)
+      ..sort((a, b) => a.path.compareTo(b.path));
+  } on FileSystemException {
+    return null;
+  }
+  for (final entity in entries) {
+    if (entity is! File) continue;
+    final path = entity.path;
+    if (!path.endsWith('.kt') &&
+        !path.endsWith('.java') &&
+        !path.endsWith('AndroidManifest.xml')) {
+      continue;
+    }
+    final relative = path.substring(projectDir.length + 1);
+    final String text;
+    try {
+      text = entity.readAsStringSync();
+    } on FileSystemException {
+      continue;
+    } on FormatException {
+      continue;
+    }
+    if (path.endsWith('.kt') || path.endsWith('.java')) {
+      final masked = maskSource(text);
+      for (final symbol in _deferredComponentSymbols.entries) {
+        if (symbol.value.hasMatch(masked)) {
+          return UnsupportedUse(symbol.key, relative);
+        }
+      }
+    } else if (path.endsWith('AndroidManifest.xml')) {
+      try {
+        for (final app
+            in XmlDocument.parse(text).findAllElements('application')) {
+          final name = app.getAttribute('name', namespace: _androidNs) ??
+              app.getAttribute('android:name');
+          if (name == null) continue;
+          for (final symbol in _deferredComponentSymbols.entries) {
+            if (symbol.value.hasMatch(name)) {
+              return UnsupportedUse(symbol.key, relative);
+            }
+          }
+        }
+      } on XmlException {
+        continue;
+      }
+    }
+  }
+  return null;
+}
+
+const String _androidNs = 'http://schemas.android.com/apk/res/android';
 
 /// Per-source hashes deciding whether a project shell must be rebuilt.
 class NativeFingerprint {
@@ -136,24 +283,21 @@ class NativeFingerprint {
   String get fp8 => shellTemplateHash(sources);
 }
 
-/// Files under `<project>/android` that never affect the native build's
-/// inputs: build outputs, Gradle caches, the generated local.properties and
-/// the plugin registrant Flutter regenerates.
+/// Files under `<project>/android` (paths relative to it) that never affect
+/// the native build's inputs: the shared native-output table, and the
+/// plugin registrant Flutter regenerates.
 bool _isNativeNoise(String relative) {
-  final segments = relative.split('/');
-  if (segments.first == 'build') return true;
-  if (segments.length >= 2 && segments[0] == 'app' && segments[1] == 'build') {
-    return true;
-  }
-  if (segments.contains('.gradle')) return true;
-  if (relative == 'local.properties') return true;
-  return segments.last == 'GeneratedPluginRegistrant.java';
+  final segments = _segments('android/$relative');
+  if (segments == null) return false;
+  return _isNativeOutput(segments) ||
+      segments.last == 'GeneratedPluginRegistrant.java';
 }
 
 /// The [NativeFingerprint] of the project at [projectDir]:
 /// - `android`: `shellTemplateHash` of the files under `android/` (relative
-///   to it), without `build/`, `app/build/`, `.gradle/`, `local.properties`
-///   and `GeneratedPluginRegistrant.java`; binary files by their bytes;
+///   to it), without the native build outputs and tool caches the project
+///   copy also leaves out, and `GeneratedPluginRegistrant.java`; binary
+///   files by their bytes;
 /// - `plugins`: `pluginFingerprint(nativePlugins)`;
 /// - `engine`, `recipe` and `flavor` (`''` for none) as given.
 NativeFingerprint computeNativeFingerprint({

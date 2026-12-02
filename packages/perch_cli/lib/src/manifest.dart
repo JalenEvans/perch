@@ -33,6 +33,58 @@ String? _androidAttr(XmlElement e, String name) =>
     e.getAttribute(name, namespace: _androidNs) ??
     e.getAttribute('android:$name');
 
+/// Whether [e] (or anything inside it) has an attribute value that refers to
+/// a project resource (`@type/name`, but not the framework's `@android:`) or
+/// a manifest placeholder (`${...}`): things only the project's own app has.
+bool _refersToProject(XmlElement e) {
+  for (final a in e.attributes) {
+    final v = a.value;
+    if ((v.startsWith('@') && !v.startsWith('@android:')) ||
+        v.contains(r'${')) {
+      return true;
+    }
+  }
+  return e.childElements.any(_refersToProject);
+}
+
+/// The entries of the project [root] a generic shell mirrors, in document
+/// order: top-level permissions/features, `<queries>` children and
+/// `<application>` `<meta-data>`.
+Iterable<XmlElement> _mirrored(XmlElement root) sync* {
+  for (final child in root.childElements) {
+    final tag = child.name.local;
+    if (_namedTopLevel.contains(tag)) {
+      yield child;
+    } else if (tag == 'queries') {
+      yield* child.childElements;
+    } else if (tag == 'application') {
+      yield* child.childElements.where((m) => m.name.local == 'meta-data');
+    }
+  }
+}
+
+/// The mirrored entries of the project [manifest] that the generic shell
+/// can't honor, because they refer to a project resource or a manifest
+/// placeholder, each described as `<tag android:name="NAME">` (or `<tag>`
+/// without a name), in document order. They are left out of
+/// [mergeProjectManifest] and [manifestAdditions].
+///
+/// Throws [ManifestException] for malformed XML or a non-manifest root.
+List<String> projectOnlyManifestEntries(String manifest) {
+  final root = _parseManifest(manifest, 'manifest').rootElement;
+  return <String>[
+    for (final e in _mirrored(root))
+      if (_refersToProject(e)) _describe(e),
+  ];
+}
+
+String _describe(XmlElement e) {
+  final name = _androidAttr(e, 'name');
+  return name == null
+      ? '<${e.name.qualified}>'
+      : '<${e.name.qualified} android:name="$name">';
+}
+
 /// A canonical, order- and whitespace-independent text for [e]: its name,
 /// its attributes sorted, then its child elements, recursively.
 String _canonical(XmlElement e) {
@@ -66,14 +118,14 @@ String manifestAdditions(String manifest) {
   for (final child in root.childElements) {
     final tag = child.name.local;
     if (_namedTopLevel.contains(tag)) {
-      entries.add(_canonical(child));
+      if (!_refersToProject(child)) entries.add(_canonical(child));
     } else if (tag == 'queries') {
       for (final q in child.childElements) {
-        entries.add('queries:${_canonical(q)}');
+        if (!_refersToProject(q)) entries.add('queries:${_canonical(q)}');
       }
     } else if (tag == 'application') {
       for (final m in child.childElements) {
-        if (m.name.local == 'meta-data') {
+        if (m.name.local == 'meta-data' && !_refersToProject(m)) {
           entries.add('application:${_canonical(m)}');
         }
       }
@@ -82,7 +134,8 @@ String manifestAdditions(String manifest) {
   return (entries.toList()..sort()).join('\n');
 }
 
-/// The shell's [shellManifest] with the project's mirrored entries added:
+/// The shell's [shellManifest] with the project's mirrored entries added
+/// (except the [projectOnlyManifestEntries], which the shell can't honor):
 /// missing `uses-permission(-sdk-23)`/`uses-feature` (by android:name),
 /// `<application>` `<meta-data>` (by android:name; the shell's own win) and
 /// `<queries>` children (merged into the shell's single `<queries>`, without
@@ -112,7 +165,9 @@ String mergeProjectManifest({
       if (_namedTopLevel.contains(e.name.local)) key(e),
   };
   for (final e in project.childElements) {
-    if (_namedTopLevel.contains(e.name.local) && have.add(key(e))) {
+    if (_namedTopLevel.contains(e.name.local) &&
+        !_refersToProject(e) &&
+        have.add(key(e))) {
       topLevel.add(e);
     }
   }
@@ -127,6 +182,7 @@ String mergeProjectManifest({
     if (app.name.local != 'application') continue;
     for (final m in app.childElements) {
       if (m.name.local == 'meta-data' &&
+          !_refersToProject(m) &&
           haveMeta.add(_androidAttr(m, 'name') ?? _canonical(m))) {
         metaData.add(m);
       }
@@ -141,7 +197,9 @@ String mergeProjectManifest({
   for (final q in project.childElements) {
     if (q.name.local != 'queries') continue;
     for (final child in q.childElements) {
-      if (haveQueries.add(_canonical(child))) queries.add(child);
+      if (!_refersToProject(child) && haveQueries.add(_canonical(child))) {
+        queries.add(child);
+      }
     }
   }
 

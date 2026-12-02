@@ -120,17 +120,20 @@ emulator).
   Perch's loader injected. Your source tree is never modified. It rebuilds only
   when native inputs change (`android/`, native plugin versions, engine, flavor)
   and says why ("Rebuilding project shell: changed android"); Dart and asset
-  changes never rebuild it. It replaces your installed debug app on the device.
-  Perch never uninstalls your app: if the signatures differ, it tells you to run
-  `adb uninstall <pkg>`.
+  changes never rebuild it. It installs over your existing debug build with
+  `adb install -r -d` and keeps the app's data. Perch never uninstalls your app;
+  it only stops, with `adb uninstall <pkg>` instructions, when the signatures
+  differ (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`).
 
 **Automatic choice:** perch picks the project shell when it finds native code
 beyond a trivial `MainActivity`, a `FlutterFragmentActivity`, a custom
 `Application` or manifest components, identity/activity plugins (e.g.
 `local_auth`, `google_sign_in`, `firebase_auth`), a `hook/` directory (native
-assets), or desugaring, flavors or manifest placeholders. Otherwise it uses the
-generic shell. Override with `perch setup --shell generic|project|auto` and
-`--flavor <name>`.
+assets), desugaring, flavors or manifest placeholders, or a manifest that
+references your own resources or placeholders (e.g. a Maps key `@string/…` or
+`${…}`). Otherwise it uses the generic shell. Override with
+`perch setup --shell generic|project|auto` and `--flavor <name>`;
+`--shell generic` skips those manifest entries with a warning.
 
 Plugin support:
 
@@ -138,7 +141,10 @@ Plugin support:
 - **Needs the project shell:** your own native code, identity/activity plugins,
   home widgets, native assets.
 - **Not supported:** Play-Store-only services (`in_app_purchase`, Play
-  Integrity), v1 embedding, pub workspaces.
+  Integrity), v1 embedding, Play Store deferred components and a custom
+  `FlutterInjector.setInstance` (the project shell refuses with a clear
+  message), FlutterEngines created in `Application.onCreate` (assets won't load
+  from the overlay), and pub workspaces (clear error).
 
 Known issue: if the install hook fails, `flutter run` keeps waiting (a Flutter
 tool limitation). Read the error above it and press `q`.

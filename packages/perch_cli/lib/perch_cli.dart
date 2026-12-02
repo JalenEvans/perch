@@ -40,7 +40,8 @@ export 'src/manifest.dart'
         ManifestException,
         addLoaderProvider,
         manifestAdditions,
-        mergeProjectManifest;
+        mergeProjectManifest,
+        projectOnlyManifestEntries;
 export 'src/plugins.dart'
     show
         AndroidPlugin,
@@ -57,7 +58,9 @@ export 'src/project_shell.dart'
         ActivityRewrite,
         NativeFingerprint,
         changedSources,
+        UnsupportedUse,
         computeNativeFingerprint,
+        findDeferredComponents,
         isExcludedFromProjectCopy,
         kPerchFlutterActivity,
         kPerchFlutterFragmentActivity,

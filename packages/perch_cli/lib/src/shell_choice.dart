@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:xml/xml.dart';
 
+import 'manifest.dart';
 import 'paths.dart';
 import 'source_mask.dart';
 
@@ -39,6 +40,10 @@ enum ShellReason {
 
   /// Services, receivers, providers, aliases or extra activities.
   manifestComponents,
+
+  /// Mirrored manifest entries (meta-data, permissions, features, queries)
+  /// that refer to a project resource or a manifest placeholder.
+  manifestResources,
 
   /// A plugin that needs the project's own identity or activity.
   identityPlugin,
@@ -106,7 +111,8 @@ ShellPreference? parseShellPreference(String value) {
 /// the project shell is chosen when the project has anything the generic
 /// shell can't carry: native sources beyond the stock MainActivity, a
 /// `FlutterFragmentActivity`, a custom Application class or extra manifest
-/// components, one of [kProjectShellPluginNames] among [pluginNames], a
+/// components, mirrored manifest entries that refer to project resources or
+/// placeholders, one of [kProjectShellPluginNames] among [pluginNames], a
 /// `hook/` directory, or core library desugaring, product flavors or
 /// manifest placeholders in the app's Gradle file. Never throws; a project
 /// without an `android/` dir gets the generic shell.
@@ -204,13 +210,21 @@ void _checkManifests(String projectDir, Set<ShellReason> reasons) {
   for (final set in src.listSync(followLinks: false).whereType<Directory>()) {
     final file = File('${set.path}/AndroidManifest.xml');
     if (!file.existsSync()) continue;
+    final text = file.readAsStringSync();
     final XmlDocument doc;
     try {
-      doc = XmlDocument.parse(file.readAsStringSync());
+      doc = XmlDocument.parse(text);
     } on XmlException {
       // Can't tell what it declares: the project shell is the safe choice.
       reasons.add(ShellReason.manifestComponents);
       continue;
+    }
+    try {
+      if (projectOnlyManifestEntries(text).isNotEmpty) {
+        reasons.add(ShellReason.manifestResources);
+      }
+    } on ManifestException {
+      // Not a <manifest>: nothing the generic shell would mirror anyway.
     }
     for (final app in doc.rootElement.childElements) {
       if (app.name.local != 'application') continue;

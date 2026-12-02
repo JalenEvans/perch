@@ -5,6 +5,7 @@ import 'cache_lock.dart';
 import 'jdk.dart';
 import 'manifest.dart';
 import 'patch.dart';
+import 'paths.dart';
 import 'plugins.dart';
 import 'project_inputs.dart';
 import 'project_shell.dart';
@@ -98,6 +99,21 @@ ProjectShellPlan? planProjectShell(
     );
     return null;
   }
+  // Deferred components swap Flutter's loader set-up for their own, which
+  // the Perch loader can't coexist with: refuse before any work.
+  final deferred = findDeferredComponents(projectDir);
+  if (deferred != null) {
+    host.err
+      ..writeln(
+        'Play Store deferred components (${deferred.symbol} in '
+        '$projectDir/${deferred.path}) are not supported with the project '
+        'shell: they replace the Flutter loader set-up the Perch loader hooks '
+        'into.',
+      )
+      ..writeln('Run the project with a normal `flutter run` instead.');
+    return null;
+  }
+
   // A malformed main manifest would only fail deep inside Gradle.
   final manifest = readOptionalText('$projectDir/$kMainManifest', host.err);
   if (!manifest.ok) return null;
@@ -350,10 +366,16 @@ String? _wrapperProperties(String projectDir) {
 }
 
 /// Copies [from] into [to], leaving out what [isExcludedFromProjectCopy]
-/// excludes (and the shell cache, should it live inside the project).
-/// Symlinks are recreated, not followed.
+/// excludes, and the shell cache should it live inside the project (found
+/// by resolved paths, so symlinked names on either side don't hide it).
+///
+/// Symlinks are recreated, not followed: a relative target that stays inside
+/// the project stays relative (it resolves the same way in the copy); one
+/// that leads out of it is written absolute, resolved against the original
+/// link's directory, so the copy still reaches the same place.
 void _copyProject(String from, String to, String cacheRoot) {
   final cache = Directory(cacheRoot).absolute.path;
+  final cacheInside = _relativeInside(cacheRoot, from);
   void walk(Directory dir, String relative) {
     for (final entity in dir.listSync(followLinks: false)) {
       final name = entity.path.split(RegExp(r'[/\\]')).last;
@@ -361,9 +383,9 @@ void _copyProject(String from, String to, String cacheRoot) {
       if (isExcludedFromProjectCopy(path)) continue;
       final target = '$to/$path';
       if (entity is Link) {
-        Link(target).createSync(entity.targetSync());
+        Link(target).createSync(_copiedLinkTarget(entity, from));
       } else if (entity is Directory) {
-        if (entity.absolute.path == cache) continue;
+        if (entity.absolute.path == cache || path == cacheInside) continue;
         Directory(target).createSync();
         walk(entity, path);
       } else if (entity is File) {
@@ -373,6 +395,30 @@ void _copyProject(String from, String to, String cacheRoot) {
   }
 
   walk(Directory(from), '');
+}
+
+/// [path]'s location inside [root] (`/`-separated, relative), comparing
+/// resolved paths; null when it isn't strictly inside or either can't be
+/// resolved.
+String? _relativeInside(String path, String root) {
+  try {
+    final p = Directory(path).resolveSymbolicLinksSync();
+    final r = Directory(root).resolveSymbolicLinksSync();
+    final prefix = r.endsWith('/') ? r : '$r/';
+    if (!p.startsWith(prefix)) return null;
+    final rest = p.substring(prefix.length).replaceAll(RegExp(r'/+$'), '');
+    return rest.isEmpty ? null : rest;
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// The target for the copy of [link] (inside the project at [project]).
+String _copiedLinkTarget(Link link, String project) {
+  final target = link.targetSync();
+  if (isAbsolutePath(target)) return target;
+  final resolved = normalizePath('${link.parent.path}/$target');
+  return isStrictlyInside(resolved, project) ? target : resolved;
 }
 
 /// Turns the copy into the project shell: absolute pubspec paths, the
@@ -450,7 +496,10 @@ String? _prepareCopy(ProjectShellPlan plan, Map<String, String> loader) {
       return 'No activity in $project/android/app/src/main extends '
           'FlutterActivity or FlutterFragmentActivity, so the Perch loader has '
           'nothing to hook into. The project shell needs the app to run '
-          'Flutter in one of those (or use --shell generic).';
+          'Flutter in one of those, named directly (`: FlutterActivity()` / '
+          '`extends FlutterActivity`); an import alias (`import ... as X`) or '
+          'a typealias for it is not recognized. Name the class directly, or '
+          'use --shell generic.';
     }
   } on FileSystemException catch (e) {
     return 'Could not prepare the project shell in $copy: ${e.message} '

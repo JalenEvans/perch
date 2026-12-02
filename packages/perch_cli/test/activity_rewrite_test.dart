@@ -288,6 +288,54 @@ void main() {
       }
     });
 
+    group('generic bounds are not superclasses', () {
+      for (final source in <String>[
+        'class Holder<T extends FlutterActivity> {}\n',
+        'class Holder<T extends FlutterFragmentActivity> {}\n',
+        'class Holder<T extends FlutterActivity & Runnable> {}\n',
+        'class Holder<A, B extends FlutterActivity> {}\n',
+        'class Holder<T extends io.flutter.embedding.android.FlutterActivity> '
+            '{}\n',
+        'class Util {\n  <T extends FlutterActivity> void use(T t) {}\n}\n',
+        'interface Maker<T extends FlutterActivity> { T make(); }\n',
+        'class Holder<\n    T extends FlutterActivity> {}\n',
+      ]) {
+        test(source.split('\n').first, () {
+          final result = rewriteActivitySuperclass(java, source);
+          expect(result.hits, 0);
+          expect(result.source, source);
+        });
+      }
+
+      test('a class with type parameters still rewrites its real superclass',
+          () {
+        const source = 'class Screen<T> extends FlutterActivity {}\n';
+        final result = rewriteActivitySuperclass(java, source);
+        expect(result.hits, 1);
+        expect(result.source, 'class Screen<T> extends $perchActivity {}\n');
+      });
+
+      test('a bound next to a real superclass: only the superclass counts', () {
+        const source =
+            'class Screen<T extends FlutterActivity> extends FlutterActivity '
+            '{}\n';
+        final result = rewriteActivitySuperclass(java, source);
+        expect(result.hits, 1);
+        expect(
+          result.source,
+          'class Screen<T extends FlutterActivity> extends $perchActivity '
+          '{}\n',
+        );
+      });
+
+      test('a bound on the superclass type argument is not the superclass', () {
+        const source = 'class Box extends Base<FlutterActivity> {}\n';
+        final result = rewriteActivitySuperclass(java, source);
+        expect(result.hits, 0);
+        expect(result.source, source);
+      });
+    });
+
     test('Kotlin syntax in a .java file is not rewritten', () {
       const source = 'class M : FlutterActivity()\n';
       final result = rewriteActivitySuperclass(java, source);

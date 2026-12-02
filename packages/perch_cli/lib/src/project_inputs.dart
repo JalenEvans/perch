@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:yaml/yaml.dart';
+
 import 'manifest.dart';
 import 'patch.dart';
 import 'plugins.dart';
@@ -15,6 +17,30 @@ const String kMainManifest = 'android/app/src/main/AndroidManifest.xml';
 String trimTrailingSeparators(String path) {
   final trimmed = path.replaceFirst(RegExp(r'[/\\]+$'), '');
   return trimmed.isEmpty ? path : trimmed;
+}
+
+/// Whether the project at [projectDir] is a pub workspace member
+/// (`resolution: workspace` in its pubspec.yaml), which perch can't build
+/// shells for yet. An unreadable or malformed pubspec is not one.
+bool isPubWorkspaceMember(String projectDir) {
+  try {
+    final file = File('$projectDir/pubspec.yaml');
+    if (!file.existsSync()) return false;
+    final root = loadYaml(file.readAsStringSync());
+    return root is Map && root['resolution'] == 'workspace';
+  } on YamlException {
+    return false;
+  } on FileSystemException {
+    return false;
+  }
+}
+
+/// Writes why a pub workspace member is refused, for [projectDir].
+void reportPubWorkspace(String projectDir, StringSink err) {
+  err.writeln(
+    "pub workspaces aren't supported yet: $projectDir/pubspec.yaml has "
+    '`resolution: workspace`.',
+  );
 }
 
 /// The names of the native Android plugins of the project at [projectDir],

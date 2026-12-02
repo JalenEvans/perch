@@ -16,12 +16,13 @@ import 'support/shell_rig.dart';
 ///   (`parseProjectBuildId`);
 /// - matching shell: dumpsys, then the kernel flow against that package. No
 ///   `cat`/`pm clear` of a project id and no project id write;
-/// - not installed, or an older perch project build: build (or use the cache)
-///   and `adb install -r <apk>`, then the kernel flow stamped with the NEW
-///   version name;
-/// - an installed app that is NOT a perch project build, or an install that
-///   fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE: exit 1 and tell the user
-///   to run `adb uninstall <package>`. The CLI never calls `adb uninstall`.
+/// - not installed, an older perch project build, or any other installed app
+///   (a normal `flutter run` debug build): build (or use the cache) and
+///   `adb install -r -d <apk>` (keeps the app's data), then the kernel flow
+///   stamped with the NEW version name;
+/// - only an install that fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE: exit
+///   1 and tell the user to run `adb uninstall <package>`. The CLI never calls
+///   `adb uninstall`.
 const String pkg = 'com.example.app';
 const String component = 'com.example.app/com.example.app.MainActivity';
 const int hostPid = 777;
@@ -202,7 +203,7 @@ void main() {
   });
 
   group('replacing or adding the project shell', () {
-    test('not installed: build, adb install -r, then the kernel flow',
+    test('not installed: build, adb install -r -d, then the kernel flow',
         () async {
       final project = makeProject(const ProjectSpec(helper: true));
       final rig = await ShellRig.create(handler: answers(missingDump));
@@ -218,7 +219,7 @@ void main() {
       final apk = projectApkOf(rig, project);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(pkg),
-        <String>['install', '-r', apk],
+        <String>['install', '-r', '-d', apk],
         ...kernelFlow(dir, pkg, name),
       ]);
       expect(anyCallHas(rig, isAdbUninstall), isFalse);
@@ -254,11 +255,12 @@ void main() {
       expect(rig.runnerArgs[1], <String>[
         'install',
         '-r',
+        '-d',
         projectApkOf(rig, project),
       ]);
     });
 
-    test('an older perch project build: plain adb install -r, no uninstall',
+    test('an older perch project build: adb install -r -d, no uninstall',
         () async {
       final project = makeProject(const ProjectSpec(helper: true));
       final probe = await ShellRig.create();
@@ -277,7 +279,7 @@ void main() {
       );
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(pkg),
-        <String>['install', '-r', projectApkOf(rig, project)],
+        <String>['install', '-r', '-d', projectApkOf(rig, project)],
         ...kernelFlow(dir, pkg, name),
       ]);
       expect(anyCallHas(rig, isAdbUninstall), isFalse);
@@ -300,7 +302,10 @@ void main() {
         ),
         0,
       );
-      expect(rig.runnerArgs[1].take(2).toList(), <String>['install', '-r']);
+      expect(
+        rig.runnerArgs[1].take(3).toList(),
+        <String>['install', '-r', '-d'],
+      );
     });
 
     test('the stamp holds the NEW version name after a replacement', () async {
@@ -381,7 +386,12 @@ void main() {
     });
   });
 
-  group('never uninstalling the project app', () {
+  group('replacing a foreign app keeps its data, and never uninstalls', () {
+    // An installed app that is not a perch project build (a normal
+    // `flutter run` debug build, say) is replaced in place with
+    // `adb install -r -d <apk>`, which keeps its data. Only an install that
+    // fails with INSTALL_FAILED_UPDATE_INCOMPATIBLE ends in exit 1 and the
+    // `adb uninstall <package>` instructions. The CLI never uninstalls.
     final foreignVersions = <String, String>{
       "the user's own release": '1.0.0',
       "a build number": '2.3.1+7',
@@ -389,21 +399,46 @@ void main() {
       'the old name without a hash': '3.50.0-perch-371f77202a73',
     };
     foreignVersions.forEach((label, version) {
-      test('$label ($version): exit 1 with uninstall instructions', () async {
+      test('$label ($version): adb install -r -d, then the kernel flow',
+          () async {
         final project = makeProject(const ProjectSpec(helper: true));
         final rig = await ShellRig.create(handler: answers(dumpFor(version)));
+        putProjectBuild(rig, project);
         final dir = bundle();
+        final name = projectBuildName(rig, project);
 
         final code = await rig.goProject(
           <String>['android', '--shell', 'project', 'install', dir.path],
           projectDir: project.path,
         );
-        expect(code, 1);
-        expect(rig.err.toString(), contains('adb uninstall $pkg'));
-        expect(rig.runnerArgs, <List<String>>[dumpsysCall(pkg)]);
-        expect(rig.builds, isEmpty);
+        expect(code, 0);
+        expect(rig.runnerArgs, <List<String>>[
+          dumpsysCall(pkg),
+          <String>['install', '-r', '-d', projectApkOf(rig, project)],
+          ...kernelFlow(dir, pkg, name),
+        ]);
         expect(anyCallHas(rig, isAdbUninstall), isFalse);
+        expect(rig.err.toString(), isEmpty);
       });
+    });
+
+    test(
+        'a foreign app gets the project build built first when none is '
+        'cached', () async {
+      final project = makeProject(const ProjectSpec(helper: true));
+      final rig = await ShellRig.create(handler: answers(dumpFor('1.0.0')));
+      final dir = bundle();
+
+      expect(
+        await rig.goProject(
+          <String>['android', '--shell', 'project', 'install', dir.path],
+          projectDir: project.path,
+        ),
+        0,
+      );
+      expect(rig.builds, hasLength(1));
+      expect(
+          rig.runnerArgs[1].take(3).toList(), <String>['install', '-r', '-d']);
     });
 
     for (final where in <String>['stderr', 'stdout']) {
@@ -460,13 +495,13 @@ void main() {
       expect(code, 1);
       final message = rig.err.toString();
       expect(message, contains('perch shell build --shell project'));
-      expect(message, contains('adb install -r'));
+      expect(message, contains('adb install -r -d'));
       expect(message, contains(projectApkOf(rig, project)));
       expect(rig.runnerArgs, <List<String>>[dumpsysCall(pkg)]);
       expect(rig.builds, isEmpty);
     });
 
-    test('--no-auto-shell on a foreign app also says to uninstall', () async {
+    test('--no-auto-shell on a foreign app says how to replace it', () async {
       final project = makeProject(const ProjectSpec(helper: true));
       final rig = await ShellRig.create(handler: answers(dumpFor('1.0.0')));
       final dir = bundle();
@@ -483,7 +518,11 @@ void main() {
         projectDir: project.path,
       );
       expect(code, 1);
-      expect(rig.err.toString(), contains('adb uninstall $pkg'));
+      final message = rig.err.toString();
+      expect(message, contains('perch shell build --shell project'));
+      expect(message, contains('adb install -r -d'));
+      expect(message, contains(projectApkOf(rig, project)));
+      expect(rig.runnerArgs, <List<String>>[dumpsysCall(pkg)]);
       expect(anyCallHas(rig, isAdbUninstall), isFalse);
     });
 
@@ -543,7 +582,12 @@ void main() {
       expect(code, 0);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(devPackage),
-        <String>['install', '-r', projectApkOf(rig, project, flavor: 'dev')],
+        <String>[
+          'install',
+          '-r',
+          '-d',
+          projectApkOf(rig, project, flavor: 'dev'),
+        ],
         ...kernelFlow(dir, devPackage, name),
       ]);
       expect(projectApkOf(rig, project, flavor: 'dev'),

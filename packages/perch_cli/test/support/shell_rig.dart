@@ -190,7 +190,10 @@ class ShellRig {
   final StringBuffer out = StringBuffer();
   final StringBuffer err = StringBuffer();
 
-  String get cacheRoot => '${tmp.path}/cache';
+  /// Tests may move the cache (e.g. inside a project).
+  String? cacheRootOverride;
+
+  String get cacheRoot => cacheRootOverride ?? '${tmp.path}/cache';
   String get home => '${tmp.path}/home';
 
   /// The shell build key (`shellBuildKey`) the generic shell is cached under.

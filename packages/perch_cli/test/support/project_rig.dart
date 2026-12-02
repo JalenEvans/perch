@@ -90,6 +90,10 @@ class ProjectSpec {
     this.application = 'com.example.app',
     this.javaMainActivity = false,
     this.manifestExtras = '',
+    this.applicationExtras = '',
+    this.applicationName,
+    this.pubspecExtra = '',
+    this.extraFiles = const <String, String>{},
   });
 
   /// An extra Kotlin source, so `chooseShell` picks the project shell.
@@ -111,6 +115,18 @@ class ProjectSpec {
 
   /// Extra manifest children placed before `<application`.
   final String manifestExtras;
+
+  /// Extra children of `<application>` (e.g. `<meta-data .../>`).
+  final String applicationExtras;
+
+  /// Replaces `android:name="${applicationName}"` on `<application>`.
+  final String? applicationName;
+
+  /// Text appended to pubspec.yaml (e.g. `resolution: workspace`).
+  final String pubspecExtra;
+
+  /// Written last: project-relative path -> content.
+  final Map<String, String> extraFiles;
 }
 
 String fixtureText(String relative) =>
@@ -151,7 +167,19 @@ Directory makeProject([ProjectSpec spec = const ProjectSpec()]) {
     'android/app/src/main/AndroidManifest.xml',
     fixtureText('$t/AndroidManifest.xml.tmpl')
         .replaceAll('{{projectName}}', 'app')
-        .replaceFirst('<application', '${spec.manifestExtras}<application'),
+        .replaceFirst('<application', '${spec.manifestExtras}<application')
+        .replaceFirst(
+          '</application>',
+          spec.applicationExtras.isEmpty
+              ? '</application>'
+              : '    ${spec.applicationExtras}\n    </application>',
+        )
+        .replaceFirst(
+          r'android:name="${applicationName}"',
+          spec.applicationName == null
+              ? r'android:name="${applicationName}"'
+              : 'android:name="${spec.applicationName}"',
+        ),
   );
   put(
     'android/app/src/debug/AndroidManifest.xml',
@@ -196,6 +224,11 @@ Directory makeProject([ProjectSpec spec = const ProjectSpec()]) {
           .replaceAll('{{gradleVersion}}', wrapper),
     );
   }
+  if (spec.pubspecExtra.isNotEmpty) {
+    final file = File('${dir.path}/pubspec.yaml');
+    file.writeAsStringSync('${file.readAsStringSync()}${spec.pubspecExtra}');
+  }
+  spec.extraFiles.forEach(put);
   // Things that must not be copied.
   put('build/outputs/x.txt', 'build output');
   put('.dart_tool/package_config.json', '{}');

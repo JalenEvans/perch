@@ -246,6 +246,16 @@ GenericShellPlan? planGenericShell(
     host.err,
   );
   if (additions == null) return null;
+  // Entries only the project's own app can resolve are left out of the
+  // shell's manifest; say which.
+  final manifestText = manifest.text;
+  if (manifestText != null) {
+    for (final entry in projectOnlyManifestEntries(manifestText)) {
+      host.err.writeln(
+        'Skipping $entry: references a project resource/placeholder',
+      );
+    }
+  }
 
   String? lock;
   final projectLock = plugins.lock;
@@ -867,6 +877,10 @@ Future<int> runShell(
   );
   if (!Directory(projectDir).existsSync()) {
     host.err.writeln('The project directory $projectDir does not exist.');
+    return exitProblem;
+  }
+  if (isPubWorkspaceMember(projectDir)) {
+    reportPubWorkspace(projectDir, host.err);
     return exitProblem;
   }
 
