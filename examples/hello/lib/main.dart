@@ -1,3 +1,6 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/widgets.dart';
 
 void main() {
@@ -35,6 +38,16 @@ class _HelloAppState extends State<HelloApp> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                Semantics(
+                  label: 'perch asset',
+                  image: true,
+                  child: Image.asset(
+                    'assets/perch.png',
+                    width: 128,
+                    height: 128,
+                  ),
+                ),
+                const SizedBox(height: 24),
                 const Text(
                   'Hello from Perch v1',
                   textAlign: TextAlign.center,
@@ -49,6 +62,22 @@ class _HelloAppState extends State<HelloApp> {
                   'Taps: $_count',
                   style: const TextStyle(
                     fontSize: 28,
+                    color: Color(0xFF000000),
+                  ),
+                ),
+                const SizedBox(height: 24),
+                Text(
+                  'Platform: ${Platform.operatingSystem} / '
+                  'isAndroid=${Platform.isAndroid}',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    color: Color(0xFF000000),
+                  ),
+                ),
+                Text(
+                  'defaultTargetPlatform: ${defaultTargetPlatform.name}',
+                  style: const TextStyle(
+                    fontSize: 18,
                     color: Color(0xFF000000),
                   ),
                 ),
