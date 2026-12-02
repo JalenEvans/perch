@@ -1,8 +1,10 @@
 package dev.perch.shell
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import io.flutter.FlutterInjector
+import io.flutter.embedding.engine.FlutterShellArgs
 import io.flutter.util.PathUtils
 import java.io.File
 import java.nio.file.Files
@@ -32,18 +34,24 @@ object KernelSwap {
     // won't restore it because the file already exists.
     private const val SWAPPED_MARKER = ".perch_kernel_swapped"
 
-    /** Must run on the main thread before FlutterActivity.onCreate. */
-    fun apply(context: Context) {
+    /**
+     * Must run on the main thread before FlutterActivity.onCreate.
+     *
+     * [intent] is the launch intent; its engine flags (as sent by
+     * `flutter run`-style launches) are forwarded to the engine.
+     */
+    fun apply(context: Context, intent: Intent?) {
         val appContext = context.applicationContext
         val loader = FlutterInjector.instance().flutterLoader()
 
         // Run the loader now (later calls are no-ops) so extraction is
-        // finished before we touch the file. Because we initialize first with
-        // null args, any engine flags carried by the launch intent are
-        // currently ignored (the engine's own later call is a no-op).
-        // TODO: pass the intent's engine flags here once launches carry them.
+        // finished before we touch the file. Since our call is the one that
+        // counts, we must pass the launch intent's engine flags ourselves;
+        // the engine's own later call (with the same flags) is a no-op.
+        // TODO: move to the non-deprecated engine-flags API once support for
+        // older Flutter versions (no replacement API) is dropped.
         loader.startInitialization(appContext)
-        loader.ensureInitializationComplete(appContext, null)
+        loader.ensureInitializationComplete(appContext, shellArgs(intent))
 
         // findAppBundlePath() is the assets dir name ("flutter_assets").
         val assetsDirName = loader.findAppBundlePath()
@@ -63,7 +71,27 @@ object KernelSwap {
         val pushed = File(appContext.filesDir, "perch/$KERNEL")
 
         try {
-            if (pushed.isFile) {
+            var usePushed = pushed.isFile
+
+            // A kernel pushed before the current APK was installed was built
+            // for an older shell; booting it would likely crash. Treat it as
+            // absent (so a swapped kernel gets restored) but leave the file.
+            if (usePushed && pushed.lastModified() < installTime(appContext)) {
+                Log.i(TAG, "Ignoring stale pushed kernel (older than shell install): ${pushed.path}")
+                usePushed = false
+            }
+
+            if (usePushed &&
+                marker.exists() &&
+                target.length() == pushed.length() &&
+                target.lastModified() >= pushed.lastModified()
+            ) {
+                // Our copy sets the target's mtime to the copy time, so a
+                // target at least as new as the pushed file (and the same
+                // size) is that file. The marker check makes sure the target
+                // is a swapped kernel, not the APK's own; the marker stays.
+                Log.i(TAG, "Kernel unchanged; skipping copy: ${target.path}")
+            } else if (usePushed) {
                 // Marker first: if we die after it but before the swap, the
                 // next launch just does a harmless restore. The other order
                 // could leave a swapped kernel with no marker to undo it.
@@ -88,6 +116,20 @@ object KernelSwap {
             Log.e(TAG, "Kernel swap failed; booting ${target.path} as is", e)
         }
     }
+
+    /** The launch intent's engine flags, or null when there is no intent. */
+    // FlutterShellArgs is deprecated in Flutter 3.50 but is the only API that
+    // exists on every Flutter version the shell supports.
+    @Suppress("DEPRECATION")
+    private fun shellArgs(intent: Intent?): Array<String>? =
+        if (intent == null) null else FlutterShellArgs.fromIntent(intent).toArray()
+
+    /** When the current APK was installed or last updated (epoch ms). */
+    // getPackageInfo(String, Int) is deprecated on API 33+, but its
+    // replacement doesn't exist on our minSdk (30).
+    @Suppress("DEPRECATION")
+    private fun installTime(context: Context): Long =
+        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
 
     /** Writes [target] through a temp file in the same dir, then renames it. */
     private fun replaceAtomically(target: File, write: (File) -> Unit) {
