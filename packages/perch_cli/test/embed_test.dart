@@ -12,7 +12,7 @@ String extract(String source) {
 }
 
 void main() {
-  group('E13 shell template embedding', () {
+  group('shell template embedding', () {
     final files = <String, String>{
       'lib/main.dart':
           "import 'package:flutter/widgets.dart';\n\nvoid main() {}\n",

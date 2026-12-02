@@ -154,7 +154,7 @@ void main() {
     });
   });
 
-  group('D8 parseVmServiceLine', () {
+  group('parseVmServiceLine', () {
     final matches = <String, String>{
       '$_vmLine http://127.0.0.1:43523/abc123=/':
           'http://127.0.0.1:43523/abc123=/',
@@ -185,8 +185,8 @@ void main() {
     }
   });
 
-  group('D1/D2 android ping', () {
-    test('D1 exits 0 when a device is attached', () async {
+  group('android ping', () {
+    test('exits 0 when a device is attached', () async {
       final rig = Rig(handler: (_) => devices('emulator-5554\tdevice\n'));
       expect(await rig.go(<String>['android', 'ping']), 0);
       expect(rig.runnerArgs, <List<String>>[
@@ -195,7 +195,7 @@ void main() {
       expect(rig.calls.single.executable, 'adb');
     });
 
-    test('D1 ignores adb daemon noise lines', () async {
+    test('ignores adb daemon noise lines', () async {
       final rig = Rig(
         handler: (_) => ok(
           '* daemon not running; starting now at tcp:5037\n'
@@ -206,7 +206,7 @@ void main() {
       expect(await rig.go(<String>['android', 'ping']), 0);
     });
 
-    test('D1 with --serial: exits 0 when that id is attached', () async {
+    test('with --serial: exits 0 when that id is attached', () async {
       final rig = Rig(
         handler: (_) => devices('other-1\tdevice\nemu-1\tdevice\n'),
       );
@@ -217,8 +217,7 @@ void main() {
       expect(rig.runnerArgs.single, <String>['-s', 'emu-1', 'devices']);
     });
 
-    test('D2 with --serial: exits 1 when only another id is attached',
-        () async {
+    test('with --serial: exits 1 when only another id is attached', () async {
       final rig = Rig(handler: (_) => devices('other-1\tdevice\n'));
       expect(
         await rig.go(<String>['android', '--serial', 'emu-1', 'ping']),
@@ -232,18 +231,18 @@ void main() {
       'unauthorized only': 'R58M12345\tunauthorized\n',
     };
     noTarget.forEach((name, body) {
-      test('D2 exits 1 with $name', () async {
+      test('exits 1 with $name', () async {
         final rig = Rig(handler: (_) => devices(body));
         expect(await rig.go(<String>['android', 'ping']), 1);
       });
     });
 
-    test('D2 exits 1 when adb exits non-zero', () async {
+    test('exits 1 when adb exits non-zero', () async {
       final rig = Rig(handler: (_) => failed());
       expect(await rig.go(<String>['android', 'ping']), 1);
     });
 
-    test('D2 ProcessException exits 1 with a message, no throw', () async {
+    test('ProcessException exits 1 with a message, no throw', () async {
       final rig = Rig(
         handler: (call) =>
             throw ProcessException(call.executable, call.arguments, 'nope', 2),
@@ -284,7 +283,7 @@ void main() {
     });
   });
 
-  group('D6 android uninstall', () {
+  group('android uninstall', () {
     final rmCall = <String>[
       'shell',
       'run-as',
@@ -294,10 +293,30 @@ void main() {
       kAppKernelPath,
     ];
 
-    test('removes the kernel blob via run-as and exits 0', () async {
+    final cleanCall = <String>[
+      'shell',
+      'run-as',
+      kShellPackage,
+      'rm',
+      '-rf',
+      'files/perch/res',
+      'files/perch/kernel.shell',
+    ];
+
+    test('removes the kernel, then the assets and version stamp, exits 0',
+        () async {
       final rig = Rig();
       expect(await rig.go(<String>['android', 'uninstall']), 0);
-      expect(rig.runnerArgs, <List<String>>[rmCall]);
+      expect(rig.runnerArgs, <List<String>>[rmCall, cleanCall]);
+    });
+
+    test('a failing asset and stamp cleanup exits 1', () async {
+      final rig = Rig(
+        handler: (call) => call.arguments.contains('-rf') ? failed() : ok(),
+      );
+      expect(await rig.go(<String>['android', 'uninstall']), 1);
+      expect(rig.runnerArgs, <List<String>>[rmCall, cleanCall]);
+      expect(rig.err.toString(), isNotEmpty);
     });
 
     test('is repeatable: a second run also exits 0', () async {
@@ -306,15 +325,15 @@ void main() {
       expect(await rig.go(<String>['android', 'uninstall']), 0);
     });
 
-    test('A-001 adb non-zero (e.g. app not installed) exits 1', () async {
+    test('adb non-zero (e.g. app not installed) exits 1', () async {
       final rig = Rig(handler: (_) => failed());
       expect(await rig.go(<String>['android', 'uninstall']), 1);
       expect(rig.err.toString(), isNotEmpty);
     });
   });
 
-  group('D10/D11 android forward', () {
-    test('D10 forwards, prints the marker, then waits', () async {
+  group('android forward', () {
+    test('forwards, prints the marker, then waits', () async {
       final rig = Rig();
       var completed = false;
       final done = rig.go(<String>['android', 'forward', '8100', '8101']).then(
@@ -335,7 +354,7 @@ void main() {
       expect(await done, 0);
     });
 
-    test('D11 removes the forward on terminate and exits 0', () async {
+    test('removes the forward on terminate and exits 0', () async {
       final rig = Rig();
       final done = rig.go(<String>['android', 'forward', '8100', '8101']);
       await until(() => rig.out.toString().contains(kForwardReadyMarker));
@@ -353,7 +372,7 @@ void main() {
       ]);
     });
 
-    test('D10 adb failure exits 1 without the marker', () async {
+    test('adb failure exits 1 without the marker', () async {
       final rig = Rig(handler: (_) => failed());
       expect(await rig.go(<String>['android', 'forward', '8100', '8101']), 1);
       expect(rig.out.toString(), isNot(contains(kForwardReadyMarker)));
@@ -361,7 +380,7 @@ void main() {
     });
   });
 
-  group('D15 usage errors', () {
+  group('usage errors', () {
     final cases = <List<String>>[
       <String>['android'],
       <String>['android', 'bogus'],

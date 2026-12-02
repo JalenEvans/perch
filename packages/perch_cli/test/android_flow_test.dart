@@ -72,7 +72,7 @@ const String kShellPid = '4321';
 /// match the 3.50.0 test SDK (derived from a real capture of the shell).
 final String matchingDump = sr.fixture('dumpsys/installed.txt').replaceFirst(
       'versionName=0.1.0',
-      'versionName=3.50.0-perch-371f77202a73-t${sr.templateHash8}',
+      'versionName=3.50.0-perch-371f77202a73-t${sr.buildKey8}',
     );
 
 class Rig {
@@ -191,7 +191,7 @@ Future<int> startRun(Rig rig, {Duration? bannerTimeout}) async {
 }
 
 void main() {
-  group('E19 staging path', () {
+  group('kernel staging path', () {
     test('stagingPath embeds the host pid', () {
       expect(stagingPath(777), '/data/local/tmp/perch_kernel_blob_777.bin');
       expect(stagingPath(1), '/data/local/tmp/perch_kernel_blob_1.bin');
@@ -224,6 +224,16 @@ void main() {
       kAppKernelPath,
     ];
     final cleanupCall = <String>['shell', 'rm', '-f', staging];
+    // The stamp records the installed shell's versionName (here: the one
+    // dumpsys reported, since the shell matches).
+    final stampCall = <String>[
+      'shell',
+      'run-as',
+      kShellPackage,
+      'sh',
+      '-c',
+      "'echo 3.50.0-perch-371f77202a73-t${sr.buildKey8} > files/perch/kernel.shell'",
+    ];
 
     /// A rig whose installed shell matches the project SDK, so install goes
     /// straight to the kernel push flow. [other] handles non-dumpsys calls.
@@ -245,8 +255,7 @@ void main() {
           : null;
     }
 
-    test('E19 stages with the host-pid path, then copies with run-as',
-        () async {
+    test('stages with the host-pid path, then copies with run-as', () async {
       final dir = await bundleDir();
       final rig = await matchingRig();
       final code = await rig.go(<String>['android', 'install', dir.path]);
@@ -257,12 +266,13 @@ void main() {
         mkdirCall,
         cpCall,
         cleanupCall,
+        stampCall,
       ]);
       expect(rig.calls.every((c) => c.executable == 'adb'), isTrue);
       expect(rig.builds, isEmpty);
     });
 
-    test('E19 push, cp and rm all use the same host-pid path', () async {
+    test('push, cp and rm all use the same host-pid path', () async {
       final dir = await bundleDir();
       for (final pid in <int>[1, 99999]) {
         final rig = await matchingRig();
@@ -278,7 +288,7 @@ void main() {
       }
     });
 
-    test('D4 never pushes the snapshot files', () async {
+    test('never pushes the snapshot files', () async {
       final dir = await bundleDir();
       final rig = await matchingRig();
       await rig.go(<String>['android', 'install', dir.path]);
@@ -287,7 +297,7 @@ void main() {
       expect(all, isNot(contains('isolate_snapshot_data')));
     });
 
-    test('D5 missing kernel_blob.bin exits 1 with no adb call', () async {
+    test('missing kernel_blob.bin exits 1 with no adb call', () async {
       final dir = await bundleDir(withKernel: false);
       final rig = await matchingRig();
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
@@ -295,7 +305,7 @@ void main() {
       expect(rig.err.toString(), isNotEmpty);
     });
 
-    test('D5 nonexistent localPath exits 1 with no adb call', () async {
+    test('nonexistent localPath exits 1 with no adb call', () async {
       final dir = await bundleDir();
       final rig = await matchingRig();
       final missing = '${dir.path}/does_not_exist';
@@ -341,7 +351,8 @@ void main() {
       final dir = await bundleDir();
       final rig = await matchingRig(other: failOn(cleanupCall));
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
-      expect(rig.runnerArgs, hasLength(5));
+      expect(rig.runnerArgs, hasLength(6));
+      expect(rig.runnerArgs.last, stampCall);
     });
 
     test('cp failure stays exit 1 even if cleanup also fails', () async {
@@ -359,9 +370,15 @@ void main() {
       expect(rig.runnerArgs.last, cleanupCall);
     });
 
+    test('a failed cp writes no version stamp', () async {
+      final dir = await bundleDir();
+      final rig = await matchingRig(other: failOn(cpCall));
+      await rig.go(<String>['android', 'install', dir.path]);
+      expect(rig.runnerArgs, isNot(contains(stampCall)));
+    });
+
     for (final serial in <String?>['emu-1', null]) {
-      test('D13 install ${serial == null ? 'without' : 'with'} --serial',
-          () async {
+      test('install ${serial == null ? 'without' : 'with'} --serial', () async {
         final dir = await bundleDir();
         final rig = await matchingRig();
         final code = await rig.go(<String>[
@@ -372,7 +389,7 @@ void main() {
         ]);
         expect(code, 0);
 
-        expect(rig.calls, hasLength(5));
+        expect(rig.calls, hasLength(6));
         for (final call in rig.calls) {
           expect(call.executable, 'adb', reason: '$call');
           if (serial != null) {
@@ -389,7 +406,7 @@ void main() {
     }
   });
 
-  group('E18/S4 run start sequence', () {
+  group('run start sequence', () {
     final pidofCall = <String>['shell', 'pidof', kShellPackage];
     final forceStopCall = <String>['shell', 'am', 'force-stop', kShellPackage];
     final startCall = <String>[
@@ -540,7 +557,7 @@ void main() {
     });
   });
 
-  group('E17 run relays app log lines', () {
+  group('run relays app log lines', () {
     test('strips the prefix, keeps order, relays the VM line once', () async {
       final rig = Rig();
       final done = rig.go(<String>['android', 'run']);
@@ -672,7 +689,7 @@ void main() {
       expect(rig.outLines, <String>['only an app line']);
     });
 
-    test('D9 stays running until the stream closes', () async {
+    test('stays running until the stream closes', () async {
       final rig = Rig();
       var completed = false;
       final done = rig.go(<String>['android', 'run']).then((c) {
@@ -687,7 +704,7 @@ void main() {
       expect(await done, 0);
     });
 
-    test('D9 terminate kills logcat and exits 0', () async {
+    test('terminate kills logcat and exits 0', () async {
       final rig = Rig();
       final done = rig.go(<String>['android', 'run']);
       await until(() => rig.starts.isNotEmpty);
@@ -787,7 +804,7 @@ void main() {
     });
   });
 
-  group('D13 --serial on every adb call', () {
+  group('--serial on every adb call', () {
     Future<void> drive(String command, Rig rig, List<String> serialArgs) async {
       switch (command) {
         case 'ping':

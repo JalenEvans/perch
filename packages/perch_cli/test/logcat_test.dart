@@ -18,7 +18,7 @@ const String vm =
     'The Dart VM service is listening on http://127.0.0.1:34395/z2kf0O0Vlvg=/';
 
 void main() {
-  group('E17 stripLogcatPrefix', () {
+  group('stripLogcatPrefix', () {
     final stripped = <String, String>{
       // brief format
       'I/flutter ( 1234): hello': 'hello',

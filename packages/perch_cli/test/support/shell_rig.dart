@@ -15,7 +15,7 @@ class TestSdk {
   final String gradleName;
   final bool kts;
 
-  String get buildName => '$version-perch-$rev12-t$templateHash8';
+  String get buildName => '$version-perch-$rev12-t$buildKey8';
 
   /// The real `gradle.properties` the SDK's `flutter create` writes.
   String get propertiesFixture => 'templates/$version/gradle.properties.tmpl';
@@ -46,10 +46,11 @@ const TestSdk sdk3500 = TestSdk(
 String fixture(String relative) =>
     File('test/fixtures/$relative').readAsStringSync();
 
-/// First 8 hex chars of FNV-1a 64 over [shellTemplate] (computed offline with
-/// an independent implementation, see template_hash_test.dart for the
-/// algorithm).
-const String templateHash8 = 'f3757bee';
+/// `shellBuildKey(shellTemplate)`: the first 8 hex chars of FNV-1a 64 over
+/// [shellTemplate] plus the synthetic `__recipe__` -> `1` entry (computed
+/// offline with an independent implementation; see template_hash_test.dart
+/// for the algorithm).
+const String buildKey8 = '1873bc5b';
 
 /// Files the (faked) shell template embeds, keyed by project-relative path.
 const Map<String, String> shellTemplate = <String, String>{
@@ -105,6 +106,14 @@ String makeSdkRoot(Directory parent, TestSdk sdk) {
     'bin/cache/flutter.version.json',
   );
   copy('sdk/${sdk.version}/engine.version', 'bin/internal/engine.version');
+  // The real `templateDefaultGradleVersion` line(s), which decide whether the
+  // template's Gradle needs JDK 17.
+  Directory('${root.path}/packages/flutter_tools/lib/src/android')
+      .createSync(recursive: true);
+  copy(
+    'gradle_utils/${sdk.version}.dart',
+    'packages/flutter_tools/lib/src/android/gradle_utils.dart',
+  );
   return root.path;
 }
 
@@ -154,7 +163,7 @@ class ShellRig {
 
   String get cacheRoot => '${tmp.path}/cache';
   String get home => '${tmp.path}/home';
-  String get buildDir => '$cacheRoot/${sdk.rev12}-$templateHash8/perch_shell';
+  String get buildDir => '$cacheRoot/${sdk.rev12}-$buildKey8/perch_shell';
   String get apkPath => '$buildDir/build/app/outputs/flutter-apk/app-debug.apk';
   String get stampPath => '$buildDir/.perch-complete';
   String get gradlePath => 'android/app/${sdk.gradleName}';
@@ -162,6 +171,35 @@ class ShellRig {
   String get propertiesPath => 'android/gradle.properties';
 
   File file(String relative) => File('$buildDir/$relative');
+
+  /// Replaces the fake SDK's gradle_utils.dart; null deletes it.
+  void setGradleUtils(String? content) {
+    final f = File(
+      '$sdkRoot/packages/flutter_tools/lib/src/android/gradle_utils.dart',
+    );
+    if (content == null) {
+      if (f.existsSync()) f.deleteSync();
+    } else {
+      f.createSync(recursive: true);
+      f.writeAsStringSync(content);
+    }
+  }
+
+  /// The runner and build runner, for helpers in other support libraries that
+  /// call `run` with extra parameters.
+  ProcessRunner get runnerFn => _runner;
+  BuildRunner get buildRunnerFn => _build;
+
+  String get lockPath => '$cacheRoot/.lock';
+
+  /// The cache-root lock file as it was when `flutter create`/`build` ran.
+  String? lockAtCreate;
+  String? lockAtBuildStart;
+
+  String? _readLock() {
+    final f = File(lockPath);
+    return f.existsSync() ? f.readAsStringSync() : null;
+  }
 
   String? read(String relative) {
     final f = file(relative);
@@ -213,6 +251,7 @@ class ShellRig {
     );
     if (arguments.first == 'create') {
       staleExistedAtCreate = File('$buildDir/stale.txt').existsSync();
+      lockAtCreate = _readLock();
       if (createThrows) {
         throw ProcessException(executable, arguments, 'cannot run', 2);
       }
@@ -222,6 +261,7 @@ class ShellRig {
     }
     if (arguments.first == 'build') {
       atBuildStamp = stampExists;
+      lockAtBuildStart = _readLock();
       for (final path in <String>[
         ...shellTemplate.keys,
         generatedMainActivity,

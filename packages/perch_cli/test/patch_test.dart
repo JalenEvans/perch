@@ -43,7 +43,7 @@ Matcher get patchError => throwsA(
     );
 
 void main() {
-  group('E6 patchApplicationId', () {
+  group('patchApplicationId', () {
     for (final sdk in sdks) {
       group('real ${sdk.version} template', () {
         test('rewrites only the applicationId line, keeping syntax', () {
@@ -111,7 +111,7 @@ void main() {
     }
   });
 
-  group('E6 patchNamespace', () {
+  group('patchNamespace', () {
     for (final sdk in sdks) {
       group('real ${sdk.version} template', () {
         test('rewrites only the namespace line, keeping syntax', () {
@@ -173,7 +173,7 @@ void main() {
     }
   });
 
-  group('E7 patchMinSdk', () {
+  group('patchMinSdk', () {
     for (final sdk in sdks) {
       group('real ${sdk.version} template', () {
         test('rewrites only the minSdk line, keeping syntax', () {
@@ -242,7 +242,7 @@ void main() {
     }
   });
 
-  group('E9 patchManifestLabel', () {
+  group('patchManifestLabel', () {
     for (final sdk in sdks) {
       group('real ${sdk.version} template', () {
         test('rewrites only the application label', () {
@@ -304,7 +304,7 @@ void main() {
     }
   });
 
-  group('E10 setGradleJavaHome', () {
+  group('setGradleJavaHome', () {
     const key = 'org.gradle.java.home=';
     const template = 'org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=2G\n'
         'android.useAndroidX=true\n'

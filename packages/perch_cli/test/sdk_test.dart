@@ -55,7 +55,7 @@ class Call {
 }
 
 void main() {
-  group('E1/E2 readFlutterSdk with real SDK files', () {
+  group('readFlutterSdk with real SDK files', () {
     test('3.50.0 reads flutter.version.json (no version file present)', () {
       final files = sdkFiles(root, '3.50.0');
       expect(files.containsKey(versionPath), isFalse);
@@ -110,7 +110,7 @@ void main() {
     });
   });
 
-  group('E3 readFlutterSdk errors', () {
+  group('readFlutterSdk errors', () {
     test('nothing readable: names the version file', () {
       expect(
         () => readFlutterSdk(root, read: (_) => null),
@@ -175,7 +175,7 @@ void main() {
     });
   });
 
-  group('E5 FlutterSdkInfo', () {
+  group('FlutterSdkInfo', () {
     test('engineRev12 is the first 12 characters', () {
       const info = FlutterSdkInfo(
         root: root,
@@ -218,7 +218,7 @@ void main() {
       });
     }
 
-    test('S1 an uppercase hex revision is accepted and lowercased', () {
+    test('an uppercase hex revision is accepted and lowercased', () {
       const info = FlutterSdkInfo(
         root: root,
         version: '3.50.0',
@@ -227,7 +227,7 @@ void main() {
       expect(info.engineRev12, '371f77202a73');
     });
 
-    test('S1 mixed-case hex is lowercased', () {
+    test('mixed-case hex is lowercased', () {
       const info = FlutterSdkInfo(
         root: root,
         version: '1.0.0',
@@ -247,7 +247,7 @@ void main() {
       '371f 77202a73',
       '..',
     ]) {
-      test('S1 a non-hex revision ("$bad") throws SdkDetectionException', () {
+      test('a non-hex revision ("$bad") throws SdkDetectionException', () {
         final info = FlutterSdkInfo(
           root: root,
           version: '1.0.0',
@@ -276,7 +276,7 @@ void main() {
     });
   });
 
-  group('E4 locateFlutterRoot', () {
+  group('locateFlutterRoot', () {
     ProcessRunner runnerReturning(
       List<Call> calls,
       ProcessResult Function() result,

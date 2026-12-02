@@ -16,13 +16,29 @@ Matcher get unlockedEnv => predicate<Map<String, String>?>(
 
 void main() {
   for (final sdk in <TestSdk>[sdk3106, sdk3500]) {
-    group('E11 shell build with Flutter ${sdk.version}', () {
+    group('shell build with Flutter ${sdk.version}', () {
       test('creates, overlays, patches, then builds the debug apk', () async {
         final rig = await ShellRig.create(sdk: sdk);
-        final code = await rig.go(<String>['shell', 'build']);
+        // 3.10.6's template uses Gradle 7.5, which needs JDK 17: pass one
+        // explicitly (the flag always wins) so the build is warning-free.
+        // 3.50.0 needs no JDK override.
+        final needsJdk = sdk.version == '3.10.6';
+        final code = await rig.go(<String>[
+          'shell',
+          'build',
+          if (needsJdk) ...<String>['--java-home', '/jdk17/home'],
+        ]);
 
         expect(code, 0);
         expect(rig.err.toString(), isEmpty);
+        final javaHome = rig.atBuild[rig.propertiesPath]!
+            .split('\n')
+            .where((l) => l.startsWith('org.gradle.java.home='))
+            .toList();
+        expect(
+          javaHome,
+          needsJdk ? <String>['org.gradle.java.home=/jdk17/home'] : isEmpty,
+        );
 
         // flutter create ... then flutter build apk ..., in that order.
         expect(rig.builds, hasLength(2));
@@ -56,7 +72,7 @@ void main() {
         await rig.go(<String>['shell', 'build']);
         expect(
           rig.buildDir,
-          '${rig.cacheRoot}/${sdk.rev12}-$templateHash8/perch_shell',
+          '${rig.cacheRoot}/${sdk.rev12}-$buildKey8/perch_shell',
         );
         expect(Directory(rig.buildDir).existsSync(), isTrue);
         expect(rig.builds.first.arguments.last, rig.buildDir);
@@ -145,7 +161,7 @@ void main() {
     });
   }
 
-  group('E11 shell build cache and cleanup', () {
+  group('shell build cache and cleanup', () {
     test('an existing apk is a cache hit: path printed, nothing run', () async {
       final rig = await ShellRig.create();
       rig.putApk();
@@ -168,7 +184,7 @@ void main() {
 
     test('the default cache root is <HOME>/.perch/shells', () async {
       final rig = await ShellRig.create();
-      final dir = '${rig.home}/.perch/shells/${rig.sdk.rev12}-$templateHash8/'
+      final dir = '${rig.home}/.perch/shells/${rig.sdk.rev12}-$buildKey8/'
           'perch_shell';
       final apk = '$dir/build/app/outputs/flutter-apk/app-debug.apk';
       File(apk)
@@ -195,7 +211,7 @@ void main() {
     });
   });
 
-  group('S3 completion stamp', () {
+  group('shell build completion stamp', () {
     test('a successful build writes the stamp after the apk check', () async {
       final rig = await ShellRig.create();
       expect(await rig.go(<String>['shell', 'build']), 0);
@@ -250,7 +266,7 @@ void main() {
     });
   });
 
-  group('S1 engine revision safety', () {
+  group('shell build engine revision safety', () {
     Future<ShellRig> rigWithEngine(String engineVersion) async {
       final rig = await ShellRig.create(sdk: sdk3106);
       File('${rig.sdkRoot}/bin/internal/engine.version')
@@ -272,7 +288,7 @@ void main() {
           File('${rig.tmp.path}/sentinel.txt'),
           File('${rig.tmp.path}/outside_dir/sentinel.txt'),
           File(
-            '${rig.tmp.path}/outside_d-$templateHash8/perch_shell/sentinel.txt',
+            '${rig.tmp.path}/outside_d-$buildKey8/perch_shell/sentinel.txt',
           ),
         ];
         for (final sentinel in sentinels) {
@@ -298,16 +314,16 @@ void main() {
       expect(await rig.go(<String>['shell', 'build']), 0);
       expect(
         rig.builds.first.arguments.last,
-        '${rig.cacheRoot}/cdbeda788a29-$templateHash8/perch_shell',
+        '${rig.cacheRoot}/cdbeda788a29-$buildKey8/perch_shell',
       );
       expect(
         rig.builds.last.arguments,
-        contains('--build-name=3.10.6-perch-cdbeda788a29-t$templateHash8'),
+        contains('--build-name=3.10.6-perch-cdbeda788a29-t$buildKey8'),
       );
     });
   });
 
-  group('E12 shell build failures', () {
+  group('shell build failures', () {
     test('flutter create exits non-zero: exit 1, no build, no path', () async {
       final rig = await ShellRig.create();
       rig.createExit = 2;
@@ -367,7 +383,7 @@ void main() {
     });
   });
 
-  group('E12 flutter root resolution', () {
+  group('flutter root resolution', () {
     test('--flutter-root wins over FLUTTER_ROOT', () async {
       final rig = await ShellRig.create();
       final code = await rig.go(
@@ -430,7 +446,7 @@ void main() {
     });
   });
 
-  group('E12 shell usage errors', () {
+  group('shell usage errors', () {
     final cases = <List<String>>[
       <String>['shell'],
       <String>['shell', 'bogus'],

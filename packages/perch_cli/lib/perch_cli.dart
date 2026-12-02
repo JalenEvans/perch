@@ -21,9 +21,11 @@ export 'src/android.dart'
         kShellActivity,
         kShellPackage,
         adbArgs,
+        assetEntriesToPush,
         isLongRunningCommand,
         stagingPath;
 export 'src/common.dart' show ProcessRunner, ProcessStarter;
+export 'src/jdk.dart' show findJdk17, templateNeedsJdk17;
 export 'src/logcat.dart' show stripLogcatPrefix;
 export 'src/shell_version.dart'
     show ShellBuildId, parseShellBuildId, parseShellVersionName;
@@ -45,8 +47,10 @@ export 'src/sdk.dart'
         locateFlutterRoot,
         readFlutterSdk;
 export 'src/setup.dart' show perchCustomDeviceJson;
-export 'src/shell_build.dart' show BuildRunner;
-export 'src/template_hash.dart' show shellTemplateHash;
+// isStrictlyInside is exported for tests only; it isn't supported API.
+export 'src/shell_build.dart' show BuildRunner, isStrictlyInside;
+export 'src/template_hash.dart'
+    show kShellRecipeVersion, shellBuildKey, shellTemplateHash;
 export 'src/vm_service.dart' show parseVmServiceLine;
 
 /// The version of the `perch` CLI.
@@ -55,6 +59,8 @@ const String perchVersion = '0.1.0';
 const Duration _defaultBannerTimeout = Duration(seconds: 60);
 const Duration _defaultPidPollInterval = Duration(milliseconds: 250);
 const Duration _defaultPidTimeout = Duration(seconds: 10);
+const Duration _defaultLockPollInterval = Duration(seconds: 1);
+const Duration _defaultLockTimeout = Duration(minutes: 15);
 
 /// Runs the `perch` CLI with [args] and returns the process exit code.
 ///
@@ -78,7 +84,10 @@ const Duration _defaultPidTimeout = Duration(seconds: 10);
 /// [buildRunner] (default: [Process.run]). They read `FLUTTER_ROOT` and the
 /// home directory from [environment] (default: [Platform.environment]), cache
 /// shells under [cacheRoot] (default: `<home>/.perch/shells`) and overlay
-/// [shellTemplate] (default: the template embedded in perch).
+/// [shellTemplate] (default: the template embedded in perch). A build holds
+/// `<cacheRoot>/.lock`, polling a held lock every [lockPollInterval] (1
+/// second) for up to [lockTimeout] (15 minutes); [clock] (default:
+/// [DateTime.now]) times the lock.
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -95,6 +104,9 @@ Future<int> run(
   Map<String, String>? environment,
   String? cacheRoot,
   Map<String, String>? shellTemplate,
+  DateTime Function()? clock,
+  Duration? lockPollInterval,
+  Duration? lockTimeout,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -118,6 +130,10 @@ Future<int> run(
         shellTemplate ?? decodeShellTemplate(kShellTemplate),
     out: out,
     err: err,
+    hostPid: hostPid ?? pid,
+    clock: clock ?? DateTime.now,
+    lockPollInterval: lockPollInterval ?? _defaultLockPollInterval,
+    lockTimeout: lockTimeout ?? _defaultLockTimeout,
   );
 
   try {

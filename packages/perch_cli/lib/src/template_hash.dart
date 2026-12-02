@@ -30,3 +30,17 @@ String shellTemplateHash(Map<String, String> files) {
   // sign bit from smearing into them.
   return (hash >>> 32).toRadixString(16).padLeft(8, '0');
 }
+
+/// The version of how perch turns the template into a shell (the `flutter
+/// create` flags, patches, overlays). Bump it whenever that recipe changes
+/// so existing cached and installed shells are rebuilt.
+const int kShellRecipeVersion = 1;
+
+/// The 8-hex-digit key of a shell build: [shellTemplateHash] of the template
+/// [files] plus a synthetic `__recipe__` -> [kShellRecipeVersion] entry.
+///
+/// It names the cache dir and ends the shell's versionName, so a change to
+/// either the template or the build recipe yields a new shell.
+String shellBuildKey(Map<String, String> files) => shellTemplateHash(
+      <String, String>{...files, '__recipe__': '$kShellRecipeVersion'},
+    );

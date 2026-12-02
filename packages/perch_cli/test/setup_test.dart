@@ -38,7 +38,7 @@ class Rig {
 ProcessResult failed() => ProcessResult(0, 1, '', 'boom');
 
 void main() {
-  group('D12 perchCustomDeviceJson', () {
+  group('perchCustomDeviceJson', () {
     test('default entry pins the schema keys and commands', () {
       final json = perchCustomDeviceJson();
       expect(json['id'], 'perch');
@@ -165,7 +165,7 @@ void main() {
     });
   });
 
-  group('D14 perch setup', () {
+  group('perch setup', () {
     test('--print writes the JSON to out and runs nothing', () async {
       final rig = Rig();
       expect(await rig.go(<String>['setup', '--print']), 0);
@@ -195,7 +195,7 @@ void main() {
       expect(rig.calls, isEmpty);
     });
 
-    test('E20 --perch-command is one element, never split', () async {
+    test('--perch-command is one element, never split', () async {
       final rig = Rig();
       await rig.go(<String>[
         'setup',
@@ -215,7 +215,7 @@ void main() {
       );
     });
 
-    test('E20 a Windows-style path with spaces stays one element', () async {
+    test('a Windows-style path with spaces stays one element', () async {
       final rig = Rig();
       await rig.go(<String>[
         'setup',

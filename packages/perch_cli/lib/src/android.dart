@@ -31,6 +31,13 @@ const String kAppKernelPath = 'files/perch/kernel_blob.bin';
 
 const String _appKernelDir = 'files/perch';
 
+/// The shell's asset overlay root (relative to its data dir); AssetOverlay
+/// serves `<it>/assets/flutter_assets`.
+const String _appResDir = 'files/perch/res';
+
+/// The pushed kernel's version stamp, read by KernelSwap.
+const String _kernelStampPath = 'files/perch/kernel.shell';
+
 /// Printed by `perch android forward` once the port forward is in place.
 const String kForwardReadyMarker = 'perch: forwarding ready';
 
@@ -149,7 +156,7 @@ Future<int> runAndroid(
       return _install(
         adb,
         rest.single,
-        stagingPath(hostPid),
+        hostPid,
         out,
         err,
         host: host,
@@ -158,9 +165,17 @@ Future<int> runAndroid(
       );
     case 'uninstall':
       expectArgs(0, '');
-      // Non-zero (e.g. shell not installed, so run-as fails) exits 1.
-      final removed = await adb(_runAs(<String>['rm', '-f', kAppKernelPath]));
-      return removed == null ? exitProblem : exitOk;
+      // Non-zero (e.g. shell not installed, so run-as fails) exits 1; the
+      // second call would only fail the same way, so it is skipped.
+      if (await adb(_runAs(<String>['rm', '-f', kAppKernelPath])) == null) {
+        return exitProblem;
+      }
+      // Also drop the pushed assets and the kernel's version stamp, so the
+      // shell boots fully back to its own app.
+      final cleaned = await adb(
+        _runAs(<String>['rm', '-rf', _appResDir, _kernelStampPath]),
+      );
+      return cleaned == null ? exitProblem : exitOk;
     case 'run':
       expectArgs(0, '');
       return _run(
@@ -243,14 +258,15 @@ Future<int> _ping(
 Future<int> _install(
   _Adb adb,
   String localPath,
-  String staging,
+  int hostPid,
   StringSink out,
   StringSink err, {
   required ShellHost host,
   required String? serial,
   required bool autoShell,
 }) async {
-  // Only the kernel is pushed: the shell's own snapshots match its engine.
+  // The shell's own snapshots match its engine, so only the kernel and the
+  // project's assets are pushed.
   final base = localPath.replaceFirst(RegExp(r'[/\\]+$'), '');
   final kernel = '$base/$_kernelBlob';
   if (!File(kernel).existsSync()) {
@@ -260,17 +276,17 @@ Future<int> _install(
 
   // The kernel only boots on a shell built from the same engine, so make
   // sure the installed shell matches the project's Flutter SDK first.
-  if (!await _ensureMatchingShell(
+  final shellVersion = await _ensureMatchingShell(
     adb,
     host,
     serial: serial,
     autoShell: autoShell,
-  )) {
-    return exitProblem;
-  }
+  );
+  if (shellVersion == null) return exitProblem;
 
   // adb can't write the app's private dirs, so stage in /data/local/tmp and
   // let `run-as` (which runs as the app, cwd = its data dir) copy it in.
+  final staging = stagingPath(hostPid);
   if (await adb(<String>['push', kernel, staging]) == null) {
     return exitProblem;
   }
@@ -285,49 +301,125 @@ Future<int> _install(
   await adb(<String>['shell', 'rm', '-f', staging]);
 
   if (!copied) return exitProblem;
+
+  // Record which shell this kernel is for. The shell ignores a kernel whose
+  // stamp doesn't match its own versionName (e.g. after a shell reinstall),
+  // so a missing stamp means the kernel won't be used: stop here.
+  final stamp = "'echo $shellVersion > $_kernelStampPath'";
+  if (await adb(_runAs(<String>['sh', '-c', stamp])) == null) {
+    return exitProblem;
+  }
   out.writeln('Installed $kernel to $kShellPackage:$kAppKernelPath');
+
+  if (!await _pushAssets(adb, base, hostPid, out)) return exitProblem;
   return exitOk;
 }
 
+/// Bundle entries that are not assets: the kernel (pushed separately) and
+/// the two snapshots (the shell's own must match its engine).
+const Set<String> _notAssets = <String>{
+  _kernelBlob,
+  'vm_snapshot_data',
+  'isolate_snapshot_data',
+};
+
+/// The top-level names in the `flutter_assets` [bundleDir] to push as
+/// assets: everything except the kernel and the two snapshots (top level
+/// only), sorted by code unit so the push order is deterministic.
+List<String> assetEntriesToPush(String bundleDir) {
+  final names = <String>[];
+  for (final entity in Directory(bundleDir).listSync(followLinks: false)) {
+    final name = entity.path.split(RegExp(r'[/\\]')).last;
+    if (!_notAssets.contains(name)) names.add(name);
+  }
+  return names..sort();
+}
+
+/// The device dir assets are staged in, keyed like [stagingPath].
+String _assetStagingDir(int hostPid) => '/data/local/tmp/perch_assets_$hostPid';
+
+/// Pushes the bundle's assets into `files/perch/res/assets/flutter_assets`,
+/// where the shell's AssetOverlay serves them over its own.
+///
+/// Stages in /data/local/tmp, then one `run-as` script swaps the app's copy
+/// (removing assets the project no longer has). The staging dir is always
+/// removed; a failed removal alone doesn't fail the install. Returns false
+/// after a message on failure. Does nothing when there are no assets.
+Future<bool> _pushAssets(
+  _Adb adb,
+  String bundleDir,
+  int hostPid,
+  StringSink out,
+) async {
+  final entries = assetEntriesToPush(bundleDir);
+  if (entries.isEmpty) return true;
+  final staging = _assetStagingDir(hostPid);
+
+  var ok = await adb(<String>['shell', 'mkdir', '-p', staging]) != null;
+  for (final entry in entries) {
+    if (!ok) break;
+    // A trailing slash pushes files and directories alike into the dir.
+    ok = await adb(<String>['push', '$bundleDir/$entry', '$staging/']) != null;
+  }
+  if (ok) {
+    final script = 'rm -rf $_appResDir && mkdir -p $_appResDir/assets && '
+        'cp -r $staging $_appResDir/assets/flutter_assets';
+    ok = await adb(_runAs(<String>['sh', '-c', "'$script'"])) != null;
+  }
+
+  await adb(<String>['shell', 'rm', '-rf', staging]);
+  if (ok) out.writeln('Installed ${entries.length} asset entries');
+  return ok;
+}
+
 /// Makes sure the installed shell was built for the project SDK's engine and
-/// from this perch's shell template, (re)installing a cached or freshly
-/// built one if not. Returns false after writing a message on failure, or
-/// when [autoShell] is off and the shell doesn't match.
-Future<bool> _ensureMatchingShell(
+/// from this perch's shell template and recipe, (re)installing a cached or
+/// freshly built one if not.
+///
+/// Returns the versionName of the shell now on the device (the kernel's
+/// stamp), or null after writing a message on failure, or when [autoShell]
+/// is off and the shell doesn't match.
+Future<String?> _ensureMatchingShell(
   _Adb adb,
   ShellHost host, {
   required String? serial,
   required bool autoShell,
 }) async {
   final sdk = await resolveFlutterSdk(host);
-  if (sdk == null) return false;
+  if (sdk == null) return null;
   final template = loadShellTemplate(host);
-  if (template == null) return false;
+  if (template == null) return null;
 
   final dump =
       await adb(<String>['shell', 'dumpsys', 'package', kShellPackage]);
-  if (dump == null) return false;
+  if (dump == null) return null;
   final versionName = parseShellVersionName('${dump.stdout}');
   final installed = versionName == null ? null : parseShellBuildId(versionName);
-  // The kernel format follows the engine's Dart VM, and the template hash
+  // The kernel format follows the engine's Dart VM, and the build key
   // catches shells built from older perch code (e.g. a KernelSwap fix). The
   // Flutter version string itself doesn't matter.
-  if (installed != null &&
-      installed.engineRev12 == sdk.engineRev12 &&
-      installed.templateHash == template.hash) {
-    return true;
+  final sameEngine =
+      installed != null && installed.engineRev12 == sdk.engineRev12;
+  if (sameEngine && installed.templateHash == template.hash) {
+    return versionName;
   }
 
-  final have = versionName == null
-      ? 'The Perch shell is not installed on the device.'
-      : 'The installed Perch shell ($versionName) was not built for this '
-          'project\'s Flutter SDK.';
+  final String have;
+  if (versionName == null) {
+    have = 'The Perch shell is not installed on the device.';
+  } else if (sameEngine) {
+    have = 'The installed Perch shell ($versionName) was built by a '
+        'different perch version.';
+  } else {
+    have = 'The installed Perch shell ($versionName) was not built for this '
+        'project\'s Flutter SDK.';
+  }
   final want = 'It needs ${shellBuildName(sdk, template.hash)} '
       '(Flutter ${sdk.version}, engine ${sdk.engineRev12}).';
 
   if (!autoShell) {
     final cacheRoot = host.resolveCacheRoot();
-    if (cacheRoot == null) return false;
+    if (cacheRoot == null) return null;
     final apk = shellApkPath(cacheRoot, sdk.engineRev12, template.hash);
     host.err
       ..writeln(have)
@@ -338,7 +430,7 @@ Future<bool> _ensureMatchingShell(
         'signed with a different debug key), run '
         '`adb uninstall $kShellPackage` first.',
       );
-    return false;
+    return null;
   }
 
   host.out
@@ -348,7 +440,7 @@ Future<bool> _ensureMatchingShell(
   // build never leaves the device without a shell.
   // install runs inside `flutter run`, which holds the SDK's startup lock.
   final apk = await ensureShellApk(host, sdk, alreadyLocked: true);
-  if (apk == null) return false;
+  if (apk == null) return null;
 
   // Shells built by other Flutter/AGP versions may be signed with a
   // different debug key, so `install -r` would fail with
@@ -362,9 +454,9 @@ Future<bool> _ensureMatchingShell(
   } on ProcessException {
     // adb itself is missing; the install below reports it.
   }
-  if (await adb(<String>['install', apk]) == null) return false;
+  if (await adb(<String>['install', apk]) == null) return null;
   host.out.writeln('Installed the Perch shell from $apk');
-  return true;
+  return shellBuildName(sdk, template.hash);
 }
 
 String _describe(Duration d) =>

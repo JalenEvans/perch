@@ -68,7 +68,7 @@ void main() {
     expect(perchVersion, '0.1.0');
   });
 
-  group('C1 --version', () {
+  group('--version', () {
     test('prints the version and exits 0', () async {
       final h = harness();
       final code = await h.runCli(<String>['--version']);
@@ -78,7 +78,7 @@ void main() {
     });
   });
 
-  group('C2 help', () {
+  group('help', () {
     for (final args in <List<String>>[
       <String>['--help'],
       <String>[],
@@ -93,7 +93,7 @@ void main() {
     }
   });
 
-  group('C3 usage errors', () {
+  group('usage errors', () {
     for (final args in <List<String>>[
       <String>['frobnicate'],
       <String>['--frobnicate'],
@@ -111,7 +111,7 @@ void main() {
   group('doctor', () {
     const okJson = '{"frameworkVersion":"3.50.0","channel":"stable"}';
 
-    test('C4 success reports the flutter version and exits 0', () async {
+    test('success reports the flutter version and exits 0', () async {
       final h = harness(behavior: respondWith(0, okJson));
       final code = await h.runCli(<String>['doctor']);
       expect(code, 0);
@@ -119,7 +119,7 @@ void main() {
       expectFlutterVersionCall(h);
     });
 
-    test('C5 ProcessException reports flutter not found, exit 1', () async {
+    test('ProcessException reports flutter not found, exit 1', () async {
       final h = harness(
         behavior: (String executable, List<String> arguments) async {
           throw ProcessException(executable, arguments, 'not found', 2);
@@ -132,7 +132,7 @@ void main() {
       expectFlutterVersionCall(h);
     });
 
-    test('C5 non-zero exit code reports failure, exit 1', () async {
+    test('non-zero exit code reports failure, exit 1', () async {
       final h = harness(behavior: respondWith(3, '', 'boom'));
       final code = await h.runCli(<String>['doctor']);
       expect(code, 1);
@@ -147,7 +147,7 @@ void main() {
       'non-string frameworkVersion': '{"frameworkVersion":3}',
       'JSON that is not an object': '[1,2,3]',
     }.entries) {
-      test('C6 ${entry.key} exits 1 without throwing', () async {
+      test('${entry.key} exits 1 without throwing', () async {
         final h = harness(behavior: respondWith(0, entry.value));
         final code = await h.runCli(<String>['doctor']);
         expect(code, 1);
@@ -164,7 +164,7 @@ void main() {
       expect(h.calls, isEmpty);
     });
 
-    group('C6b tolerant JSON extraction', () {
+    group('doctor tolerant JSON extraction', () {
       const preamble =
           'Waiting for another flutter command to release the startup '
           'lock...\n';
@@ -190,7 +190,7 @@ void main() {
     });
 
     for (final os in <String>['macos', 'linux', 'windows']) {
-      test('C7 reports the host OS $os', () async {
+      test('reports the host OS $os', () async {
         final h = harness(
           operatingSystem: os,
           behavior: respondWith(0, okJson),
@@ -200,7 +200,7 @@ void main() {
       });
     }
 
-    test('C7 reports the host OS even when flutter is missing', () async {
+    test('reports the host OS even when flutter is missing', () async {
       final h = harness(
         operatingSystem: 'linux',
         behavior: (String executable, List<String> arguments) async {

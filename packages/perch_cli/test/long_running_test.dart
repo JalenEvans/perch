@@ -2,7 +2,7 @@ import 'package:perch_cli/perch_cli.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('E21 isLongRunningCommand', () {
+  group('isLongRunningCommand', () {
     final longRunning = <List<String>>[
       <String>['android', 'run'],
       <String>['android', 'forward', '8100', '8101'],

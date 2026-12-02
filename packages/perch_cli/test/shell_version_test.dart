@@ -9,7 +9,7 @@ String fixture(String name) =>
 const String installedVersion = 'versionName=0.1.0';
 
 void main() {
-  group('E14 parseShellVersionName', () {
+  group('parseShellVersionName', () {
     test('real dumpsys of the installed shell gives its versionName', () {
       expect(parseShellVersionName(fixture('installed.txt')), '0.1.0');
     });
@@ -61,7 +61,7 @@ void main() {
     }
   });
 
-  group('S2 parseShellBuildId', () {
+  group('parseShellBuildId', () {
     // name: [flutterVersion, engineRev12, templateHash]
     final good = <String, List<String>>{
       '3.50.0-perch-371f77202a73-tf3757bee': <String>[

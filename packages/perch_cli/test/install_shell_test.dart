@@ -16,10 +16,10 @@ String get missingDump => fixture('dumpsys/missing.txt');
 
 /// The 3.50.0 revision the rig's SDK reports, and the shell template hash.
 const String currentRev = '371f77202a73';
-final String matching = dumpsysFor('3.50.0-perch-$currentRev-t$templateHash8');
+final String matching = dumpsysFor('3.50.0-perch-$currentRev-t$buildKey8');
 
 /// A shell built from a different engine revision.
-final String stale = dumpsysFor('3.50.0-perch-aaaaaaaaaaaa-t$templateHash8');
+final String stale = dumpsysFor('3.50.0-perch-aaaaaaaaaaaa-t$buildKey8');
 
 /// A shell with the right engine but built from an older shell template.
 final String oldTemplate = dumpsysFor('3.50.0-perch-$currentRev-t00000000');
@@ -49,8 +49,32 @@ List<String> uninstallCall({String? serial}) =>
 List<String> installCall(String apk, {String? serial}) =>
     adbArgs(<String>['install', apk], serial: serial);
 
-/// The existing kernel push flow, as run after any shell (re)install.
-List<List<String>> kernelFlow(Directory dir, {String? serial}) {
+/// The shell's version name for the 3.50.0 test SDK (what a freshly built
+/// shell is called, and what the matching dumpsys reports).
+const String currentName = '3.50.0-perch-$currentRev-t$buildKey8';
+
+/// Records which shell build the pushed kernel belongs to.
+List<String> stampCall({String versionName = currentName, String? serial}) =>
+    adbArgs(
+      <String>[
+        'shell',
+        'run-as',
+        kShellPackage,
+        'sh',
+        '-c',
+        "'echo $versionName > files/perch/kernel.shell'",
+      ],
+      serial: serial,
+    );
+
+/// The kernel push flow, as run after any shell (re)install: push, mkdir, cp,
+/// staging cleanup, then the version stamp. [versionName] is the shell's
+/// versionName: the parsed one when it matched, else the freshly built one.
+List<List<String>> kernelFlow(
+  Directory dir, {
+  String? serial,
+  String versionName = currentName,
+}) {
   final staging = stagingPath(hostPid);
   return <List<String>>[
     adbArgs(<String>['push', '${dir.path}/kernel_blob.bin', staging],
@@ -71,6 +95,7 @@ List<List<String>> kernelFlow(Directory dir, {String? serial}) {
       serial: serial,
     ),
     adbArgs(<String>['shell', 'rm', '-f', staging], serial: serial),
+    stampCall(versionName: versionName, serial: serial),
   ];
 }
 
@@ -86,7 +111,7 @@ ProcessResult? Function(Call) respond(
 }
 
 void main() {
-  group('E15 install checks the installed shell version', () {
+  group('install checks the installed shell version', () {
     test('matching engine revision: only the kernel push flow runs', () async {
       final rig = await ShellRig.create(handler: respond(matching));
       final dir = await bundleDir();
@@ -103,15 +128,18 @@ void main() {
     test('only revision and template hash matter, not the flutter version',
         () async {
       final rig = await ShellRig.create(
-        handler:
-            respond(dumpsysFor('3.99.9-perch-$currentRev-t$templateHash8')),
+        handler: respond(dumpsysFor('3.99.9-perch-$currentRev-t$buildKey8')),
       );
       final dir = await bundleDir();
 
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(),
-        ...kernelFlow(dir),
+        // The stamp records the versionName parsed from dumpsys.
+        ...kernelFlow(
+          dir,
+          versionName: '3.99.9-perch-$currentRev-t$buildKey8',
+        ),
       ]);
     });
 
@@ -185,9 +213,9 @@ void main() {
 
       await rig.go(<String>['android', 'install', dir.path]);
       expect(rig.builds.first.arguments.last, rig.buildDir);
-      expect(rig.buildDir, contains('$currentRev-$templateHash8'));
+      expect(rig.buildDir, contains('$currentRev-$buildKey8'));
       expect(rig.builds.last.arguments,
-          contains('--build-name=3.50.0-perch-$currentRev-t$templateHash8'));
+          contains('--build-name=3.50.0-perch-$currentRev-t$buildKey8'));
     });
 
     test('mismatch without a cache: builds the shell, then replaces it',
@@ -336,7 +364,7 @@ void main() {
     });
   });
 
-  group('E16 install failures and --no-auto-shell', () {
+  group('install failures and --no-auto-shell', () {
     test('adb install failure: exit 1, the kernel is not pushed', () async {
       final rig = await ShellRig.create(
         handler: respond(
@@ -516,6 +544,99 @@ void main() {
         dumpsysCall(serial: 'emu-1'),
         ...kernelFlow(dir, serial: 'emu-1'),
       ]);
+    });
+  });
+
+  group('install version stamp', () {
+    test('a failed stamp exits 1 after the kernel flow', () async {
+      final rig = await ShellRig.create(
+        handler: respond(
+          matching,
+          other: (call) => call.arguments.join(' ').contains('kernel.shell')
+              ? failed()
+              : null,
+        ),
+      );
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        ...kernelFlow(dir),
+      ]);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('on the replace path the stamp holds the new build name', () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      final stamp = rig.runnerArgs.last;
+      expect(stamp, stampCall(versionName: rig.sdk.buildName));
+      expect(stamp.last, isNot(contains('aaaaaaaaaaaa')));
+    });
+
+    test('the stamp command is one single-quoted sh -c script', () async {
+      final rig = await ShellRig.create(handler: respond(matching));
+      final dir = await bundleDir();
+
+      await rig.go(<String>['android', 'install', dir.path]);
+      expect(rig.runnerArgs.last, <String>[
+        'shell',
+        'run-as',
+        'dev.perch.shell',
+        'sh',
+        '-c',
+        "'echo $currentName > files/perch/kernel.shell'",
+      ]);
+    });
+
+    test('nothing is stamped when the install fails before the kernel',
+        () async {
+      final rig = await ShellRig.create(
+        handler: respond(
+          stale,
+          other: (call) => call.arguments.contains('install') ? failed() : null,
+        ),
+      );
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(
+        rig.runnerArgs.where((a) => a.join(' ').contains('kernel.shell')),
+        isEmpty,
+      );
+    });
+  });
+
+  group('--no-auto-shell message when only the template differs', () {
+    test('says the shell was built by a different perch version', () async {
+      final rig = await ShellRig.create(handler: respond(oldTemplate));
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', 'install', dir.path, '--no-auto-shell'],
+      );
+      expect(code, 1);
+      final message = rig.err.toString();
+      expect(message, contains('built by a different perch version'));
+      expect(message, isNot(contains('different Flutter SDK')));
+      expect(message, contains('perch shell build'));
+    });
+
+    test('a different engine still blames the Flutter SDK', () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      final dir = await bundleDir();
+
+      await rig.go(
+        <String>['android', 'install', dir.path, '--no-auto-shell'],
+      );
+      final message = rig.err.toString();
+      expect(message, isNot(contains('built by a different perch version')));
+      expect(message, contains("Flutter SDK"));
     });
   });
 }

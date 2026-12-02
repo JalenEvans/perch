@@ -29,6 +29,10 @@ object KernelSwap {
     private const val TAG = "Perch"
     private const val KERNEL = "kernel_blob.bin"
 
+    // Written by the CLI next to the pushed kernel: the versionName of the
+    // shell the kernel was pushed for.
+    private const val KERNEL_STAMP = "kernel.shell"
+
     // Marks the extracted kernel as replaced, so a later launch without a
     // pushed kernel knows to put the APK's own kernel back. ResourceExtractor
     // won't restore it because the file already exists.
@@ -73,12 +77,24 @@ object KernelSwap {
         try {
             var usePushed = pushed.isFile
 
-            // A kernel pushed before the current APK was installed was built
-            // for an older shell; booting it would likely crash. Treat it as
-            // absent (so a swapped kernel gets restored) but leave the file.
-            if (usePushed && pushed.lastModified() < installTime(appContext)) {
-                Log.i(TAG, "Ignoring stale pushed kernel (older than shell install): ${pushed.path}")
-                usePushed = false
+            // The CLI writes the shell versionName it pushed the kernel for
+            // next to it. A kernel stamped for another shell (or not stamped)
+            // was built for a different engine; booting it would likely crash.
+            // Treat it as absent (so a swapped kernel gets restored) but leave
+            // the file. (Comparing mtimes with the install time misfired: a
+            // push right after an install can land in the same second.)
+            if (usePushed) {
+                val stampFile = File(appContext.filesDir, "perch/$KERNEL_STAMP")
+                val stamp = if (stampFile.isFile) stampFile.readText().trim() else null
+                val shellVersion = versionName(appContext)
+                if (stamp == null || stamp != shellVersion) {
+                    Log.i(
+                        TAG,
+                        "Ignoring pushed kernel stamped for ${stamp ?: "missing"} " +
+                            "(shell is $shellVersion)",
+                    )
+                    usePushed = false
+                }
             }
 
             if (usePushed &&
@@ -124,12 +140,12 @@ object KernelSwap {
     private fun shellArgs(intent: Intent?): Array<String>? =
         if (intent == null) null else FlutterShellArgs.fromIntent(intent).toArray()
 
-    /** When the current APK was installed or last updated (epoch ms). */
+    /** This APK's versionName, e.g. `3.50.0-perch-371f77202a73-t3a7727b3`. */
     // getPackageInfo(String, Int) is deprecated on API 33+, but its
     // replacement doesn't exist on our minSdk (30).
     @Suppress("DEPRECATION")
-    private fun installTime(context: Context): Long =
-        context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+    private fun versionName(context: Context): String? =
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName
 
     /** Writes [target] through a temp file in the same dir, then renames it. */
     private fun replaceAtomically(target: File, write: (File) -> Unit) {

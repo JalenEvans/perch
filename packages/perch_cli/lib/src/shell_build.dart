@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
 
+import 'cache_lock.dart';
 import 'common.dart';
+import 'jdk.dart';
 import 'patch.dart';
 import 'sdk.dart';
 import 'template_hash.dart';
@@ -34,7 +36,23 @@ class ShellHost {
     required Map<String, String> Function() loadShellTemplate,
     required this.out,
     required this.err,
+    required this.hostPid,
+    required this.clock,
+    required this.lockPollInterval,
+    required this.lockTimeout,
   }) : _loadShellTemplate = loadShellTemplate;
+
+  /// This perch's pid, recorded in the cache lock.
+  final int hostPid;
+
+  /// The time source for the cache lock's start time, staleness and wait.
+  final DateTime Function() clock;
+
+  /// How long to wait between attempts at a held cache lock.
+  final Duration lockPollInterval;
+
+  /// How long to wait for a held cache lock before giving up.
+  final Duration lockTimeout;
 
   /// Runs short commands (adb, which).
   final ProcessRunner runner;
@@ -113,15 +131,16 @@ String shellBuildName(FlutterSdkInfo sdk, String templateHash) =>
 /// it (e.g. a build killed while Gradle was writing it) isn't trusted.
 const String _completeStamp = '.perch-complete';
 
-/// A shell template and its `shellTemplateHash`.
+/// A shell template and its build key.
 class ShellTemplate {
-  /// Creates a template from its [files], hashing them.
-  ShellTemplate(this.files) : hash = shellTemplateHash(files);
+  /// Creates a template from its [files], computing the build key.
+  ShellTemplate(this.files) : hash = shellBuildKey(files);
 
   /// Relative path -> content.
   final Map<String, String> files;
 
-  /// The 8-hex-digit `shellTemplateHash` of [files].
+  /// The 8-hex-digit `shellBuildKey` of [files] (template plus recipe
+  /// version). It names the cache dir and ends the shell's versionName.
   final String hash;
 }
 
@@ -140,8 +159,13 @@ ShellTemplate? loadShellTemplate(ShellHost host) {
 }
 
 /// Whether [child] is strictly inside [parent] once both are made absolute
-/// and `.`/`..` segments are resolved.
-bool _isStrictlyInside(String child, String parent) {
+/// and `.`/`..` segments are resolved. [parent] itself, siblings that merely
+/// share a name prefix (`cache2` vs `cache`) and paths that `..` out of it
+/// are not inside.
+///
+/// Guards deletes in the shell cache. Exported for tests only; not part of
+/// the supported API.
+bool isStrictlyInside(String child, String parent) {
   String normalized(String path) =>
       Uri.directory(Directory(path).absolute.path).normalizePath().path;
   final c = normalized(child);
@@ -183,9 +207,18 @@ Future<FlutterSdkInfo?> resolveFlutterSdk(
 
 /// Returns the cached shell APK for [sdk], building it first if needed.
 ///
-/// The cache is keyed by engine revision and template hash. Only a build
-/// dir with both the APK and the completion stamp is a cache hit; anything
-/// else there (an interrupted build) is deleted and rebuilt.
+/// The cache is keyed by engine revision and build key. Only a build dir
+/// with both the APK and the completion stamp is a cache hit; anything else
+/// there (an interrupted build) is deleted and rebuilt.
+///
+/// A build holds the cache lock (`<cacheRoot>/.lock`), so concurrent perch
+/// processes don't build into the same dir; a cache hit needs no lock. The
+/// cache is checked again once the lock is ours, in case the build we
+/// waited for produced exactly this shell. After a successful build, older
+/// builds of the same engine revision are pruned.
+///
+/// The JDK is [javaHome] if given, else `PERCH_JAVA_HOME`, else a detected
+/// JDK 17 when the SDK's Gradle needs it (or when that can't be told).
 ///
 /// Set [alreadyLocked] when perch runs inside a flutter command (e.g.
 /// `android install` under `flutter run`): that command holds the SDK's
@@ -206,15 +239,134 @@ Future<String?> ensureShellApk(
   final dir = shellBuildDir(cacheRoot, rev12, template.hash);
   final apk = shellApkPath(cacheRoot, rev12, template.hash);
   final stamp = File('$dir/$_completeStamp');
-  if (File(apk).existsSync() && stamp.existsSync()) return apk;
+  bool cached() => File(apk).existsSync() && stamp.existsSync();
+  if (cached()) return apk;
 
   // engineRev12 is validated hex, but never delete anything that isn't
   // inside the cache, whatever produced the path.
-  if (!_isStrictlyInside(dir, cacheRoot)) {
+  if (!isStrictlyInside(dir, cacheRoot)) {
     host.err.writeln('Refusing to build in $dir: it is outside $cacheRoot.');
     return null;
   }
 
+  final lock = await acquireCacheLock(
+    cacheRoot: cacheRoot,
+    pid: host.hostPid,
+    clock: host.clock,
+    pollInterval: host.lockPollInterval,
+    timeout: host.lockTimeout,
+    err: host.err,
+  );
+  if (lock == null) return null;
+  try {
+    // The build we may have waited for could have produced this very shell.
+    if (cached()) return apk;
+    final built = await _buildShell(
+      host,
+      sdk,
+      template,
+      dir: dir,
+      apk: apk,
+      stamp: stamp,
+      javaHome: await _resolveJavaHome(host, sdk, javaHome),
+      alreadyLocked: alreadyLocked,
+    );
+    if (built != null) _pruneOldBuilds(cacheRoot, rev12, keep: dir);
+    return built;
+  } finally {
+    lock.release();
+  }
+}
+
+/// Picks the JDK for Gradle: [flag], else a non-empty `PERCH_JAVA_HOME`,
+/// else a detected JDK 17 when the SDK's template needs it or when that
+/// can't be told. Returns null to leave Gradle's default, warning when a
+/// JDK 17 was (maybe) needed but none was found.
+Future<String?> _resolveJavaHome(
+  ShellHost host,
+  FlutterSdkInfo sdk,
+  String? flag,
+) async {
+  if (flag != null) return flag;
+  final fromEnv = host.environment['PERCH_JAVA_HOME'];
+  if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
+
+  String? gradleUtils;
+  try {
+    final file = File(
+      '${sdk.root}/packages/flutter_tools/lib/src/android/gradle_utils.dart',
+    );
+    if (file.existsSync()) gradleUtils = file.readAsStringSync();
+  } on FileSystemException {
+    gradleUtils = null;
+  }
+  final needs = templateNeedsJdk17(gradleUtils);
+  if (needs == false) return null;
+
+  final found = await findJdk17(
+    env: host.environment,
+    runner: host.runner,
+    operatingSystem: host.operatingSystem,
+  );
+  if (found != null) return found;
+
+  host.err
+    ..writeln(
+      needs == true
+          ? 'Flutter ${sdk.version}\'s Android template uses a Gradle that '
+              'needs JDK 17, but no JDK 17 was found.'
+          : 'Could not tell whether Flutter ${sdk.version}\'s Android '
+              'template needs JDK 17, and no JDK 17 was found.',
+    )
+    ..writeln(
+      'Building with Gradle\'s default JDK, which may fail. Set '
+      'PERCH_JAVA_HOME (or pass --java-home) to a JDK 17 home to fix that.',
+    );
+  return null;
+}
+
+/// Deletes the other `<rev12>-<8 hex>` build dirs of [rev12] under
+/// [cacheRoot] (shells for the same engine from older templates or
+/// recipes), keeping [keep]. Best effort and silent: a dir that can't be
+/// deleted is skipped.
+void _pruneOldBuilds(String cacheRoot, String rev12, {required String keep}) {
+  final sibling = RegExp('^${RegExp.escape(rev12)}-[0-9a-f]{8}\$');
+  final keepDir = Directory(keep).parent.path;
+  List<FileSystemEntity> entries;
+  try {
+    entries = Directory(cacheRoot).listSync(followLinks: false);
+  } on FileSystemException {
+    return;
+  }
+  for (final entry in entries) {
+    // Real directories only: never follow or delete through a symlink.
+    if (entry is! Directory) continue;
+    final name = entry.path.split(RegExp(r'[/\\]')).last;
+    if (!sibling.hasMatch(name)) continue;
+    if (entry.path == keepDir || !isStrictlyInside(entry.path, cacheRoot)) {
+      continue;
+    }
+    try {
+      entry.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Skipped; it is retried after the next build.
+    }
+  }
+}
+
+/// Builds the shell into [dir] (deleting whatever is there first). Returns
+/// the APK path, or null after writing a message to `err`.
+Future<String?> _buildShell(
+  ShellHost host,
+  FlutterSdkInfo sdk,
+  ShellTemplate template, {
+  required String dir,
+  required String apk,
+  required File stamp,
+  required String? javaHome,
+  required bool alreadyLocked,
+}) async {
+  final rev12 = sdk.engineRev12;
   final flutter = host.flutterExecutable(sdk.root);
   final env = alreadyLocked
       ? <String, String>{...host.environment, 'FLUTTER_ALREADY_LOCKED': 'true'}
