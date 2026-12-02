@@ -22,9 +22,9 @@ committed.
 
 ## Supported range
 
-- Android: any Flutter version from 3.10 onwards, Android 11 (API 30)+.
-  Verified on an API 30 emulator with Flutter 3.10.6, 3.29.3 and 3.50.0.
-  The shell is built on demand with your project's own SDK (see below).
+- Android: Flutter 3.10+, Android 11 (API 30)+. Verified on an API 30 emulator
+  with Flutter 3.10.6, 3.29.3 and 3.50.0; the native-patch check also passes on
+  3.44.1. The shell is built on demand with your project's own SDK (see below).
 - Dart packages (`perch_protocol`, `perch_cli`): verified on the same three
   Flutter versions (Dart 3.0+)
 - iOS 15+ is the target, but iOS isn't supported yet
@@ -64,14 +64,19 @@ hooks.
 ### How the shell is built
 
 The shell is built on your machine with your project's own Flutter SDK, then
-cached in `~/.perch/shells/<engine-rev>/` (safe to delete). The first build per
-Flutter version takes about 1–2 minutes plus Gradle downloads.
+cached in `~/.perch/shells/<rev12>-<hash8>/` (safe to delete). The first build
+per Flutter version takes about 1–2 minutes plus Gradle downloads.
 
-`flutter run -d perch` detects the engine of the shell installed on the device
-(its `versionName`, `<flutter-version>-perch-<rev12>`), builds or reuses the
-matching shell, uninstalls the old one, installs the new one, then pushes your
-kernel. `perch android install --no-auto-shell` opts out. To build ahead of
-time:
+`flutter run -d perch` detects the shell installed on the device (its
+`versionName`, `<flutter-version>-perch-<engine-rev12>-t<template-hash8>`),
+builds or reuses the matching shell, uninstalls the old one, installs the new
+one, then pushes your kernel. A newer perch with changed shell code rebuilds and
+replaces the shell automatically. `perch android install --no-auto-shell` opts
+out.
+
+The first `flutter run -d perch` for a new Flutter version may look stuck for
+1–2 minutes while the shell builds (the install hook's output only shows on
+failure). To see progress, build ahead of time:
 
 ```sh
 perch shell build [--flutter-root <sdk>] [--java-home <jdk>]

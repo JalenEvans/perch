@@ -6,6 +6,7 @@ import 'package:args/command_runner.dart' show UsageException;
 import 'common.dart';
 import 'patch.dart';
 import 'sdk.dart';
+import 'template_hash.dart';
 
 /// Runs a build tool (`flutter create`, `flutter build`) to completion.
 ///
@@ -87,13 +88,66 @@ class ShellHost {
 }
 
 /// The project directory a shell for [engineRev12] is built in.
-String shellBuildDir(String cacheRoot, String engineRev12) =>
-    '$cacheRoot/$engineRev12/perch_shell';
+String shellBuildDir(
+  String cacheRoot,
+  String engineRev12,
+  String templateHash,
+) =>
+    '$cacheRoot/$engineRev12-$templateHash/perch_shell';
 
-/// The debug APK a shell for [engineRev12] is built to.
-String shellApkPath(String cacheRoot, String engineRev12) =>
-    '${shellBuildDir(cacheRoot, engineRev12)}'
+/// The debug APK a shell for [engineRev12] and [templateHash] is built to.
+String shellApkPath(
+  String cacheRoot,
+  String engineRev12,
+  String templateHash,
+) =>
+    '${shellBuildDir(cacheRoot, engineRev12, templateHash)}'
     '/build/app/outputs/flutter-apk/app-debug.apk';
+
+/// The version name a shell is built with; parsed back by
+/// `parseShellBuildId`.
+String shellBuildName(FlutterSdkInfo sdk, String templateHash) =>
+    '${sdk.version}-perch-${sdk.engineRev12}-t$templateHash';
+
+/// Marks a build dir whose APK was fully built and verified. An APK without
+/// it (e.g. a build killed while Gradle was writing it) isn't trusted.
+const String _completeStamp = '.perch-complete';
+
+/// A shell template and its `shellTemplateHash`.
+class ShellTemplate {
+  /// Creates a template from its [files], hashing them.
+  ShellTemplate(this.files) : hash = shellTemplateHash(files);
+
+  /// Relative path -> content.
+  final Map<String, String> files;
+
+  /// The 8-hex-digit `shellTemplateHash` of [files].
+  final String hash;
+}
+
+/// The shell template, or null (with a message) if the embedded template is
+/// corrupt.
+ShellTemplate? loadShellTemplate(ShellHost host) {
+  try {
+    return ShellTemplate(host.shellTemplate);
+  } on FormatException catch (e) {
+    host.err.writeln(
+      'The shell template bundled with perch is corrupt (${e.message}); '
+      'reinstall perch.',
+    );
+    return null;
+  }
+}
+
+/// Whether [child] is strictly inside [parent] once both are made absolute
+/// and `.`/`..` segments are resolved.
+bool _isStrictlyInside(String child, String parent) {
+  String normalized(String path) =>
+      Uri.directory(Directory(path).absolute.path).normalizePath().path;
+  final c = normalized(child);
+  final p = normalized(parent);
+  return c != p && c.startsWith(p);
+}
 
 /// Finds and reads the Flutter SDK: [flutterRoot] if given, else
 /// `FLUTTER_ROOT`, else `which flutter`. Returns null after writing a
@@ -129,32 +183,47 @@ Future<FlutterSdkInfo?> resolveFlutterSdk(
 
 /// Returns the cached shell APK for [sdk], building it first if needed.
 ///
-/// A build dir without an APK (an interrupted build) is deleted and rebuilt.
+/// The cache is keyed by engine revision and template hash. Only a build
+/// dir with both the APK and the completion stamp is a cache hit; anything
+/// else there (an interrupted build) is deleted and rebuilt.
+///
+/// Set [alreadyLocked] when perch runs inside a flutter command (e.g.
+/// `android install` under `flutter run`): that command holds the SDK's
+/// startup lock, and nested flutter commands would wait for it forever.
+///
 /// Returns null after writing a message to `err` on any failure.
 Future<String?> ensureShellApk(
   ShellHost host,
   FlutterSdkInfo sdk, {
   String? javaHome,
+  bool alreadyLocked = false,
 }) async {
   final cacheRoot = host.resolveCacheRoot();
   if (cacheRoot == null) return null;
+  final template = loadShellTemplate(host);
+  if (template == null) return null;
   final rev12 = sdk.engineRev12;
-  final dir = shellBuildDir(cacheRoot, rev12);
-  final apk = shellApkPath(cacheRoot, rev12);
-  if (File(apk).existsSync()) return apk;
+  final dir = shellBuildDir(cacheRoot, rev12, template.hash);
+  final apk = shellApkPath(cacheRoot, rev12, template.hash);
+  final stamp = File('$dir/$_completeStamp');
+  if (File(apk).existsSync() && stamp.existsSync()) return apk;
+
+  // engineRev12 is validated hex, but never delete anything that isn't
+  // inside the cache, whatever produced the path.
+  if (!_isStrictlyInside(dir, cacheRoot)) {
+    host.err.writeln('Refusing to build in $dir: it is outside $cacheRoot.');
+    return null;
+  }
 
   final flutter = host.flutterExecutable(sdk.root);
-  // perch usually runs inside `flutter run`, which holds the SDK's startup
-  // lock; nested flutter commands would wait for it forever.
-  final env = <String, String>{
-    ...host.environment,
-    'FLUTTER_ALREADY_LOCKED': 'true',
-  };
+  final env = alreadyLocked
+      ? <String, String>{...host.environment, 'FLUTTER_ALREADY_LOCKED': 'true'}
+      : host.environment;
 
   try {
     final stale = Directory(dir);
     if (stale.existsSync()) stale.deleteSync(recursive: true);
-    Directory('$cacheRoot/$rev12').createSync(recursive: true);
+    stale.parent.createSync(recursive: true);
   } on FileSystemException catch (e) {
     host.err.writeln('Could not prepare $dir: ${e.message}.');
     return null;
@@ -182,31 +251,17 @@ Future<String?> ensureShellApk(
     return null;
   }
 
-  final Map<String, String> template;
-  try {
-    template = host.shellTemplate;
-  } on FormatException catch (e) {
-    host.err.writeln(
-      'The shell template bundled with perch is corrupt (${e.message}); '
-      'reinstall perch.',
-    );
-    return null;
-  }
-  final problem = _prepareProject(dir, template, javaHome);
+  final problem = _prepareProject(dir, template.files, javaHome);
   if (problem != null) {
     host.err.writeln(problem);
     return null;
   }
 
+  final buildName = shellBuildName(sdk, template.hash);
   if (!await _flutter(
     host,
     flutter,
-    <String>[
-      'build',
-      'apk',
-      '--debug',
-      '--build-name=${sdk.version}-perch-$rev12',
-    ],
+    <String>['build', 'apk', '--debug', '--build-name=$buildName'],
     workingDirectory: dir,
     environment: env,
   )) {
@@ -215,6 +270,13 @@ Future<String?> ensureShellApk(
 
   if (!File(apk).existsSync()) {
     host.err.writeln('flutter build apk finished, but $apk was not written.');
+    return null;
+  }
+  // Only now is the build trustworthy as a cache entry.
+  try {
+    stamp.writeAsStringSync('$buildName\n');
+  } on FileSystemException catch (e) {
+    host.err.writeln('Could not mark the shell build complete: ${e.message}.');
     return null;
   }
   return apk;
@@ -296,11 +358,14 @@ String? _prepareProject(
     }
     manifest.writeAsStringSync(patchManifestLabel(manifest.readAsStringSync()));
 
-    if (javaHome != null) {
-      final properties = File('$dir/android/gradle.properties');
-      final text = properties.existsSync() ? properties.readAsStringSync() : '';
-      properties.writeAsStringSync(setGradleJavaHome(text, javaHome));
-    }
+    // Cap the Gradle heap (newer templates ask for 8G), then pin the JDK if
+    // asked to.
+    final properties = File('$dir/android/gradle.properties');
+    final original =
+        properties.existsSync() ? properties.readAsStringSync() : '';
+    var text = capGradleJvmArgs(original);
+    if (javaHome != null) text = setGradleJavaHome(text, javaHome);
+    if (text != original) properties.writeAsStringSync(text);
   } on PatchException catch (e) {
     return 'Could not patch the generated shell project (${e.patch}): '
         '${e.message}.';

@@ -14,10 +14,18 @@ String dumpsysFor(String versionName) => fixture('dumpsys/installed.txt')
 
 String get missingDump => fixture('dumpsys/missing.txt');
 
-/// The 3.50.0 revision the rig's SDK reports.
+/// The 3.50.0 revision the rig's SDK reports, and the shell template hash.
 const String currentRev = '371f77202a73';
-final String matching = dumpsysFor('3.50.0-perch-$currentRev');
-final String stale = dumpsysFor('3.50.0-perch-aaaaaaaaaaaa');
+final String matching = dumpsysFor('3.50.0-perch-$currentRev-t$templateHash8');
+
+/// A shell built from a different engine revision.
+final String stale = dumpsysFor('3.50.0-perch-aaaaaaaaaaaa-t$templateHash8');
+
+/// A shell with the right engine but built from an older shell template.
+final String oldTemplate = dumpsysFor('3.50.0-perch-$currentRev-t00000000');
+
+/// The pre-hash version name format: always replaced.
+final String oldFormat = dumpsysFor('3.50.0-perch-$currentRev');
 
 Future<Directory> bundleDir({bool withKernel = true}) async {
   final dir = await Directory.systemTemp.createTemp('perch_cli_install_');
@@ -92,9 +100,11 @@ void main() {
       expect(rig.builds, isEmpty);
     });
 
-    test('only the engine revision matters, not the flutter version', () async {
+    test('only revision and template hash matter, not the flutter version',
+        () async {
       final rig = await ShellRig.create(
-        handler: respond(dumpsysFor('3.99.9-perch-$currentRev')),
+        handler:
+            respond(dumpsysFor('3.99.9-perch-$currentRev-t$templateHash8')),
       );
       final dir = await bundleDir();
 
@@ -119,6 +129,65 @@ void main() {
         ...kernelFlow(dir),
       ]);
       expect(rig.builds, isEmpty, reason: 'cache hit means no build');
+    });
+
+    final replaced = <String, String Function()>{
+      'a different template hash': () => oldTemplate,
+      'the old version name format (no template hash)': () => oldFormat,
+    };
+    replaced.forEach((name, dump) {
+      test('$name replaces the shell', () async {
+        final rig = await ShellRig.create(handler: respond(dump()));
+        rig.putApk();
+        final dir = await bundleDir();
+
+        expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+        expect(rig.runnerArgs, <List<String>>[
+          dumpsysCall(),
+          uninstallCall(),
+          installCall(rig.apkPath),
+          ...kernelFlow(dir),
+        ]);
+      });
+
+      test('--no-auto-shell with $name errors', () async {
+        final rig = await ShellRig.create(handler: respond(dump()));
+        final dir = await bundleDir();
+
+        final code = await rig.go(
+          <String>['android', 'install', dir.path, '--no-auto-shell'],
+        );
+        expect(code, 1);
+        expect(rig.err.toString(), contains('perch shell build'));
+        expect(rig.runnerArgs, <List<String>>[dumpsysCall()]);
+      });
+    });
+
+    test('a build triggered by install runs under FLUTTER_ALREADY_LOCKED',
+        () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.builds, hasLength(2));
+      for (final build in rig.builds) {
+        expect(
+          build.environment?['FLUTTER_ALREADY_LOCKED'],
+          'true',
+          reason: build.arguments.first,
+        );
+      }
+    });
+
+    test('install builds into the revision-and-hash cache dir', () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      final dir = await bundleDir();
+
+      await rig.go(<String>['android', 'install', dir.path]);
+      expect(rig.builds.first.arguments.last, rig.buildDir);
+      expect(rig.buildDir, contains('$currentRev-$templateHash8'));
+      expect(rig.builds.last.arguments,
+          contains('--build-name=3.50.0-perch-$currentRev-t$templateHash8'));
     });
 
     test('mismatch without a cache: builds the shell, then replaces it',

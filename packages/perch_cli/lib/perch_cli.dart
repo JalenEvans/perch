@@ -31,6 +31,7 @@ export 'src/embed.dart' show decodeShellTemplate, generateShellTemplateSource;
 export 'src/patch.dart'
     show
         PatchException,
+        capGradleJvmArgs,
         patchApplicationId,
         patchManifestLabel,
         patchMinSdk,
@@ -45,6 +46,7 @@ export 'src/sdk.dart'
         readFlutterSdk;
 export 'src/setup.dart' show perchCustomDeviceJson;
 export 'src/shell_build.dart' show BuildRunner;
+export 'src/template_hash.dart' show shellTemplateHash;
 export 'src/vm_service.dart' show parseVmServiceLine;
 
 /// The version of the `perch` CLI.

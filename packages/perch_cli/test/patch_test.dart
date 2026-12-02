@@ -369,4 +369,88 @@ void main() {
       expect(keyLines(twice), <String>['$key/opt/jdk21']);
     });
   });
+
+  group('capGradleJvmArgs', () {
+    String props(String jvmargs) => 'org.gradle.jvmargs=$jvmargs\n'
+        'android.useAndroidX=true\n';
+
+    test('real 3.50.0 template: -Xmx8G becomes -Xmx4G, nothing else changes',
+        () {
+      final before = fixture('templates/3.50.0/gradle.properties.tmpl');
+      expect(before, contains('-Xmx8G'));
+      final after = capGradleJvmArgs(before);
+      expect(after, before.replaceFirst('-Xmx8G', '-Xmx4G'));
+      expect(
+        after,
+        contains(
+          'org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=4G '
+          '-XX:ReservedCodeCacheSize=512m -XX:+HeapDumpOnOutOfMemoryError',
+        ),
+      );
+    });
+
+    test('real 3.10.6 template (-Xmx1536M) is unchanged', () {
+      final before = fixture('templates/3.10.6/gradle.properties.tmpl');
+      expect(capGradleJvmArgs(before), before);
+    });
+
+    final replaced = <String, String>{
+      '-Xmx8G': '-Xmx4G',
+      '-Xmx5G': '-Xmx4G',
+      '-Xmx8192m': '-Xmx4G',
+      '-Xmx8192M': '-Xmx4G',
+      '-Xmx4097m': '-Xmx4G',
+      '-Xmx16g': '-Xmx4G',
+      '-Xmx8G -XX:MaxMetaspaceSize=4G': '-Xmx4G -XX:MaxMetaspaceSize=4G',
+      '-XX:A -Xmx8G -XX:B': '-XX:A -Xmx4G -XX:B',
+    };
+    replaced.forEach((before, after) {
+      test('"$before" -> "$after"', () {
+        expect(capGradleJvmArgs(props(before)), props(after));
+      });
+    });
+
+    for (final unchanged in <String>[
+      '-Xmx4G',
+      '-Xmx4096m',
+      '-Xmx3G',
+      '-Xmx2048M',
+      '-Xmx1536M',
+      '-Xmx512m',
+      '-XX:MaxMetaspaceSize=4G',
+      '',
+    ]) {
+      test('"$unchanged" is left as is (nothing added)', () {
+        expect(capGradleJvmArgs(props(unchanged)), props(unchanged));
+      });
+    }
+
+    test('a properties file without a jvmargs line is unchanged', () {
+      const text = 'android.useAndroidX=true\n';
+      expect(capGradleJvmArgs(text), text);
+      expect(capGradleJvmArgs(''), '');
+    });
+
+    test('a commented-out jvmargs line is left alone', () {
+      const text = '#org.gradle.jvmargs=-Xmx8G\nandroid.useAndroidX=true\n';
+      expect(capGradleJvmArgs(text), text);
+    });
+
+    test('other lines mentioning -Xmx are left alone', () {
+      const text = 'some.other.prop=-Xmx8G\n';
+      expect(capGradleJvmArgs(text), text);
+    });
+
+    test('is idempotent', () {
+      final once = capGradleJvmArgs(props('-Xmx8G -XX:A'));
+      expect(capGradleJvmArgs(once), once);
+    });
+
+    test('a file with no trailing newline keeps its shape', () {
+      expect(
+        capGradleJvmArgs('org.gradle.jvmargs=-Xmx8G'),
+        'org.gradle.jvmargs=-Xmx4G',
+      );
+    });
+  });
 }

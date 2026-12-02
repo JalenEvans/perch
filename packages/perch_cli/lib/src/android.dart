@@ -276,6 +276,8 @@ Future<int> _install(
   }
   final copied =
       await adb(_runAs(<String>['mkdir', '-p', _appKernelDir])) != null &&
+          // Plain cp (no -p) on purpose: KernelSwap's skip-copy check relies
+          // on cp NOT preserving mtime, so a re-pushed kernel looks newer.
           await adb(_runAs(<String>['cp', staging, kAppKernelPath])) != null;
 
   // Always remove the staged copy. A failed cleanup is reported by adb() but
@@ -287,10 +289,10 @@ Future<int> _install(
   return exitOk;
 }
 
-/// Makes sure the installed shell was built for the project SDK's engine,
-/// (re)installing a cached or freshly built one if not. Returns false after
-/// writing a message on failure, or when [autoShell] is off and the shell
-/// doesn't match.
+/// Makes sure the installed shell was built for the project SDK's engine and
+/// from this perch's shell template, (re)installing a cached or freshly
+/// built one if not. Returns false after writing a message on failure, or
+/// when [autoShell] is off and the shell doesn't match.
 Future<bool> _ensureMatchingShell(
   _Adb adb,
   ShellHost host, {
@@ -299,14 +301,20 @@ Future<bool> _ensureMatchingShell(
 }) async {
   final sdk = await resolveFlutterSdk(host);
   if (sdk == null) return false;
+  final template = loadShellTemplate(host);
+  if (template == null) return false;
 
   final dump =
       await adb(<String>['shell', 'dumpsys', 'package', kShellPackage]);
   if (dump == null) return false;
   final versionName = parseShellVersionName('${dump.stdout}');
   final installed = versionName == null ? null : parseShellBuildId(versionName);
-  // Only the engine matters: the kernel format follows the engine's Dart VM.
-  if (installed != null && installed.engineRev12 == sdk.engineRev12) {
+  // The kernel format follows the engine's Dart VM, and the template hash
+  // catches shells built from older perch code (e.g. a KernelSwap fix). The
+  // Flutter version string itself doesn't matter.
+  if (installed != null &&
+      installed.engineRev12 == sdk.engineRev12 &&
+      installed.templateHash == template.hash) {
     return true;
   }
 
@@ -314,13 +322,13 @@ Future<bool> _ensureMatchingShell(
       ? 'The Perch shell is not installed on the device.'
       : 'The installed Perch shell ($versionName) was not built for this '
           'project\'s Flutter SDK.';
-  final want = 'It needs a shell for Flutter ${sdk.version} '
-      '(engine ${sdk.engineRev12}).';
+  final want = 'It needs ${shellBuildName(sdk, template.hash)} '
+      '(Flutter ${sdk.version}, engine ${sdk.engineRev12}).';
 
   if (!autoShell) {
     final cacheRoot = host.resolveCacheRoot();
     if (cacheRoot == null) return false;
-    final apk = shellApkPath(cacheRoot, sdk.engineRev12);
+    final apk = shellApkPath(cacheRoot, sdk.engineRev12, template.hash);
     host.err
       ..writeln(have)
       ..writeln(want)
@@ -338,7 +346,8 @@ Future<bool> _ensureMatchingShell(
     ..writeln(want);
   // Build (or reuse) the new shell before touching the device, so a failed
   // build never leaves the device without a shell.
-  final apk = await ensureShellApk(host, sdk);
+  // install runs inside `flutter run`, which holds the SDK's startup lock.
+  final apk = await ensureShellApk(host, sdk, alreadyLocked: true);
   if (apk == null) return false;
 
   // Shells built by other Flutter/AGP versions may be signed with a
@@ -379,10 +388,41 @@ class _PidWait {
   final bool terminated;
 }
 
-/// Polls `adb shell pidof` until the shell process exists.
+/// Runs `adb shell pidof` for the shell once.
 ///
-/// pidof exits non-zero or prints nothing while the process isn't up yet,
-/// so those just mean "poll again". Gives up after [timeout].
+/// Returns its pids (empty when the process isn't running, which pidof
+/// reports by printing nothing or exiting non-zero), or null if adb itself
+/// can't run.
+Future<List<String>?> _pidsOfShell(
+  ProcessRunner runner,
+  String? serial,
+  StringSink err,
+) async {
+  final ProcessResult result;
+  try {
+    result = await runner(
+      'adb',
+      adbArgs(<String>['shell', 'pidof', kShellPackage], serial: serial),
+    );
+  } on ProcessException catch (e) {
+    err.writeln(
+      'Could not run adb: ${e.message}. '
+      'Make sure adb is installed and on your PATH.',
+    );
+    return null;
+  }
+  if (result.exitCode != 0) return const <String>[];
+  return '${result.stdout}'
+      .trim()
+      .split(RegExp(r'\s+'))
+      .where((pid) => int.tryParse(pid) != null)
+      .toList();
+}
+
+/// Polls `adb shell pidof` until a shell process other than [oldPid] (the
+/// one from before the restart, which may linger briefly) exists.
+///
+/// "Not running yet" just means poll again. Gives up after [timeout].
 Future<_PidWait> _waitForPid({
   required ProcessRunner runner,
   required String? serial,
@@ -390,29 +430,18 @@ Future<_PidWait> _waitForPid({
   required Future<void>? terminate,
   required Duration interval,
   required Duration timeout,
+  required String? oldPid,
 }) async {
   var terminated = false;
   unawaited(terminate?.then((_) => terminated = true));
   final clock = Stopwatch()..start();
   while (true) {
     if (terminated) return const _PidWait.terminated();
-    final ProcessResult result;
-    try {
-      result = await runner(
-        'adb',
-        adbArgs(<String>['shell', 'pidof', kShellPackage], serial: serial),
-      );
-    } on ProcessException catch (e) {
-      err.writeln(
-        'Could not run adb: ${e.message}. '
-        'Make sure adb is installed and on your PATH.',
-      );
-      return const _PidWait.failed();
-    }
-    if (result.exitCode == 0) {
-      // Several pids are possible (e.g. during a restart); take the first.
-      final pids = '${result.stdout}'.trim().split(RegExp(r'\s+'));
-      if (int.tryParse(pids.first) != null) return _PidWait.found(pids.first);
+    final pids = await _pidsOfShell(runner, serial, err);
+    if (pids == null) return const _PidWait.failed();
+    // Several pids are possible during a restart; take the first new one.
+    for (final pid in pids) {
+      if (pid != oldPid) return _PidWait.found(pid);
     }
     if (clock.elapsed >= timeout) {
       err
@@ -443,10 +472,17 @@ Future<int> _run({
   required Duration pidPollInterval,
   required Duration pidTimeout,
 }) async {
-  // Restart the shell so it boots the freshly pushed kernel.
+  // Note the running shell's pid first: right after force-stop, pidof can
+  // still report the dying process, whose logs would be the wrong ones.
+  final before = await _pidsOfShell(runner, serial, err);
+  if (before == null) return exitProblem;
+  final oldPid = before.isEmpty ? null : before.first;
+
+  // Restart the shell so it boots the freshly pushed kernel. `-W` waits for
+  // the launch to finish, so the new process exists when we poll.
   for (final step in <List<String>>[
     <String>['shell', 'am', 'force-stop', kShellPackage],
-    <String>['shell', 'am', 'start', '-n', kShellActivity],
+    <String>['shell', 'am', 'start', '-W', '-n', kShellActivity],
   ]) {
     if (await adb(step) == null) return exitProblem;
   }
@@ -460,6 +496,7 @@ Future<int> _run({
     terminate: terminate,
     interval: pidPollInterval,
     timeout: pidTimeout,
+    oldPid: oldPid,
   );
   if (wait.terminated) return exitOk;
   final pid = wait.pid;
@@ -519,7 +556,8 @@ Future<int> _run({
         found = true;
         bannerTimer?.cancel();
         out.writeln('$vmServiceBanner $uri');
-      } else if (message != null && message.trim().isNotEmpty) {
+      } else if (message != null) {
+        // Empty and blank print() lines are relayed too.
         out.writeln(message);
       }
     },

@@ -6,10 +6,12 @@ import 'support/shell_rig.dart';
 
 const String javaHome = '/opt/jdk 17/home';
 
-Matcher get lockedEnv => isA<Map<String, String>>().having(
-      (e) => e['FLUTTER_ALREADY_LOCKED'],
-      'FLUTTER_ALREADY_LOCKED',
-      'true',
+/// A manual `perch shell build` must not claim the flutter lock: nothing is
+/// holding it. Only a build triggered from `perch android install` (which runs
+/// inside a flutter command) sets FLUTTER_ALREADY_LOCKED=true.
+Matcher get unlockedEnv => predicate<Map<String, String>?>(
+      (e) => e == null || e['FLUTTER_ALREADY_LOCKED'] != 'true',
+      'does not set FLUTTER_ALREADY_LOCKED=true',
     );
 
 void main() {
@@ -36,7 +38,7 @@ void main() {
           'perch_shell',
           rig.buildDir,
         ]);
-        expect(create.environment, lockedEnv);
+        expect(create.environment, unlockedEnv);
         expect(build.executable, '${rig.sdkRoot}/bin/flutter');
         expect(build.arguments, <String>[
           'build',
@@ -45,15 +47,16 @@ void main() {
           '--build-name=${sdk.buildName}',
         ]);
         expect(build.workingDirectory, rig.buildDir);
-        expect(build.environment, lockedEnv);
+        expect(build.environment, unlockedEnv);
       });
 
-      test('uses the cache dir keyed by the 12-char engine revision', () async {
+      test('uses the cache dir keyed by engine revision and template hash',
+          () async {
         final rig = await ShellRig.create(sdk: sdk);
         await rig.go(<String>['shell', 'build']);
         expect(
           rig.buildDir,
-          '${rig.cacheRoot}/${sdk.rev12}/perch_shell',
+          '${rig.cacheRoot}/${sdk.rev12}-$templateHash8/perch_shell',
         );
         expect(Directory(rig.buildDir).existsSync(), isTrue);
         expect(rig.builds.first.arguments.last, rig.buildDir);
@@ -101,10 +104,14 @@ void main() {
         expect(manifest, isNot(contains('perch_shell')));
       });
 
-      test('leaves gradle.properties alone without --java-home', () async {
+      test('caps the gradle JVM heap at 4G but adds no java home', () async {
         final rig = await ShellRig.create(sdk: sdk);
         await rig.go(<String>['shell', 'build']);
-        expect(rig.atBuild[rig.propertiesPath], generatedProperties);
+        expect(rig.atBuild[rig.propertiesPath], sdk.expectedProperties);
+        expect(
+          rig.atBuild[rig.propertiesPath],
+          isNot(contains('org.gradle.java.home')),
+        );
       });
 
       test('--java-home sets exactly one org.gradle.java.home line', () async {
@@ -120,7 +127,7 @@ void main() {
           lines.where((l) => l.startsWith('org.gradle.java.home=')),
           <String>['org.gradle.java.home=$javaHome'],
         );
-        for (final line in generatedProperties.trimRight().split('\n')) {
+        for (final line in sdk.expectedProperties.trimRight().split('\n')) {
           expect(lines, contains(line));
         }
       });
@@ -161,11 +168,13 @@ void main() {
 
     test('the default cache root is <HOME>/.perch/shells', () async {
       final rig = await ShellRig.create();
-      final apk = '${rig.home}/.perch/shells/${rig.sdk.rev12}/perch_shell/'
-          'build/app/outputs/flutter-apk/app-debug.apk';
+      final dir = '${rig.home}/.perch/shells/${rig.sdk.rev12}-$templateHash8/'
+          'perch_shell';
+      final apk = '$dir/build/app/outputs/flutter-apk/app-debug.apk';
       File(apk)
         ..createSync(recursive: true)
         ..writeAsStringSync('apk');
+      File('$dir/.perch-complete').writeAsStringSync('');
 
       final code =
           await rig.go(<String>['shell', 'build'], useCacheRoot: false);
@@ -183,6 +192,118 @@ void main() {
       expect(await rig.go(<String>['shell', 'build']), 0);
       expect(rig.staleExistedAtCreate, isFalse);
       expect(File('${rig.buildDir}/stale.txt').existsSync(), isFalse);
+    });
+  });
+
+  group('S3 completion stamp', () {
+    test('a successful build writes the stamp after the apk check', () async {
+      final rig = await ShellRig.create();
+      expect(await rig.go(<String>['shell', 'build']), 0);
+      expect(rig.atBuildStamp, isFalse, reason: 'absent while building');
+      expect(rig.stampExists, isTrue);
+      expect(File(rig.apkPath).existsSync(), isTrue);
+    });
+
+    test('an apk without the stamp is not a cache hit: wiped and rebuilt',
+        () async {
+      final rig = await ShellRig.create();
+      rig.putApk(stamp: false);
+      File('${rig.buildDir}/stale.txt').writeAsStringSync('left over');
+
+      expect(await rig.go(<String>['shell', 'build']), 0);
+      expect(rig.builds, hasLength(2), reason: 'create and build ran');
+      expect(rig.staleExistedAtCreate, isFalse);
+      expect(rig.stampExists, isTrue);
+      expect(rig.outLines, contains(rig.apkPath));
+    });
+
+    test('a stamp without an apk is not a cache hit either', () async {
+      final rig = await ShellRig.create();
+      File(rig.stampPath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync('');
+
+      expect(await rig.go(<String>['shell', 'build']), 0);
+      expect(rig.builds, hasLength(2));
+      expect(File(rig.apkPath).existsSync(), isTrue);
+    });
+
+    test('a failed flutter build leaves no stamp', () async {
+      final rig = await ShellRig.create();
+      rig.buildExit = 1;
+      expect(await rig.go(<String>['shell', 'build']), 1);
+      expect(rig.stampExists, isFalse);
+    });
+
+    test('a build that writes no apk leaves no stamp', () async {
+      final rig = await ShellRig.create();
+      rig.writeApk = false;
+      expect(await rig.go(<String>['shell', 'build']), 1);
+      expect(rig.stampExists, isFalse);
+    });
+
+    test('a failed flutter create leaves no stamp', () async {
+      final rig = await ShellRig.create();
+      rig.createExit = 2;
+      expect(await rig.go(<String>['shell', 'build']), 1);
+      expect(rig.stampExists, isFalse);
+    });
+  });
+
+  group('S1 engine revision safety', () {
+    Future<ShellRig> rigWithEngine(String engineVersion) async {
+      final rig = await ShellRig.create(sdk: sdk3106);
+      File('${rig.sdkRoot}/bin/internal/engine.version')
+          .writeAsStringSync('$engineVersion\n');
+      return rig;
+    }
+
+    for (final revision in <String>[
+      '../outside_dir/aaaaaaaaaaaa',
+      '../../../../etc',
+      '../outside_d',
+      'zzzzzzzzzzzzzzzzzzzz',
+      '/absolute/path/xxxxxxxxxxxx',
+      '..',
+    ]) {
+      test('refuses the engine revision "$revision"', () async {
+        final rig = await rigWithEngine(revision);
+        final sentinels = <File>[
+          File('${rig.tmp.path}/sentinel.txt'),
+          File('${rig.tmp.path}/outside_dir/sentinel.txt'),
+          File(
+            '${rig.tmp.path}/outside_d-$templateHash8/perch_shell/sentinel.txt',
+          ),
+        ];
+        for (final sentinel in sentinels) {
+          sentinel
+            ..createSync(recursive: true)
+            ..writeAsStringSync('keep me');
+        }
+
+        expect(await rig.go(<String>['shell', 'build']), 1);
+        expect(rig.builds, isEmpty);
+        expect(rig.err.toString(), isNotEmpty);
+        for (final sentinel in sentinels) {
+          expect(sentinel.existsSync(), isTrue, reason: sentinel.path);
+          expect(sentinel.readAsStringSync(), 'keep me');
+        }
+      });
+    }
+
+    test('an uppercase hex revision is accepted and lowercased', () async {
+      final rig = await rigWithEngine(
+        'CDBEDA788A293FA29665DC3FA3D6E63BD221CB0D',
+      );
+      expect(await rig.go(<String>['shell', 'build']), 0);
+      expect(
+        rig.builds.first.arguments.last,
+        '${rig.cacheRoot}/cdbeda788a29-$templateHash8/perch_shell',
+      );
+      expect(
+        rig.builds.last.arguments,
+        contains('--build-name=3.10.6-perch-cdbeda788a29-t$templateHash8'),
+      );
     });
   });
 

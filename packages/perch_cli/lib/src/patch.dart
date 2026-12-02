@@ -122,6 +122,47 @@ String patchManifestLabel(String manifest) {
   return manifest.replaceRange(tag.end, end, patched);
 }
 
+// The key and separator of an active `org.gradle.jvmargs` line.
+final RegExp _jvmArgsKey = RegExp(
+  r'^([ \t]*org\.gradle\.jvmargs[ \t]*[=:])(.*)$',
+  multiLine: true,
+);
+
+// A whole `-Xmx<size>[unit]` token.
+final RegExp _xmxToken = RegExp(r'(^|\s)-Xmx(\d+)([kKmMgG]?)(?=\s|$)');
+
+const int _maxGradleHeapBytes = 4 * 1024 * 1024 * 1024;
+
+int _heapBytes(int amount, String unit) {
+  switch (unit.toLowerCase()) {
+    case 'g':
+      return amount * 1024 * 1024 * 1024;
+    case 'm':
+      return amount * 1024 * 1024;
+    case 'k':
+      return amount * 1024;
+    default:
+      return amount;
+  }
+}
+
+/// Caps the Gradle daemon heap (`-Xmx` in `org.gradle.jvmargs`) at 4G in
+/// `gradle.properties` text.
+///
+/// Newer `flutter create` templates ask for `-Xmx8G`, which fails or swaps
+/// on smaller machines; the shell builds fine with 4G. Values at or below
+/// 4G, commented-out lines and other properties are left alone, and nothing
+/// is added when there is no `-Xmx`.
+String capGradleJvmArgs(String properties) {
+  return properties.replaceAllMapped(_jvmArgsKey, (line) {
+    final value = line[2]!.replaceAllMapped(_xmxToken, (token) {
+      final bytes = _heapBytes(int.parse(token[2]!), token[3]!);
+      return bytes > _maxGradleHeapBytes ? '${token[1]}-Xmx4G' : token[0]!;
+    });
+    return '${line[1]}$value';
+  });
+}
+
 final RegExp _javaHomeKey = RegExp(r'^[ \t]*org\.gradle\.java\.home[ \t]*[=:]');
 
 /// Sets `org.gradle.java.home` in `gradle.properties` text to [javaHome].

@@ -15,7 +15,15 @@ class TestSdk {
   final String gradleName;
   final bool kts;
 
-  String get buildName => '$version-perch-$rev12';
+  String get buildName => '$version-perch-$rev12-t$templateHash8';
+
+  /// The real `gradle.properties` the SDK's `flutter create` writes.
+  String get propertiesFixture => 'templates/$version/gradle.properties.tmpl';
+
+  /// What `gradle.properties` must look like once the build step has capped
+  /// the JVM heap at 4G (a no-op for templates already at or below 4G).
+  String get expectedProperties =>
+      fixture(propertiesFixture).replaceFirst('-Xmx8G', '-Xmx4G');
 
   String get gradleFixture => kts
       ? 'templates/$version/build.gradle.kts.tmpl'
@@ -38,6 +46,11 @@ const TestSdk sdk3500 = TestSdk(
 String fixture(String relative) =>
     File('test/fixtures/$relative').readAsStringSync();
 
+/// First 8 hex chars of FNV-1a 64 over [shellTemplate] (computed offline with
+/// an independent implementation, see template_hash_test.dart for the
+/// algorithm).
+const String templateHash8 = 'f3757bee';
+
 /// Files the (faked) shell template embeds, keyed by project-relative path.
 const Map<String, String> shellTemplate = <String, String>{
   'lib/main.dart': '// perch shell main\nvoid main() {}\n',
@@ -50,10 +63,6 @@ const Map<String, String> shellTemplate = <String, String>{
 
 const String generatedMainActivity =
     'android/app/src/main/kotlin/dev/perch/perch_shell/MainActivity.kt';
-const String generatedProperties =
-    'org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=2G\n'
-    'android.useAndroidX=true\n'
-    'android.enableJetifier=true\n';
 
 class Call {
   Call(
@@ -138,14 +147,16 @@ class ShellRig {
   /// Files as they were when `flutter build` started (null = missing).
   final Map<String, String?> atBuild = <String, String?>{};
   bool? staleExistedAtCreate;
+  bool? atBuildStamp;
 
   final StringBuffer out = StringBuffer();
   final StringBuffer err = StringBuffer();
 
   String get cacheRoot => '${tmp.path}/cache';
   String get home => '${tmp.path}/home';
-  String get buildDir => '$cacheRoot/${sdk.rev12}/perch_shell';
+  String get buildDir => '$cacheRoot/${sdk.rev12}-$templateHash8/perch_shell';
   String get apkPath => '$buildDir/build/app/outputs/flutter-apk/app-debug.apk';
+  String get stampPath => '$buildDir/.perch-complete';
   String get gradlePath => 'android/app/${sdk.gradleName}';
   String get manifestPath => 'android/app/src/main/AndroidManifest.xml';
   String get propertiesPath => 'android/gradle.properties';
@@ -157,11 +168,20 @@ class ShellRig {
     return f.existsSync() ? f.readAsStringSync() : null;
   }
 
-  void putApk() {
+  /// Pre-creates a finished build: the APK, plus the completion stamp unless
+  /// [stamp] is false.
+  void putApk({bool stamp = true}) {
     File(apkPath)
       ..createSync(recursive: true)
       ..writeAsStringSync('apk');
+    if (stamp) {
+      File(stampPath)
+        ..createSync(recursive: true)
+        ..writeAsStringSync('');
+    }
   }
+
+  bool get stampExists => File(stampPath).existsSync();
 
   Map<String, String> environment({bool withRoot = true}) => <String, String>{
         'HOME': home,
@@ -201,6 +221,7 @@ class ShellRig {
       return ok();
     }
     if (arguments.first == 'build') {
+      atBuildStamp = stampExists;
       for (final path in <String>[
         ...shellTemplate.keys,
         generatedMainActivity,
@@ -237,7 +258,7 @@ class ShellRig {
       fixture('templates/${sdk.version}/AndroidManifest.xml.tmpl')
           .replaceAll('{{projectName}}', 'perch_shell'),
     );
-    write(propertiesPath, generatedProperties);
+    write(propertiesPath, fixture(sdk.propertiesFixture));
     write(
       generatedMainActivity,
       'package dev.perch.perch_shell\n\nclass MainActivity\n',

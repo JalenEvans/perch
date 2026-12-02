@@ -25,7 +25,9 @@ Future<void> main(List<String> args) async {
   void add(File file) {
     final rel =
         file.path.substring(shell.path.length + 1).replaceAll(r'\', '/');
-    files[rel] = file.readAsStringSync();
+    // Normalize line endings so a Windows autocrlf checkout embeds the same
+    // bytes as a Unix one.
+    files[rel] = file.readAsStringSync().replaceAll('\r\n', '\n');
   }
 
   for (final name in ['pubspec.yaml', 'analysis_options.yaml']) {
@@ -57,7 +59,9 @@ Future<void> main(List<String> args) async {
   final out = File('${root.path}/$_output');
 
   if (check) {
-    if (!out.existsSync() || out.readAsStringSync() != source) {
+    // The generated file itself may also have been checked out with CRLF.
+    if (!out.existsSync() ||
+        out.readAsStringSync().replaceAll('\r\n', '\n') != source) {
       stderr.writeln(
         'error: $_output is out of date with $_shellDir. '
         'Run: cd packages/perch_cli && dart run tool/embed_shell.dart',

@@ -41,9 +41,12 @@ class FlutterSdkInfo {
   /// The full engine commit hash.
   final String engineRevision;
 
-  /// The first 12 characters of [engineRevision].
+  /// The first 12 characters of [engineRevision], lowercased.
   ///
-  /// Throws [SdkDetectionException] if the revision is shorter than that.
+  /// It names cache directories, so the whole revision must be hex: anything
+  /// else (`..`, slashes, spaces) could escape the cache when used in a
+  /// path. Throws [SdkDetectionException] if the revision is shorter than 12
+  /// characters or isn't hex.
   String get engineRev12 {
     if (engineRevision.length < 12) {
       throw SdkDetectionException(
@@ -51,8 +54,16 @@ class FlutterSdkInfo {
         'engine revision "$engineRevision" is shorter than 12 characters',
       );
     }
-    return engineRevision.substring(0, 12);
+    if (!_hexRevision.hasMatch(engineRevision)) {
+      throw SdkDetectionException(
+        root,
+        'engine revision "$engineRevision" is not a hex commit hash',
+      );
+    }
+    return engineRevision.substring(0, 12).toLowerCase();
   }
+
+  static final RegExp _hexRevision = RegExp(r'^[0-9a-fA-F]+$');
 
   @override
   bool operator ==(Object other) =>

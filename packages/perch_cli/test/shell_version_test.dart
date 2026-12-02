@@ -20,8 +20,13 @@ void main() {
 
     test('a perch build name is returned verbatim', () {
       final text = fixture('installed.txt').replaceFirst(
-          installedVersion, 'versionName=3.50.0-perch-371f77202a73');
-      expect(parseShellVersionName(text), '3.50.0-perch-371f77202a73');
+        installedVersion,
+        'versionName=3.50.0-perch-371f77202a73-tf3757bee',
+      );
+      expect(
+        parseShellVersionName(text),
+        '3.50.0-perch-371f77202a73-tf3757bee',
+      );
     });
 
     test('CRLF line endings are trimmed', () {
@@ -56,14 +61,28 @@ void main() {
     }
   });
 
-  group('E14 parseShellBuildId', () {
+  group('S2 parseShellBuildId', () {
+    // name: [flutterVersion, engineRev12, templateHash]
     final good = <String, List<String>>{
-      '3.50.0-perch-371f77202a73': <String>['3.50.0', '371f77202a73'],
-      '3.29.3-perch-cf56914b326e': <String>['3.29.3', 'cf56914b326e'],
-      '3.10.6-perch-cdbeda788a29': <String>['3.10.6', 'cdbeda788a29'],
-      '3.32.0-0.1.pre-perch-0123456789ab': <String>[
+      '3.50.0-perch-371f77202a73-tf3757bee': <String>[
+        '3.50.0',
+        '371f77202a73',
+        'f3757bee',
+      ],
+      '3.29.3-perch-cf56914b326e-t00000000': <String>[
+        '3.29.3',
+        'cf56914b326e',
+        '00000000',
+      ],
+      '3.10.6-perch-cdbeda788a29-tcbf29ce4': <String>[
+        '3.10.6',
+        'cdbeda788a29',
+        'cbf29ce4',
+      ],
+      '3.32.0-0.1.pre-perch-0123456789ab-t0a1b2c3d': <String>[
         '3.32.0-0.1.pre',
         '0123456789ab',
+        '0a1b2c3d',
       ],
     };
     good.forEach((name, expected) {
@@ -72,21 +91,30 @@ void main() {
         expect(id, isNotNull);
         expect(id!.flutterVersion, expected[0]);
         expect(id.engineRev12, expected[1]);
+        expect(id.templateHash, expected[2]);
       });
     });
 
     for (final bad in <String>[
+      // The old format, without a template hash, no longer parses.
+      '3.50.0-perch-371f77202a73',
+      '3.29.3-perch-cf56914b326e',
       '0.1.0',
       '1.0.0',
       '',
       '3.50.0-perch-',
-      '3.50.0-perch-abc',
-      '3.50.0-perch-371f77202a7',
-      '3.50.0-perch-371f77202a73ff',
-      '3.50.0-perch-zzzzzzzzzzzz',
-      '-perch-371f77202a73',
-      'perch-371f77202a73',
-      '3.50.0-371f77202a73',
+      '3.50.0-perch-abc-tf3757bee',
+      '3.50.0-perch-371f77202a7-tf3757bee',
+      '3.50.0-perch-371f77202a73ff-tf3757bee',
+      '3.50.0-perch-zzzzzzzzzzzz-tf3757bee',
+      '3.50.0-perch-371f77202a73-t',
+      '3.50.0-perch-371f77202a73-tf3757be',
+      '3.50.0-perch-371f77202a73-tf3757bee0',
+      '3.50.0-perch-371f77202a73-tzzzzzzzz',
+      '3.50.0-perch-371f77202a73-f3757bee',
+      '-perch-371f77202a73-tf3757bee',
+      'perch-371f77202a73-tf3757bee',
+      '3.50.0-371f77202a73-tf3757bee',
     ]) {
       test('rejects "$bad"', () {
         expect(parseShellBuildId(bad), isNull);

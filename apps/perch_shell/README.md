@@ -8,8 +8,11 @@ shows a "Waiting for connection" screen.
 - Android minSdk 30, iOS 15.0 (iOS isn't supported yet)
 - Built per Flutter SDK by the CLI (`perch shell build`, or automatically by
   `flutter run -d perch`) from the source here, embedded in `perch_cli`. The
-  `versionName` is `<flutter-version>-perch-<engine-rev12>`, which is how Perch
-  matches the installed shell to your project's SDK.
+  `versionName` is
+  `<flutter-version>-perch-<engine-rev12>-t<template-hash8>`, which is how Perch
+  matches the installed shell to your project's SDK and to the shell code in
+  your perch version (a newer perch with changed shell code rebuilds and
+  replaces the shell).
 
 After editing this app, regenerate the embedded copy:
 `cd packages/perch_cli && dart run tool/embed_shell.dart`.

@@ -68,20 +68,22 @@ ProcessResult devices(String body) => ok('List of devices attached\n$body\n');
 const int kHostPid = 777;
 const String kShellPid = '4321';
 
-/// `dumpsys package` output of a shell whose engine revision matches the
-/// 3.50.0 test SDK (derived from a real capture of the installed shell).
-final String matchingDump = sr
-    .fixture('dumpsys/installed.txt')
-    .replaceFirst('versionName=0.1.0', 'versionName=3.50.0-perch-371f77202a73');
+/// `dumpsys package` output of a shell whose engine revision and template hash
+/// match the 3.50.0 test SDK (derived from a real capture of the shell).
+final String matchingDump = sr.fixture('dumpsys/installed.txt').replaceFirst(
+      'versionName=0.1.0',
+      'versionName=3.50.0-perch-371f77202a73-t${sr.templateHash8}',
+    );
 
 class Rig {
   Rig({this.handler, List<String>? pidofOutputs})
-      : pidofOutputs = pidofOutputs ?? <String>['$kShellPid\n'];
+      : pidofOutputs = pidofOutputs ?? <String>['', '$kShellPid\n'];
 
   /// Decides the result of a runner call; null means "use the default".
   final ProcessResult? Function(Call call)? handler;
 
   /// Successive stdout values returned by `adb shell pidof`; the last repeats.
+  /// The first one is the pidof taken BEFORE the shell is force-stopped.
   final List<String> pidofOutputs;
 
   final List<Call> calls = <Call>[];
@@ -387,45 +389,59 @@ void main() {
     }
   });
 
-  group('E18 run start sequence', () {
-    test('force-stop, am start, pidof, then logcat --pid (no -c, no -s)',
-        () async {
-      final rig = Rig();
-      final done = rig.go(<String>['android', 'run']);
+  group('E18/S4 run start sequence', () {
+    final pidofCall = <String>['shell', 'pidof', kShellPackage];
+    final forceStopCall = <String>['shell', 'am', 'force-stop', kShellPackage];
+    final startCall = <String>[
+      'shell',
+      'am',
+      'start',
+      '-W',
+      '-n',
+      kShellActivity,
+    ];
+
+    Future<void> runUntilLogcat(Rig rig, {List<String>? args}) async {
+      final done = rig.go(args ?? <String>['android', 'run']);
       await until(() => rig.starts.isNotEmpty);
       rig.process.finish();
       await done;
+    }
+
+    test(
+        'pidof, force-stop, am start -W, pidof, then logcat --pid '
+        '(no -c, no -s)', () async {
+      final rig = Rig();
+      await runUntilLogcat(rig);
 
       expect(rig.runnerArgs, <List<String>>[
-        <String>['shell', 'am', 'force-stop', kShellPackage],
-        <String>['shell', 'am', 'start', '-n', kShellActivity],
-        <String>['shell', 'pidof', kShellPackage],
+        pidofCall,
+        forceStopCall,
+        startCall,
+        pidofCall,
       ]);
       expect(rig.starts.single.executable, 'adb');
       expect(
         rig.starts.single.arguments,
         <String>['logcat', '--pid=$kShellPid', '-v', 'brief'],
       );
-      expect(rig.runnerCallsAtStart.single, 3);
+      expect(rig.runnerCallsAtStart.single, 4);
       for (final call in rig.calls) {
         expect(call.arguments, isNot(contains('logcat')), reason: '$call');
       }
     });
 
     final notYet = <String, List<String>>{
-      'empty output': <String>['', '', '$kShellPid\n'],
-      'blank lines': <String>['\n', ' \n', '$kShellPid\n'],
+      'empty output': <String>['', '', '', '$kShellPid\n'],
+      'blank lines': <String>['\n', ' \n', '\n', '$kShellPid\n'],
     };
     notYet.forEach((name, outputs) {
       test('polls pidof until it returns a pid ($name)', () async {
         final rig = Rig(pidofOutputs: outputs);
-        final done = rig.go(<String>['android', 'run']);
-        await until(() => rig.starts.isNotEmpty);
-        rig.process.finish();
-        await done;
+        await runUntilLogcat(rig);
 
-        expect(rig.pidofCalls, 3);
-        expect(rig.runnerCallsAtStart.single, 5);
+        expect(rig.pidofCalls, 4, reason: '1 before + 3 polls');
+        expect(rig.runnerCallsAtStart.single, 6);
         expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
       });
     });
@@ -440,21 +456,15 @@ void main() {
           return pidofSeen < 3 ? failed(1, '') : ok('$kShellPid\n');
         },
       );
-      final done = rig.go(<String>['android', 'run']);
-      await until(() => rig.starts.isNotEmpty);
-      rig.process.finish();
-      await done;
+      await runUntilLogcat(rig);
 
-      expect(pidofSeen, 3);
+      expect(pidofSeen, 3, reason: 'before (not running) + 2 polls');
       expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
     });
 
     test('a pid with a trailing CRLF is accepted', () async {
-      final rig = Rig(pidofOutputs: <String>['$kShellPid\r\n']);
-      final done = rig.go(<String>['android', 'run']);
-      await until(() => rig.starts.isNotEmpty);
-      rig.process.finish();
-      await done;
+      final rig = Rig(pidofOutputs: <String>['', '$kShellPid\r\n']);
+      await runUntilLogcat(rig);
       expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
     });
 
@@ -468,20 +478,61 @@ void main() {
       expect(code, 1);
       expect(rig.err.toString(), isNotEmpty);
       expect(rig.starts, isEmpty);
-      expect(rig.pidofCalls, greaterThan(1));
+      expect(rig.pidofCalls, greaterThan(2));
     });
 
-    test('--serial prefixes pidof and logcat', () async {
-      final rig = Rig();
-      final done = rig.go(<String>['android', '--serial', 'emu-1', 'run']);
-      await until(() => rig.starts.isNotEmpty);
-      rig.process.finish();
-      await done;
-
-      expect(
-        rig.runnerArgs.last,
-        <String>['-s', 'emu-1', 'shell', 'pidof', kShellPackage],
+    test('the pid from before force-stop is ignored while polling', () async {
+      const oldPid = '1111';
+      final rig = Rig(
+        pidofOutputs: <String>[
+          '$oldPid\n', // before force-stop: the old process
+          '$oldPid\n', // still the old process
+          '$oldPid\n',
+          '$kShellPid\n', // the restarted process
+        ],
       );
+      await runUntilLogcat(rig);
+
+      expect(rig.pidofCalls, 4);
+      expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
+      expect(rig.starts.single.arguments, isNot(contains('--pid=$oldPid')));
+      expect(rig.runnerCallsAtStart.single, 6);
+    });
+
+    test('a pid that never changes from the old one times out with exit 1',
+        () async {
+      final rig = Rig(pidofOutputs: <String>['1111\n']);
+      final code = await rig.go(
+        <String>['android', 'run'],
+        pidPollInterval: const Duration(milliseconds: 5),
+        pidTimeout: const Duration(milliseconds: 60),
+      );
+      expect(code, 1);
+      expect(rig.starts, isEmpty);
+      expect(rig.err.toString(), isNotEmpty);
+      expect(rig.pidofCalls, greaterThan(2));
+    });
+
+    test('a new pid right away is accepted without extra polling', () async {
+      final rig = Rig(pidofOutputs: <String>['1111\n', '2222\n']);
+      await runUntilLogcat(rig);
+      expect(rig.pidofCalls, 2);
+      expect(rig.starts.single.arguments[1], '--pid=2222');
+    });
+
+    test('--serial prefixes every adb call and logcat', () async {
+      final rig = Rig();
+      await runUntilLogcat(
+        rig,
+        args: <String>['android', '--serial', 'emu-1', 'run'],
+      );
+
+      expect(rig.runnerArgs, <List<String>>[
+        <String>['-s', 'emu-1', ...pidofCall],
+        <String>['-s', 'emu-1', ...forceStopCall],
+        <String>['-s', 'emu-1', ...startCall],
+        <String>['-s', 'emu-1', ...pidofCall],
+      ]);
       expect(
         rig.starts.single.arguments,
         <String>['-s', 'emu-1', 'logcat', '--pid=$kShellPid', '-v', 'brief'],
@@ -523,6 +574,54 @@ void main() {
       await done;
 
       expect(rig.outLines, <String>['kept']);
+    });
+
+    test('an empty print() is relayed as an empty line', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process
+        ..emit('I/flutter ( 4321): before\n')
+        ..emit('I/flutter ( 4321): \n')
+        ..emit('I/flutter ( 4321): after\n');
+      await until(() => rig.out.toString().contains('after'));
+      rig.process.finish();
+      await done;
+
+      expect(rig.out.toString(), 'before\n\nafter\n');
+    });
+
+    test('threadtime-style empty message is relayed as an empty line',
+        () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process
+        ..emit('12-01 16:43:46.285  5545  5579 I flutter : a\n')
+        ..emit('12-01 16:43:46.286  5545  5579 I flutter : \n')
+        ..emit('12-01 16:43:46.287  5545  5579 I flutter : b\n');
+      await until(() => rig.out.toString().contains('b'));
+      rig.process.finish();
+      await done;
+
+      expect(rig.out.toString(), 'a\n\nb\n');
+    });
+
+    test('unparseable and non-flutter lines produce no output at all',
+        () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process
+        ..emit('--------- beginning of main\n')
+        ..emit('D/EGL_emulation( 4321): noise\n')
+        ..emit('garbage with no logcat prefix\n')
+        ..emit('\n');
+      await settle();
+      rig.process.finish();
+      await done;
+
+      expect(rig.out.toString(), isEmpty);
     });
 
     test('real brief logcat: only flutter-tag lines, prefix stripped',

@@ -218,6 +218,45 @@ void main() {
       });
     }
 
+    test('S1 an uppercase hex revision is accepted and lowercased', () {
+      const info = FlutterSdkInfo(
+        root: root,
+        version: '3.50.0',
+        engineRevision: '371F77202A73BB1C55C090AEE1234567890ABCDE',
+      );
+      expect(info.engineRev12, '371f77202a73');
+    });
+
+    test('S1 mixed-case hex is lowercased', () {
+      const info = FlutterSdkInfo(
+        root: root,
+        version: '1.0.0',
+        engineRevision: 'AbCdEf012345',
+      );
+      expect(info.engineRev12, 'abcdef012345');
+    });
+
+    for (final bad in <String>[
+      'zzzzzzzzzzzz',
+      'zzzzzzzzzzzzzzzzzzzz',
+      '../../../../etc',
+      '../outside_dir/aaaaaaaa',
+      '/absolute/path/xxxxxxxxxxxx',
+      '371f77202a7g',
+      ' 371f77202a73',
+      '371f 77202a73',
+      '..',
+    ]) {
+      test('S1 a non-hex revision ("$bad") throws SdkDetectionException', () {
+        final info = FlutterSdkInfo(
+          root: root,
+          version: '1.0.0',
+          engineRevision: bad,
+        );
+        expect(() => info.engineRev12, throwsA(isA<SdkDetectionException>()));
+      });
+    }
+
     test('value equality and hashCode', () {
       const a = FlutterSdkInfo(
           root: '/a', version: '1', engineRevision: '0123456789ab');
