@@ -106,10 +106,46 @@ which serves them through Android's public `ResourcesLoader` (API 30). Hot reloa
 doesn't re-push assets, so after editing an asset mid-session, start a fresh
 `flutter run`.
 
+### Two shells
+
+Verified: generic and project shells on Flutter 3.10.6, 3.29.3 and 3.50.0 (API 30
+emulator).
+
+- **Generic shell** (`dev.perch.shell`): shared per Flutter engine and plugin
+  set. It compiles your project's native Android plugins and merges their
+  permissions, queries and meta-data. Switching between projects clears its app
+  data.
+- **Project shell**: a debug build of a *copy* of your app (your
+  `applicationId`, activity, native code, manifest and debug signing) with
+  Perch's loader injected. Your source tree is never modified. It rebuilds only
+  when native inputs change (`android/`, native plugin versions, engine, flavor)
+  and says why ("Rebuilding project shell: changed android"); Dart and asset
+  changes never rebuild it. It replaces your installed debug app on the device.
+  Perch never uninstalls your app: if the signatures differ, it tells you to run
+  `adb uninstall <pkg>`.
+
+**Automatic choice:** perch picks the project shell when it finds native code
+beyond a trivial `MainActivity`, a `FlutterFragmentActivity`, a custom
+`Application` or manifest components, identity/activity plugins (e.g.
+`local_auth`, `google_sign_in`, `firebase_auth`), a `hook/` directory (native
+assets), or desugaring, flavors or manifest placeholders. Otherwise it uses the
+generic shell. Override with `perch setup --shell generic|project|auto` and
+`--flavor <name>`.
+
+Plugin support:
+
+- **Works** (generic shell): common plugins with standard permissions.
+- **Needs the project shell:** your own native code, identity/activity plugins,
+  home widgets, native assets.
+- **Not supported:** Play-Store-only services (`in_app_purchase`, Play
+  Integrity), v1 embedding, pub workspaces.
+
+Known issue: if the install hook fails, `flutter run` keeps waiting (a Flutter
+tool limitation). Read the error above it and press `q`.
+
 ### Limitations
 
 - adb is required (USB or emulator; wireless adb should work but is unverified).
-- Plugins aren't supported.
 - Switching between projects on different Flutter versions reinstalls the shell
   each time.
 - Running `perch setup` twice adds a duplicate entry.
