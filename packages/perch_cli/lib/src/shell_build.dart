@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -64,8 +65,12 @@ class ShellHost {
     required this.lockStaleAfter,
     required this.projectDir,
     required Map<String, String> Function() loadLoaderTemplate,
+    this.cancelGracePeriod = const Duration(seconds: 10),
   })  : _loadShellTemplate = loadShellTemplate,
-        _loadLoaderTemplate = loadLoaderTemplate;
+        _loadLoaderTemplate = loadLoaderTemplate {
+    final stop = terminate;
+    if (stop != null) unawaited(stop.then((_) => _terminated = true));
+  }
 
   /// Starts the streamed `flutter build apk` of `perch prepare`.
   final BuildStarter? buildStarter;
@@ -78,8 +83,28 @@ class ShellHost {
   /// `perch prepare`; otherwise it runs through [buildRunner].
   bool streamBuilds = false;
 
-  /// Set when a streamed build was cancelled by [terminate].
+  /// Set when a build was cancelled by [terminate] (the command exits 130).
   bool cancelled = false;
+
+  /// How long a streamed build gets to stop after SIGINT before SIGKILL.
+  final Duration cancelGracePeriod;
+
+  bool _terminated = false;
+
+  /// Whether [terminate] has completed.
+  bool get terminated => _terminated;
+
+  /// A cancellation point between build steps: when [terminate] has
+  /// completed, marks the build [cancelled] (saying so once) and returns
+  /// true, so the caller stops before running anything else.
+  bool stopIfTerminated() {
+    if (!_terminated) return false;
+    if (!cancelled) {
+      cancelled = true;
+      err.writeln('Cancelled.');
+    }
+    return true;
+  }
 
   /// The Flutter project perch works for (plugins, manifest, sources);
   /// `shell build --project` overrides it.
@@ -432,11 +457,13 @@ Future<String?> ensureShellApk(
     heartbeatInterval: host.lockHeartbeatInterval,
     staleAfter: host.lockStaleAfter,
     err: host.err,
+    cancelled: host.stopIfTerminated,
   );
   if (lock == null) return null;
   try {
     // The build we may have waited for could have produced this very shell.
     if (cached()) return _touched(stamp, apk);
+    if (host.stopIfTerminated()) return null;
     final built = await _buildShell(
       host,
       sdk,
@@ -646,6 +673,7 @@ Future<String?> _buildShell(
   )) {
     return null;
   }
+  if (host.stopIfTerminated()) return null;
 
   final problem = _prepareProject(dir, plan, javaHome);
   if (problem != null) {
@@ -665,6 +693,7 @@ Future<String?> _buildShell(
       )) {
     return null;
   }
+  if (host.stopIfTerminated()) return null;
 
   final buildName = shellBuildName(sdk, plan.key);
   if (!await runBuildApk(
@@ -740,7 +769,8 @@ Future<bool> runBuildApk(
 /// forwarding its stdout to `out` and its stderr to `err` line by line
 /// while it runs.
 ///
-/// When [ShellHost.terminate] completes first, the build is killed, the
+/// When [ShellHost.terminate] completes first, the build gets SIGINT, then
+/// SIGKILL if it is still running after [ShellHost.cancelGracePeriod]; the
 /// host is marked [ShellHost.cancelled] and false is returned.
 Future<bool> _streamFlutter(
   ShellHost host,
@@ -784,8 +814,18 @@ Future<bool> _streamFlutter(
   ]);
   if (code == null) {
     host.cancelled = true;
-    process.kill();
-    await process.exitCode;
+    // Like Ctrl-C in a terminal first, so Gradle can stop cleanly; then
+    // SIGKILL if it hasn't exited within the grace period.
+    process.kill(ProcessSignal.sigint);
+    var exited = false;
+    await Future.any<void>(<Future<void>>[
+      process.exitCode.then((_) => exited = true),
+      Future<void>.delayed(host.cancelGracePeriod),
+    ]);
+    if (!exited) {
+      process.kill(ProcessSignal.sigkill);
+      await process.exitCode;
+    }
     await forwarded;
     host.err.writeln('Cancelled: `$command` was stopped.');
     return false;
@@ -974,8 +1014,7 @@ Future<int> runPrepare(
     );
   }
   host.streamBuilds = true;
-  final code = await _buildForProject(results, usage: usage, host: host);
-  return host.cancelled ? exitCancelled : code;
+  return _buildForProject(results, usage: usage, host: host);
 }
 
 /// Usage text for `perch shell`.
@@ -1015,6 +1054,9 @@ Future<int> runShell(
       usage,
     );
   }
+  // A cancellable build (one that is told when to stop) is streamed, so it
+  // can be stopped mid-build like `prepare`'s.
+  host.streamBuilds = host.terminate != null;
   return _buildForProject(command, usage: usage, host: host);
 }
 
@@ -1066,7 +1108,7 @@ Future<int> _buildForProject(
     if (plan == null) return exitProblem;
     apk = await ensureShellApk(host, sdk, plan, javaHome: javaHome);
   }
-  if (apk == null) return exitProblem;
+  if (apk == null) return host.cancelled ? exitCancelled : exitProblem;
   host.out.writeln(apk);
   return exitOk;
 }

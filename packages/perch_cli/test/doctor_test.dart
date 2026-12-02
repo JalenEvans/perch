@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -95,6 +96,8 @@ Future<Report> doctor({
   String operatingSystem = 'macos',
   List<String> args = const <String>[],
   String? flutterRoot,
+  Duration? doctorTimeout,
+  bool Function(String executable, List<String> args)? hang,
 }) async {
   final calls = <List<String>>[];
   final out = StringBuffer();
@@ -140,8 +143,12 @@ Future<Report> doctor({
 
   final code = await run(
     <String>['doctor', ...args],
+    doctorTimeout: doctorTimeout,
     runner: (String executable, List<String> a) async {
       calls.add(<String>[executable, ...a]);
+      if (hang != null && hang(executable, a)) {
+        return Completer<ProcessResult>().future; // never completes
+      }
       final custom = handler == null ? null : handler(executable, a);
       if (custom != null) return custom;
       final fallback = defaults(executable, a);
@@ -688,13 +695,130 @@ void main() {
       expect(r.hint('Android SDK'), isNotNull);
     });
 
-    test('unset: WARN with an export hint', () async {
+    test('unset but adb works on the PATH: PASS, no hint', () async {
       final r = await doctor(
         environment: <String, String>{'ANDROID_HOME': ''},
       );
+      expect(r.status('adb'), 'PASS');
+      expect(r.status('Android SDK'), 'PASS');
+      expect(
+        r.line('Android SDK'),
+        contains('ANDROID_HOME not set; adb found on PATH'),
+      );
+      expect(r.hint('Android SDK'), isNull);
+      expect(r.code, 0);
+    });
+
+    test('unset and adb is missing too: WARN with an export hint', () async {
+      final r = await doctor(
+        environment: <String, String>{'ANDROID_HOME': ''},
+        handler: (e, a) => e == 'adb' ? throw missing(e, a) : null,
+      );
+      expect(r.status('adb'), 'FAIL');
       expect(r.status('Android SDK'), 'WARN');
       expect(r.hint('Android SDK'), contains('ANDROID_HOME'));
-      expect(r.code, 0, reason: 'adb on the PATH still works');
+    });
+
+    test('unset and adb not responding: no PASS claim', () async {
+      final r = await doctor(
+        environment: <String, String>{'ANDROID_HOME': ''},
+        doctorTimeout: const Duration(milliseconds: 30),
+        hang: (e, a) => e == 'adb' && a.first == 'version',
+      );
+      expect(r.status('adb'), 'WARN');
+      expect(r.status('Android SDK'), 'WARN');
+    });
+  });
+
+  group('doctorTimeout', () {
+    const short = Duration(milliseconds: 40);
+    const flutterHint =
+        'timed out; another flutter command may hold the startup lock';
+    const adbHint = 'adb did not respond; try `adb kill-server`';
+
+    test('flutter --version hangs: WARN, the rest still runs, exit 0',
+        () async {
+      final r = await doctor(
+        doctorTimeout: short,
+        hang: (e, a) => e == 'flutter' && a.first == '--version',
+      );
+      expect(r.status('Flutter SDK'), 'WARN');
+      expect(r.hint('Flutter SDK'), contains(flutterHint));
+      for (final name in <String>[
+        'adb',
+        'Devices',
+        'Custom devices',
+        'Android SDK',
+      ]) {
+        expect(r.status(name), 'PASS', reason: name);
+      }
+      expect(r.code, 0);
+    });
+
+    test('flutter custom-devices list hangs: WARN with the flutter hint',
+        () async {
+      final r = await doctor(
+        doctorTimeout: short,
+        hang: (e, a) => e == 'flutter' && a.first == 'custom-devices',
+      );
+      expect(r.status('Custom devices'), 'WARN');
+      expect(r.hint('Custom devices'), contains(flutterHint));
+      expect(r.status('Perch device'), isNot('FAIL'));
+      expect(r.status('Flutter SDK'), 'PASS');
+      expect(r.status('adb'), 'PASS');
+      expect(r.code, 0);
+    });
+
+    test('adb version hangs: WARN with the adb hint', () async {
+      final r = await doctor(
+        doctorTimeout: short,
+        hang: (e, a) => e == 'adb' && a.first == 'version',
+      );
+      expect(r.status('adb'), 'WARN');
+      expect(r.hint('adb'), contains(adbHint));
+      expect(r.status('Flutter SDK'), 'PASS');
+      expect(r.status('Devices'), 'PASS');
+      expect(r.code, 0);
+    });
+
+    test('adb devices hangs: Devices WARN with the adb hint', () async {
+      final r = await doctor(
+        doctorTimeout: short,
+        hang: (e, a) => e == 'adb' && a.first == 'devices',
+      );
+      expect(r.status('adb'), 'PASS');
+      expect(r.status('Devices'), 'WARN');
+      expect(r.hint('Devices'), contains(adbHint));
+      expect(r.code, 0);
+    });
+
+    test('everything hangs: all WARN, never a crash, exit 0', () async {
+      final r = await doctor(
+        doctorTimeout: short,
+        hang: (e, a) => e == 'flutter' || e == 'adb',
+      );
+      expect(r.status('Flutter SDK'), 'WARN');
+      expect(r.status('adb'), 'WARN');
+      expect(r.status('Devices'), 'WARN');
+      expect(r.status('Custom devices'), 'WARN');
+      expect(r.code, 0);
+    });
+
+    test('a hang plus another FAIL still exits 1', () async {
+      final r = await doctor(
+        doctorTimeout: short,
+        hang: (e, a) => e == 'flutter' && a.first == '--version',
+        existing: <String>{'/android/sdk'}, // the perch command is gone
+      );
+      expect(r.status('Flutter SDK'), 'WARN');
+      expect(r.status('Perch device'), 'FAIL');
+      expect(r.code, 1);
+    });
+
+    test('a call that finishes in time is not affected', () async {
+      final r = await doctor(doctorTimeout: const Duration(seconds: 5));
+      expect(r.statuses, List<String>.filled(checkNames.length, 'PASS'));
+      expect(r.code, 0);
     });
   });
 

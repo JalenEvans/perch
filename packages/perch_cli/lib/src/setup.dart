@@ -72,29 +72,42 @@ String defaultPerchCommand(
   return _dartVmNames.contains(base) ? 'perch' : resolvedExecutable;
 }
 
-/// Deletes an earlier `perch` custom device, if any. Flutter's "Couldn't
-/// find device with id" is fine; any other failure is reported (false).
-Future<bool> _deleteOldEntry(ProcessRunner runner, StringSink err) async {
+/// How many `perch` entries setup deletes before giving up (the config can
+/// hold duplicates, and each delete removes one).
+const int _maxDeletes = 10;
+
+/// Deletes every earlier `perch` custom device: deletes until Flutter says
+/// "Couldn't find device with id" (at most [_maxDeletes] times). Returns how
+/// many were deleted, or null after a message on any other failure.
+Future<int?> _deleteOldEntries(ProcessRunner runner, StringSink err) async {
   const args = <String>['custom-devices', 'delete', '-d', 'perch'];
-  final ProcessResult result;
-  try {
-    result = await runner('flutter', args);
-  } on ProcessException catch (e) {
+  for (var deleted = 0; deleted < _maxDeletes; deleted++) {
+    final ProcessResult result;
+    try {
+      result = await runner('flutter', args);
+    } on ProcessException catch (e) {
+      err.writeln(
+        'Could not run flutter: ${e.message}. '
+        'Make sure flutter is installed and on your PATH.',
+      );
+      return null;
+    }
+    final output = '${result.stdout}\n${result.stderr}';
+    if (output.contains("Couldn't find device with id")) return deleted;
+    if (result.exitCode == 0) continue;
     err.writeln(
-      'Could not run flutter: ${e.message}. '
-      'Make sure flutter is installed and on your PATH.',
+      '`flutter ${args.join(' ')}` failed with exit code ${result.exitCode}.',
     );
-    return false;
+    final text = output.trim();
+    if (text.isNotEmpty) err.writeln(text);
+    return null;
   }
-  if (result.exitCode == 0) return true;
-  final output = '${result.stdout}\n${result.stderr}';
-  if (output.contains("Couldn't find device with id")) return true;
   err.writeln(
-    '`flutter ${args.join(' ')}` failed with exit code ${result.exitCode}.',
+    'Still found a "perch" custom device after deleting $_maxDeletes; '
+    'remove the "perch" entries from the Flutter custom devices config by '
+    'hand, then run `perch setup` again.',
   );
-  final text = output.trim();
-  if (text.isNotEmpty) err.writeln(text);
-  return false;
+  return null;
 }
 
 /// Builds the parser for `perch setup`.
@@ -179,8 +192,9 @@ Future<int> runSetup(
       null) {
     return exitProblem;
   }
-  // Replace any earlier entry: `add` refuses an id that already exists.
-  if (!await _deleteOldEntry(runner, err)) return exitProblem;
+  // Replace any earlier entries: `add` refuses an id that already exists.
+  final deleted = await _deleteOldEntries(runner, err);
+  if (deleted == null) return exitProblem;
   if (await runChecked(
         runner,
         err,
@@ -188,6 +202,12 @@ Future<int> runSetup(
         <String>['custom-devices', 'add', '--json', jsonEncode(json)],
       ) ==
       null) {
+    if (deleted > 0) {
+      err.writeln(
+        'The previous perch device was removed; fix the error above and run '
+        '`perch setup` again.',
+      );
+    }
     return exitProblem;
   }
   out.writeln(

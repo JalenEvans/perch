@@ -131,7 +131,9 @@ _Holder? _parse(String text) {
 /// (e.g. one being written right now) only when the file itself hasn't
 /// been modified for [staleAfter]. All times come from [clock]. Returns
 /// null after writing a message to [err] if the lock is still held after
-/// [timeout].
+/// [timeout]. Also returns null, silently, as soon as [cancelled] says so
+/// while waiting (the caller reports the cancellation); a held lock is
+/// never touched then.
 Future<CacheLock?> acquireCacheLock({
   required String cacheRoot,
   required int pid,
@@ -141,6 +143,7 @@ Future<CacheLock?> acquireCacheLock({
   required Duration heartbeatInterval,
   required Duration staleAfter,
   required StringSink err,
+  bool Function()? cancelled,
 }) async {
   final file = File('$cacheRoot/.lock');
   final waitStarted = clock();
@@ -230,6 +233,8 @@ Future<CacheLock?> acquireCacheLock({
         );
       return null;
     }
+    if (cancelled != null && cancelled()) return null;
     await Future<void>.delayed(pollInterval);
+    if (cancelled != null && cancelled()) return null;
   }
 }

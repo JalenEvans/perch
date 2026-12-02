@@ -220,10 +220,12 @@ Future<String?> ensureProjectShellApk(
     heartbeatInterval: host.lockHeartbeatInterval,
     staleAfter: host.lockStaleAfter,
     err: host.err,
+    cancelled: host.stopIfTerminated,
   );
   if (lock == null) return null;
   try {
     if (cached()) return touchedCacheHit(stamp, plan.apk);
+    if (host.stopIfTerminated()) return null;
     final built = await _buildProjectShell(
       host,
       sdk,
@@ -291,6 +293,7 @@ Future<String?> _buildProjectShell(
     host.err.writeln(problem);
     return null;
   }
+  if (host.stopIfTerminated()) return null;
 
   final java = await resolveJavaHome(
     host,

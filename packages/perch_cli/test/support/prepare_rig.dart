@@ -9,7 +9,13 @@ import 'shell_rig.dart';
 
 /// A `flutter build apk` process the test drives by hand.
 class FakeBuildProcess implements Process {
-  FakeBuildProcess({this.onExit});
+  FakeBuildProcess({this.onExit, this.ignoreSigint = false});
+
+  /// Every signal sent with [kill], in order.
+  final List<ProcessSignal> signals = <ProcessSignal>[];
+
+  /// A child that does not react to SIGINT (only SIGKILL stops it).
+  final bool ignoreSigint;
 
   final void Function(int exitCode)? onExit;
   final StreamController<List<int>> _stdout = StreamController<List<int>>();
@@ -44,7 +50,12 @@ class FakeBuildProcess implements Process {
   @override
   bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
     killed = true;
-    unawaited(finish(-15));
+    signals.add(signal);
+    if (signal == ProcessSignal.sigint) {
+      if (!ignoreSigint) unawaited(finish(130));
+    } else {
+      unawaited(finish(-9));
+    }
     return true;
   }
 
@@ -59,7 +70,14 @@ class FakeBuildProcess implements Process {
 /// `perch prepare` streams only `flutter build apk` through it; `create` and
 /// `pub get` still go through the captured `BuildRunner`.
 class StreamingBuild {
-  StreamingBuild(this.rig, {this.autoExit, this.script = const <String>[]});
+  StreamingBuild(
+    this.rig, {
+    this.autoExit,
+    this.script = const <String>[],
+    this.ignoreSigint = false,
+  });
+
+  final bool ignoreSigint;
 
   final ShellRig rig;
 
@@ -99,6 +117,7 @@ class StreamingBuild {
         final cwd = workingDirectory ?? rig.buildDir;
         stampAtStart = File('$cwd/.perch-complete').existsSync();
         final process = FakeBuildProcess(
+          ignoreSigint: ignoreSigint,
           onExit: (code) {
             if (code != 0 || !writeApk) return;
             final at = arguments.indexOf('--flavor');
@@ -131,6 +150,9 @@ extension PrepareRigGo on ShellRig {
     required String projectDir,
     required StreamingBuild build,
     Future<void>? terminate,
+    Duration? cancelGracePeriod,
+    DateTime Function()? clock,
+    Duration? lockTimeout,
     Map<String, String>? env,
     Map<String, String>? loaderTemplate = testLoader,
   }) {
@@ -147,8 +169,11 @@ extension PrepareRigGo on ShellRig {
       shellTemplate: shellTemplate,
       projectDir: projectDir,
       loaderTemplate: loaderTemplate,
-      lockPollInterval: Duration.zero,
+      lockPollInterval: const Duration(milliseconds: 1),
+      lockTimeout: lockTimeout,
+      clock: clock,
       terminate: terminate,
+      cancelGracePeriod: cancelGracePeriod,
     ).timeout(const Duration(seconds: 20));
   }
 }

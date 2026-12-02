@@ -41,7 +41,12 @@ class Rig {
         final call = Call(executable, a);
         calls.add(call);
         final h = handler;
-        return (h == null ? null : h(call)) ?? ProcessResult(0, 0, '', '');
+        final custom = h == null ? null : h(call);
+        if (custom != null) return custom;
+        if (a.length > 1 && a[1] == 'delete') {
+          return ProcessResult(0, 1, '', notFoundMessage);
+        }
+        return ProcessResult(0, 0, '', '');
       },
       out: out,
       err: err,
@@ -292,6 +297,95 @@ void main() {
         'custom-devices delete',
         'custom-devices add',
       ]);
+    });
+  });
+  group('setup deletes until Flutter finds nothing left', () {
+    /// Succeeds [existing] times, then answers with the real not-found.
+    ProcessResult? Function(Call) entries(int existing) {
+      var deletes = 0;
+      return (call) {
+        if (!call.arguments.contains('delete')) return null;
+        deletes++;
+        return deletes <= existing ? ProcessResult(0, 0, '', '') : null;
+      };
+    }
+
+    int deleteCount(Rig rig) =>
+        rig.calls.where((c) => c.arguments.contains('delete')).length;
+
+    for (final existing in <int>[1, 2, 3]) {
+      test('$existing existing entries: ${existing + 1} deletes, then add',
+          () async {
+        final rig = Rig(handler: entries(existing));
+        expect(await rig.go(<String>['setup']), 0);
+        expect(deleteCount(rig), existing + 1);
+        expect(rig.verbs.first, 'config --enable-custom-devices');
+        expect(rig.verbs.last, 'custom-devices add');
+        expect(rig.verbs.where((v) => v == 'custom-devices add'), hasLength(1));
+        for (final c
+            in rig.calls.where((c) => c.arguments.contains('delete'))) {
+          expect(
+              c.arguments, <String>['custom-devices', 'delete', '-d', 'perch']);
+        }
+        expect(rig.err.toString(), isEmpty);
+      });
+    }
+
+    test('ten successful deletes and one not-found is still fine', () async {
+      final rig = Rig(handler: entries(9));
+      expect(await rig.go(<String>['setup']), 0);
+      expect(deleteCount(rig), 10);
+      expect(rig.verbs.last, 'custom-devices add');
+    });
+
+    test('still deleting after 10: exit 1 with a message, nothing added',
+        () async {
+      final rig = Rig(handler: entries(1000));
+      expect(await rig.go(<String>['setup']), 1);
+      expect(deleteCount(rig), 10);
+      expect(rig.verbs, isNot(contains('custom-devices add')));
+      expect(rig.err.toString(), contains('10'));
+    });
+
+    const removed = 'The previous perch device was removed; fix the error '
+        'above and run `perch setup` again.';
+
+    for (final existing in <int>[1, 3]) {
+      test('add fails after $existing deletes: err says it was removed',
+          () async {
+        final deletes = entries(existing);
+        final rig = Rig(
+          handler: (call) => call.arguments.contains('add')
+              ? failed(1, stderr: 'bad entry')
+              : deletes(call),
+        );
+        expect(await rig.go(<String>['setup']), 1);
+        expect(rig.err.toString(), contains('bad entry'));
+        expect(rig.err.toString(), contains(removed));
+      });
+    }
+
+    test('add fails with nothing deleted: no "was removed" line', () async {
+      final rig = Rig(
+        handler: (call) =>
+            call.arguments.contains('add') ? failed(1, stderr: 'bad') : null,
+      );
+      expect(await rig.go(<String>['setup']), 1);
+      expect(rig.err.toString(), isNot(contains('was removed')));
+    });
+
+    test('a delete failure other than not-found: no "was removed" line',
+        () async {
+      var n = 0;
+      final rig = Rig(
+        handler: (call) {
+          if (!call.arguments.contains('delete')) return null;
+          n++;
+          return n == 1 ? failed(1, stderr: 'config is broken') : null;
+        },
+      );
+      expect(await rig.go(<String>['setup']), 1);
+      expect(rig.err.toString(), isNot(contains('was removed')));
     });
   });
 }

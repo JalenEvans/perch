@@ -123,6 +123,8 @@ const Duration _defaultLockPollInterval = Duration(seconds: 1);
 const Duration _defaultLockTimeout = Duration(minutes: 15);
 const Duration _defaultLockHeartbeatInterval = Duration(seconds: 30);
 const Duration _defaultLockStaleAfter = Duration(minutes: 2);
+const Duration _defaultCancelGracePeriod = Duration(seconds: 10);
+const Duration _defaultDoctorTimeout = Duration(seconds: 30);
 
 /// Runs the `perch` CLI with [args] and returns the process exit code.
 ///
@@ -160,8 +162,12 @@ const Duration _defaultLockStaleAfter = Duration(minutes: 2);
 /// [kLoaderTemplate]) into the copy of the project it builds.
 ///
 /// `prepare` starts its `flutter build apk` with [buildStarter] (default:
-/// [Process.start]) to stream the output live; [terminate] cancels it (exit
-/// 130). `setup` derives the default perch command from
+/// [Process.start]) to stream the output live. [terminate] cancels a build
+/// (exit 130): while waiting on the cache lock, between steps, or by
+/// sending the streamed build SIGINT and, after [cancelGracePeriod] (10
+/// seconds), SIGKILL. `doctor` gives each command [doctorTimeout] (30
+/// seconds) before reporting it as hanging. `setup` derives the default
+/// perch command from
 /// [resolvedExecutable] (default: [Platform.resolvedExecutable]). `doctor`
 /// reads files with [readFile] and checks paths with [fileExists] (default:
 /// the real file system).
@@ -192,6 +198,8 @@ Future<int> run(
   String? resolvedExecutable,
   FileReader? readFile,
   bool Function(String path)? fileExists,
+  Duration? cancelGracePeriod,
+  Duration? doctorTimeout,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -211,6 +219,7 @@ Future<int> run(
   final host = ShellHost(
     buildStarter: buildStarter ?? _processStartBuild,
     terminate: terminate,
+    cancelGracePeriod: cancelGracePeriod ?? _defaultCancelGracePeriod,
     runner: runner,
     buildRunner: buildRunner ?? _processRunBuild,
     environment: env,
@@ -307,6 +316,7 @@ Future<int> run(
           projectDir: host.projectDir,
           readFile: readFile ?? _readFile,
           fileExists: fileExists ?? _fileExists,
+          timeout: doctorTimeout ?? _defaultDoctorTimeout,
         );
     }
   } on UsageException catch (e) {

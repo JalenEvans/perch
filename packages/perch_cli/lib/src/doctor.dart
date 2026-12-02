@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -123,7 +124,8 @@ String customDevicesConfigPath({
 /// `Fix:` line for WARN and FAIL), and returns 1 if any check FAILed.
 ///
 /// [readFile] and [fileExists] reach the file system (the project's Gradle
-/// wrapper, the SDK, the custom devices config, the perch command).
+/// wrapper, the SDK, the custom devices config, the perch command). Every
+/// command gets [timeout]; one that hangs makes its check a WARN.
 Future<int> runDoctor({
   required ProcessRunner runner,
   required StringSink out,
@@ -133,23 +135,38 @@ Future<int> runDoctor({
   required String projectDir,
   required FileReader readFile,
   required bool Function(String path) fileExists,
+  required Duration timeout,
 }) async {
   out.writeln('Host OS: $os');
 
+  // Each command gets [timeout]: a hung flutter (waiting on the startup
+  // lock) or adb server must not hang the doctor.
   Future<ProcessResult?> tryRun(String executable, List<String> args) async {
     try {
-      return await runner(executable, args);
+      return await runner(executable, args).timeout(timeout);
+    } on TimeoutException {
+      return _timedOut;
     } on ProcessException {
       return null;
     }
   }
 
+  // For the helpers that take a plain runner (JDK and SDK lookups): a
+  // timeout reads like a tool that couldn't run.
+  Future<ProcessResult> timedRunner(String executable, List<String> args) =>
+      runner(executable, args).timeout(
+        timeout,
+        onTimeout: () =>
+            throw ProcessException(executable, args, 'timed out', -1),
+      );
+
   final customDevices = await _customDevices(tryRun);
+  final adb = await _adb(tryRun);
   final checks = <DoctorCheck>[
     await _flutterSdk(tryRun),
-    await _adb(tryRun),
+    adb,
     await _devices(tryRun),
-    await _jdk(runner, environment, os, projectDir, readFile),
+    await _jdk(timedRunner, environment, os, projectDir, readFile),
     customDevices.check,
     await _perchDevice(
       tryRun,
@@ -159,7 +176,11 @@ Future<int> runDoctor({
       readFile,
       fileExists,
     ),
-    _androidSdk(environment, fileExists),
+    _androidSdk(
+      environment,
+      fileExists,
+      adbWorks: adb.status == CheckStatus.pass,
+    ),
   ];
 
   var failed = false;
@@ -179,6 +200,19 @@ Future<int> runDoctor({
   return failed ? exitProblem : exitOk;
 }
 
+/// What a [_TryRun] gives for a command that did not finish in time (null:
+/// the command could not run at all).
+final ProcessResult _timedOut = ProcessResult(-1, -1, '', '');
+
+bool _isTimeout(ProcessResult? result) => identical(result, _timedOut);
+
+const String _flutterTimeoutHint =
+    'The command timed out; another flutter command may hold the startup '
+    'lock. Let it finish (or stop it), then run `perch doctor` again.';
+const String _adbTimeoutHint =
+    'adb did not respond; try `adb kill-server`, then run `perch doctor` '
+    'again.';
+
 typedef _TryRun = Future<ProcessResult?> Function(
   String executable,
   List<String> args,
@@ -197,6 +231,14 @@ Future<DoctorCheck> _flutterSdk(_TryRun run) async {
   const hint = 'Install Flutter and put its bin directory on your PATH '
       '(https://docs.flutter.dev/get-started/install).';
   final result = await run('flutter', <String>['--version', '--machine']);
+  if (_isTimeout(result)) {
+    return const DoctorCheck(
+      name,
+      CheckStatus.warn,
+      '`flutter --version --machine` timed out',
+      _flutterTimeoutHint,
+    );
+  }
   if (result == null) {
     return const DoctorCheck(
       name,
@@ -253,6 +295,14 @@ Future<DoctorCheck> _adb(_TryRun run) async {
   const hint = 'Install the Android SDK platform-tools and put adb on your '
       'PATH (https://developer.android.com/tools/releases/platform-tools).';
   final result = await run('adb', <String>['version']);
+  if (_isTimeout(result)) {
+    return const DoctorCheck(
+      name,
+      CheckStatus.warn,
+      '`adb version` did not finish',
+      _adbTimeoutHint,
+    );
+  }
   if (result == null) {
     return const DoctorCheck(name, CheckStatus.fail, 'could not run adb', hint);
   }
@@ -286,6 +336,14 @@ Future<DoctorCheck> _adb(_TryRun run) async {
 
 Future<DoctorCheck> _devices(_TryRun run) async {
   final result = await run('adb', <String>['devices', '-l']);
+  if (_isTimeout(result)) {
+    return const DoctorCheck(
+      'Devices',
+      CheckStatus.warn,
+      '`adb devices -l` did not finish',
+      _adbTimeoutHint,
+    );
+  }
   if (result == null || result.exitCode != 0) {
     return const DoctorCheck(
       'Devices',
@@ -367,11 +425,17 @@ Future<DoctorCheck> _jdk(
 }
 
 class _CustomDevices {
-  const _CustomDevices(this.check, {required this.enabled, this.hasPerch});
+  const _CustomDevices(
+    this.check, {
+    required this.enabled,
+    this.hasPerch,
+    this.timedOut = false,
+  });
 
   final DoctorCheck check;
   final bool enabled;
   final bool? hasPerch;
+  final bool timedOut;
 }
 
 const String _setupHint =
@@ -381,6 +445,18 @@ const String _setupHint =
 Future<_CustomDevices> _customDevices(_TryRun run) async {
   const name = 'Custom devices';
   final result = await run('flutter', <String>['custom-devices', 'list']);
+  if (_isTimeout(result)) {
+    return _CustomDevices(
+      const DoctorCheck(
+        name,
+        CheckStatus.warn,
+        '`flutter custom-devices list` timed out',
+        _flutterTimeoutHint,
+      ),
+      enabled: false,
+      timedOut: true,
+    );
+  }
   if (result == null || result.exitCode != 0) {
     final why = result == null ? '' : _firstLine(result.stderr);
     return _CustomDevices(
@@ -412,6 +488,14 @@ Future<DoctorCheck> _perchDevice(
   bool Function(String path) fileExists,
 ) async {
   const name = 'Perch device';
+  if (customDevices.timedOut) {
+    return const DoctorCheck(
+      name,
+      CheckStatus.warn,
+      'unknown (`flutter custom-devices list` timed out)',
+      _flutterTimeoutHint,
+    );
+  }
   if (!customDevices.enabled) {
     return const DoctorCheck(
       name,
@@ -458,6 +542,14 @@ Future<DoctorCheck> _perchDevice(
   }
   final finder = os == 'windows' ? 'where' : 'which';
   final found = await run(finder, <String>[command]);
+  if (_isTimeout(found)) {
+    return DoctorCheck(
+      name,
+      CheckStatus.warn,
+      'runs `$command`; `$finder $command` did not finish',
+      'Check that `$command` is on the PATH the Flutter tool uses.',
+    );
+  }
   final where =
       found == null || found.exitCode != 0 ? '' : _firstLine(found.stdout);
   if (where.isEmpty) {
@@ -496,10 +588,13 @@ String? _perchCommandIn(String? text) {
   return null;
 }
 
+/// [adbWorks]: the adb check passed, so perch has what it needs from the SDK
+/// even without ANDROID_HOME.
 DoctorCheck _androidSdk(
   Map<String, String> environment,
-  bool Function(String path) fileExists,
-) {
+  bool Function(String path) fileExists, {
+  required bool adbWorks,
+}) {
   const name = 'Android SDK';
   String? env(String key) {
     final v = environment[key];
@@ -509,6 +604,13 @@ DoctorCheck _androidSdk(
   final home = env('ANDROID_HOME');
   final legacy = env('ANDROID_SDK_ROOT');
   final dir = home ?? legacy;
+  if (dir == null && adbWorks) {
+    return const DoctorCheck(
+      name,
+      CheckStatus.pass,
+      'ANDROID_HOME not set; adb found on PATH',
+    );
+  }
   if (dir == null) {
     return const DoctorCheck(
       name,

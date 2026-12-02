@@ -23,7 +23,16 @@ class Rig {
     final call = Call(executable, arguments);
     calls.add(call);
     final h = handler;
-    return h == null ? ProcessResult(0, 0, '', '') : h(call);
+    if (h != null) return h(call);
+    if (arguments.length > 1 && arguments[1] == 'delete') {
+      return ProcessResult(
+        0,
+        1,
+        '',
+        'Couldn\'t find device with id "perch" in config at "/x.json"',
+      );
+    }
+    return ProcessResult(0, 0, '', '');
   }
 
   Future<int> go(List<String> args) => run(
@@ -281,7 +290,10 @@ void main() {
       final rig = Rig(
         handler: (call) => call.arguments.contains('add')
             ? failed()
-            : ProcessResult(0, 0, '', ''),
+            : call.arguments.contains('delete')
+                ? ProcessResult(
+                    0, 1, '', 'Couldn\'t find device with id "perch" in x')
+                : ProcessResult(0, 0, '', ''),
       );
       expect(await rig.go(<String>['setup']), 1);
       expect('${rig.out}${rig.err}', isNotEmpty);

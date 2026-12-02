@@ -274,8 +274,26 @@ class ShellRig {
     calls.add(call);
     final h = handler;
     final custom = h == null ? null : h(call);
-    return custom ?? ok();
+    if (custom != null) return custom;
+    // `perch setup` deletes old entries until Flutter says there are none.
+    if (arguments.length > 1 &&
+        arguments[0] == 'custom-devices' &&
+        arguments[1] == 'delete') {
+      return ProcessResult(
+        0,
+        1,
+        '',
+        'Couldn\'t find device with id "perch" in config at '
+            '"/home/dev/.config/custom_devices.json"',
+      );
+    }
+    return ok();
   }
+
+  /// Run inside the faked `flutter create` / `pub get` once they succeed, so a
+  /// test can request termination "between steps".
+  void Function()? afterCreate;
+  void Function()? afterPubGet;
 
   Future<ProcessResult> _build(
     String executable,
@@ -299,6 +317,7 @@ class ShellRig {
       }
       if (createExit != 0) return failed(createExit);
       _writeGeneratedProject();
+      afterCreate?.call();
       return ok();
     }
     if (arguments.first == 'pub') {
@@ -311,6 +330,7 @@ class ShellRig {
         atPubGet[path] = f.existsSync() ? f.readAsStringSync() : null;
       }
       if (pubGetExit != 0) return failed(pubGetExit);
+      afterPubGet?.call();
       return ok();
     }
     if (arguments.first == 'build') {

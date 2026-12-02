@@ -193,8 +193,17 @@ void main() {
 
     test('the comparison is exact: a different case counts as another project',
         () async {
-      final project = makeProject();
+      // An id made only of numbers equals its upper-case form, so pick a
+      // project whose id has a letter (98% of random paths do).
+      var project = makeProject();
+      for (var i = 0; i < 100; i++) {
+        if (projectId(project.path) != projectId(project.path).toUpperCase()) {
+          break;
+        }
+        project = makeProject();
+      }
       final id = projectId(project.path);
+      expect(id, isNot(id.toUpperCase()), reason: 'the fixture has a letter');
       final rig = await rigWith(onDevice: id.toUpperCase());
       final dir = bundle();
 

@@ -6,14 +6,21 @@ import 'package:perch_cli/perch_cli.dart';
 Future<void> main(List<String> arguments) async {
   // Only the long-running commands handle SIGINT/SIGTERM themselves (to kill
   // logcat or the streamed build, or remove the forward). Everything else
-  // keeps the default signal
-  // behavior, so Ctrl-C and the Flutter tool's SIGTERM still kill it.
+  // keeps the default signal behavior, so Ctrl-C and the Flutter tool's
+  // SIGTERM still kill it.
   final signals = <StreamSubscription<ProcessSignal>>[];
   Completer<void>? terminate;
   if (isLongRunningCommand(arguments)) {
     final completer = terminate = Completer<void>();
     void onSignal(ProcessSignal _) {
-      if (!completer.isCompleted) completer.complete();
+      if (!completer.isCompleted) {
+        // The first signal asks for a clean stop (the lock released, the
+        // build stopped).
+        completer.complete();
+      } else {
+        // A second one means "now": don't wait for the cleanup.
+        exit(130);
+      }
     }
 
     signals.add(ProcessSignal.sigint.watch().listen(onSignal));
@@ -88,6 +95,10 @@ Future<void> main(List<String> arguments) async {
     await stdout.flush();
     await stderr.flush();
   }
+  // Exit now rather than when the event loop drains: a child that outlived
+  // its use (e.g. a `perch doctor` command that timed out) or any other
+  // lingering process handle must not keep perch running.
+  exit(exitCode);
 }
 
 /// On Windows `flutter` is `flutter.bat`, which only runs through the shell
