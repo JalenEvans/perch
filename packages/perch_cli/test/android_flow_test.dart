@@ -99,11 +99,16 @@ class Rig {
 
   Future<ProcessResult> _runner(
       String executable, List<String> arguments) async {
+    // `run` may look for the project's Flutter SDK (to compare engines); the
+    // fake knows none, so the comparison is skipped. Not an adb call.
+    if (executable == 'which') return ok();
     final call = Call(executable, arguments);
     calls.add(call);
     final h = handler;
     final custom = h == null ? null : h(call);
     if (custom != null) return custom;
+    // `run` first checks that a perch shell build is installed.
+    if (call.arguments.contains('dumpsys')) return ok(matchingDump);
     if (call.arguments.contains('pidof')) {
       final i = pidofCalls++;
       final index = i < pidofOutputs.length ? i : pidofOutputs.length - 1;
@@ -134,6 +139,7 @@ class Rig {
       operatingSystem: 'macos',
       starter: _starter,
       terminate: terminate.future,
+      environment: const <String, String>{},
       bannerTimeout: bannerTimeout,
       pidPollInterval: pidPollInterval,
       pidTimeout: pidTimeout,
@@ -238,6 +244,25 @@ void main() {
       "'echo 3.50.0-perch-371f77202a73-t${sr.buildKey8} > files/perch/kernel.shell'",
     ];
 
+    // The generic shell also keeps the project id on the device: it is read
+    // after the version check and written after the stamp. The project dir is
+    // the cwd in these tests, and the default fake reports no stored id.
+    final catCall = <String>[
+      'shell',
+      'run-as',
+      kShellPackage,
+      'cat',
+      'files/perch/project',
+    ];
+    final idWriteCall = <String>[
+      'shell',
+      'run-as',
+      kShellPackage,
+      'sh',
+      '-c',
+      "'echo ${projectId(Directory.current.path)} > files/perch/project'",
+    ];
+
     /// A rig whose installed shell matches the project SDK, so install goes
     /// straight to the kernel push flow. [other] handles non-dumpsys calls.
     Future<sr.ShellRig> matchingRig({
@@ -265,12 +290,14 @@ void main() {
       expect(code, 0);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall,
+        catCall,
         pushCall(dir),
         chmodCall,
         mkdirCall,
         cpCall,
         cleanupCall,
         stampCall,
+        idWriteCall,
       ]);
       expect(rig.calls.every((c) => c.executable == 'adb'), isTrue);
       expect(rig.builds, isEmpty);
@@ -282,10 +309,10 @@ void main() {
         final rig = await matchingRig();
         await rig.go(<String>['android', 'install', dir.path], hostPid: pid);
         final path = stagingPath(pid);
-        expect(rig.runnerArgs[1].last, path);
         expect(rig.runnerArgs[2].last, path);
-        expect(rig.runnerArgs[4], contains(path));
-        expect(rig.runnerArgs[5].last, path);
+        expect(rig.runnerArgs[3].last, path);
+        expect(rig.runnerArgs[5], contains(path));
+        expect(rig.runnerArgs[6].last, path);
         final others = rig.runnerArgs
             .expand((a) => a)
             .where((a) => a.startsWith('/data/local/tmp/') && a != path);
@@ -322,7 +349,11 @@ void main() {
       final dir = await bundleDir();
       final rig = await matchingRig(other: failOn(pushCall(dir)));
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
-      expect(rig.runnerArgs, <List<String>>[dumpsysCall, pushCall(dir)]);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall,
+        catCall,
+        pushCall(dir),
+      ]);
       expect(rig.err.toString(), isNotEmpty);
     });
 
@@ -332,6 +363,7 @@ void main() {
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall,
+        catCall,
         pushCall(dir),
         chmodCall,
         mkdirCall,
@@ -346,6 +378,7 @@ void main() {
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall,
+        catCall,
         pushCall(dir),
         chmodCall,
         mkdirCall,
@@ -358,8 +391,9 @@ void main() {
       final dir = await bundleDir();
       final rig = await matchingRig(other: failOn(cleanupCall));
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
-      expect(rig.runnerArgs, hasLength(7));
-      expect(rig.runnerArgs.last, stampCall);
+      expect(rig.runnerArgs, hasLength(9));
+      expect(rig.runnerArgs[7], stampCall);
+      expect(rig.runnerArgs.last, idWriteCall);
     });
 
     test('cp failure stays exit 1 even if cleanup also fails', () async {
@@ -384,6 +418,7 @@ void main() {
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall,
+        catCall,
         pushCall(dir),
         chmodCall,
         cleanupCall,
@@ -411,7 +446,7 @@ void main() {
         ]);
         expect(code, 0);
 
-        expect(rig.calls, hasLength(7));
+        expect(rig.calls, hasLength(9));
         for (final call in rig.calls) {
           expect(call.executable, 'adb', reason: '$call');
           if (serial != null) {
@@ -429,6 +464,7 @@ void main() {
   });
 
   group('run start sequence', () {
+    final dumpsysCall = <String>['shell', 'dumpsys', 'package', kShellPackage];
     final pidofCall = <String>['shell', 'pidof', kShellPackage];
     final forceStopCall = <String>['shell', 'am', 'force-stop', kShellPackage];
     final startCall = <String>[
@@ -448,12 +484,13 @@ void main() {
     }
 
     test(
-        'pidof, force-stop, am start -W, pidof, then logcat --pid '
+        'dumpsys, pidof, force-stop, am start -W, pidof, then logcat --pid '
         '(no -c, no -s)', () async {
       final rig = Rig();
       await runUntilLogcat(rig);
 
       expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall,
         pidofCall,
         forceStopCall,
         startCall,
@@ -464,7 +501,7 @@ void main() {
         rig.starts.single.arguments,
         <String>['logcat', '--pid=$kShellPid', '-v', 'brief'],
       );
-      expect(rig.runnerCallsAtStart.single, 4);
+      expect(rig.runnerCallsAtStart.single, 5);
       for (final call in rig.calls) {
         expect(call.arguments, isNot(contains('logcat')), reason: '$call');
       }
@@ -480,7 +517,7 @@ void main() {
         await runUntilLogcat(rig);
 
         expect(rig.pidofCalls, 4, reason: '1 before + 3 polls');
-        expect(rig.runnerCallsAtStart.single, 6);
+        expect(rig.runnerCallsAtStart.single, 7);
         expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
       });
     });
@@ -535,7 +572,7 @@ void main() {
       expect(rig.pidofCalls, 4);
       expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
       expect(rig.starts.single.arguments, isNot(contains('--pid=$oldPid')));
-      expect(rig.runnerCallsAtStart.single, 6);
+      expect(rig.runnerCallsAtStart.single, 7);
     });
 
     test('a pid that never changes from the old one times out with exit 1',
@@ -567,6 +604,7 @@ void main() {
       );
 
       expect(rig.runnerArgs, <List<String>>[
+        <String>['-s', 'emu-1', ...dumpsysCall],
         <String>['-s', 'emu-1', ...pidofCall],
         <String>['-s', 'emu-1', ...forceStopCall],
         <String>['-s', 'emu-1', ...startCall],

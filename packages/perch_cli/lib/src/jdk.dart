@@ -13,6 +13,39 @@ final RegExp _templateGradleVersion = RegExp(
 
 final RegExp _gradleVersion = RegExp(r'^(\d+)(?:\.(\d+))?(?:\.(\d+))?$');
 
+// `distributionUrl=…/gradle-<version>-(all|bin).zip` (`\:` escapes allowed).
+final RegExp _distributionLine =
+    RegExp(r'^\s*distributionUrl\s*[=:]\s*(.*?)\s*$', multiLine: true);
+final RegExp _distributionVersion =
+    RegExp(r'(?:^|/)gradle-(\d[^/]*?)-(?:all|bin)\.zip$');
+
+/// The Gradle version of the first active `distributionUrl` in a
+/// `gradle-wrapper.properties` [properties] text, or null.
+String? parseGradleVersion(String properties) {
+  for (final line in _distributionLine.allMatches(properties)) {
+    // Properties escapes: `\:` -> `:` and so on.
+    final url = line[1]!.replaceAllMapped(RegExp(r'\\(.)'), (m) => m[1]!);
+    if (url.isEmpty) continue;
+    final version = _distributionVersion.firstMatch(url);
+    return version?[1];
+  }
+  return null;
+}
+
+/// Whether a project's Gradle wrapper (its [properties] text) needs JDK 17:
+/// true below Gradle 8.4, false from 8.4 on, null when the file is null or
+/// the version unknown. Same rule as [templateNeedsJdk17].
+bool? gradleWrapperNeedsJdk17(String? properties) {
+  if (properties == null) return null;
+  final version = parseGradleVersion(properties);
+  if (version == null) return null;
+  final numbers = RegExp(r'^(\d+)(?:\.(\d+))?').firstMatch(version);
+  if (numbers == null) return null;
+  final major = int.parse(numbers[1]!);
+  final minor = int.parse(numbers[2] ?? '0');
+  return major < 8 || (major == 8 && minor < 4);
+}
+
 /// Whether the Android template of a Flutter SDK needs JDK 17, from the SDK's
 /// `flutter_tools/lib/src/android/gradle_utils.dart` [source].
 ///

@@ -5,9 +5,16 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
 
+import 'android_ids.dart';
 import 'common.dart';
 import 'logcat.dart';
+import 'plugins.dart' show projectId;
+import 'project_build.dart';
+import 'project_inputs.dart';
+import 'sdk.dart';
 import 'shell_build.dart';
+import 'shell_choice.dart';
+import 'shell_options.dart';
 import 'shell_version.dart';
 import 'vm_service.dart';
 
@@ -47,20 +54,23 @@ const String _kernelBlob = 'kernel_blob.bin';
 List<String> adbArgs(List<String> args, {String? serial}) =>
     serial == null ? List<String>.of(args) : <String>['-s', serial, ...args];
 
+/// The `android` options that take a value, before the subcommand.
+const List<String> _androidOptions = <String>['serial', 'shell', 'flavor'];
+
 /// Whether [args] (the full `perch` command line) is a long-running command:
-/// `android [--serial <id>] run|forward ...`.
+/// `android [--serial <id>] [--shell <s>] [--flavor <f>] run|forward ...`.
 ///
 /// Such commands handle SIGINT/SIGTERM themselves to clean up; everything
-/// else keeps the default signal behavior. A `--serial` value that is named
+/// else keeps the default signal behavior. An option value that is named
 /// like a subcommand is still just the value.
 bool isLongRunningCommand(List<String> args) {
   if (args.isEmpty || args.first != 'android') return false;
   var i = 1;
   while (i < args.length) {
     final arg = args[i];
-    if (arg == '--serial') {
+    if (_androidOptions.any((o) => arg == '--$o')) {
       i += 2; // the option and its value
-    } else if (arg.startsWith('--serial=')) {
+    } else if (_androidOptions.any((o) => arg.startsWith('--$o='))) {
       i += 1;
     } else {
       return arg == 'run' || arg == 'forward';
@@ -71,8 +81,10 @@ bool isLongRunningCommand(List<String> args) {
 
 /// Builds the parser for `perch android ...`.
 ArgParser buildAndroidParser() {
-  return ArgParser()
-    ..addOption('serial', help: 'adb serial of the target device.')
+  final parser = ArgParser()
+    ..addOption('serial', help: 'adb serial of the target device.');
+  addShellOptions(parser);
+  return parser
     ..addCommand('ping')
     ..addCommand(
       'install',
@@ -90,17 +102,22 @@ ArgParser buildAndroidParser() {
 
 /// Usage text for `perch android`.
 String androidUsage(ArgParser parser) => '''
-Usage: perch android [--serial <id>] <subcommand>
+Usage: perch android [--serial <id>] [--shell generic|project|auto]
+                     [--flavor <name>] <subcommand>
 
 Subcommands:
   ping                         Exit 0 if a device is ready over adb.
   install <localPath> [--no-auto-shell]
                                Make sure the installed shell matches the
-                               project's Flutter SDK (building it if needed),
-                               then copy <localPath>/kernel_blob.bin into it.
+                               project (building it if needed), then copy
+                               <localPath>/kernel_blob.bin into it.
   uninstall                    Remove the pushed kernel.
   run                          Restart the shell and print its VM service URL.
   forward <hostPort> <devPort> Forward a port until terminated.
+
+The shell is the generic Perch shell or the project's own debug app with the
+Perch loader (--shell project); auto picks what the project (the current
+directory) needs.
 
 Options:
 ${parser.usage}''';
@@ -134,6 +151,8 @@ Future<int> runAndroid(
   }
 
   final serial = results['serial'] as String?;
+  final preference = shellOption(results);
+  final flavor = flavorOption(results, usage);
   final rest = command.rest;
   void expectArgs(int count, String shape) {
     if (rest.length != count) {
@@ -146,6 +165,23 @@ Future<int> runAndroid(
 
   Future<ProcessResult?> adb(List<String> args) =>
       runChecked(runner, err, 'adb', adbArgs(args, serial: serial));
+
+  final projectDir =
+      trimTrailingSeparators(Directory(host.projectDir).absolute.path);
+
+  /// The app the kernel goes into: the generic shell, or the project's own
+  /// app when the project shell is chosen. Null after a message.
+  _Target? target({required bool launcher}) {
+    final choice = chooseShell(
+      projectDir,
+      preference: preference,
+      pluginNames: preference == ShellPreference.auto
+          ? nativePluginNames(projectDir)
+          : const <String>[],
+    );
+    if (choice.kind == ShellKind.generic) return const _Target.generic();
+    return _projectTarget(projectDir, flavor, err, launcher: launcher);
+  }
 
   switch (command.name) {
     case 'ping':
@@ -162,22 +198,22 @@ Future<int> runAndroid(
         host: host,
         serial: serial,
         autoShell: !(command['no-auto-shell'] as bool),
+        target: () => target(launcher: true),
+        projectDir: projectDir,
+        flavor: flavor,
       );
     case 'uninstall':
       expectArgs(0, '');
-      // Non-zero (e.g. shell not installed, so run-as fails) exits 1; the
-      // second call would only fail the same way, so it is skipped.
-      if (await adb(_runAs(<String>['rm', '-f', kAppKernelPath])) == null) {
-        return exitProblem;
-      }
-      // Also drop the pushed assets and the kernel's version stamp, so the
-      // shell boots fully back to its own app.
-      final cleaned = await adb(
-        _runAs(<String>['rm', '-rf', _appResDir, _kernelStampPath]),
-      );
-      return cleaned == null ? exitProblem : exitOk;
+      final app = target(launcher: false);
+      if (app == null) return exitProblem;
+      return _uninstall(runner, err, app.package, serial);
     case 'run':
       expectArgs(0, '');
+      final app = target(launcher: true);
+      if (app == null) return exitProblem;
+      // The Flutter tool runs this even after a failed install: never launch
+      // a shell that can't boot this project's kernel.
+      if (!await _shellIsRunnable(adb, host, app, err)) return exitProblem;
       return _run(
         runner: runner,
         adb: adb,
@@ -189,6 +225,7 @@ Future<int> runAndroid(
         bannerTimeout: bannerTimeout,
         pidPollInterval: pidPollInterval,
         pidTimeout: pidTimeout,
+        target: app,
       );
     case 'forward':
       expectArgs(2, ' <hostPort> <devicePort>');
@@ -200,6 +237,119 @@ Future<int> runAndroid(
 }
 
 typedef _Adb = Future<ProcessResult?> Function(List<String> args);
+
+/// Removes the pushed kernel, assets and stamp from [package]; the app itself
+/// is never uninstalled.
+///
+/// The Flutter tool calls this before every install, so a package that isn't
+/// installed (`pm path` failing or printing no `package:` line) is nothing
+/// to clean: exit 0, silently. A run-as "unknown package" (it went away
+/// meanwhile) is success too; other failures exit 1.
+Future<int> _uninstall(
+  ProcessRunner runner,
+  StringSink err,
+  String package,
+  String? serial,
+) async {
+  Future<ProcessResult?> call(List<String> args) async {
+    try {
+      return await runner('adb', adbArgs(args, serial: serial));
+    } on ProcessException catch (e) {
+      err.writeln(
+        'Could not run adb: ${e.message}. '
+        'Make sure adb is installed and on your PATH.',
+      );
+      return null;
+    }
+  }
+
+  final path = await call(<String>['shell', 'pm', 'path', package]);
+  if (path == null) return exitProblem;
+  final installed = path.exitCode == 0 &&
+      const LineSplitter()
+          .convert('${path.stdout}')
+          .any((line) => line.trim().startsWith('package:'));
+  if (!installed) return exitOk;
+
+  for (final args in <List<String>>[
+    _runAs(package, <String>['rm', '-f', kAppKernelPath]),
+    // Also drop the pushed assets and the kernel's version stamp, so the
+    // shell boots fully back to its own app.
+    _runAs(package, <String>['rm', '-rf', _appResDir, _kernelStampPath]),
+  ]) {
+    final result = await call(args);
+    if (result == null) return exitProblem;
+    if (result.exitCode == 0) continue;
+    final stderrText = '${result.stderr}'.trim();
+    // Uninstalled since `pm path`: nothing left to clean.
+    if (stderrText.contains('unknown package')) return exitOk;
+    err.writeln(
+      '`adb ${adbArgs(args, serial: serial).join(' ')}` failed with exit code '
+      '${result.exitCode}.',
+    );
+    if (stderrText.isNotEmpty) err.writeln(stderrText);
+    return exitProblem;
+  }
+  return exitOk;
+}
+
+/// Whether the installed [app] is a perch build of the right kind (generic
+/// or project) for the project SDK's engine. The build key and the native
+/// fingerprint are not compared (install handles those); the engine check is
+/// skipped when the SDK can't be found. Writes the refusal to [err].
+Future<bool> _shellIsRunnable(
+  _Adb adb,
+  ShellHost host,
+  _Target app,
+  StringSink err,
+) async {
+  final dump = await adb(<String>['shell', 'dumpsys', 'package', app.package]);
+  if (dump == null) return false;
+  final versionName = parseShellVersionName('${dump.stdout}');
+  final engine = versionName == null
+      ? null
+      : app.isProject
+          ? parseProjectBuildId(versionName)?.engineRev12
+          : parseShellBuildId(versionName)?.engineRev12;
+  final sdkEngine = await _quietSdkEngine(host);
+  if (engine != null && (sdkEngine == null || sdkEngine == engine)) {
+    return true;
+  }
+  err
+    ..writeln(
+      "The Perch shell for this project isn't installed or is out of date; "
+      'see the install error above.',
+    )
+    ..writeln(
+      versionName == null
+          ? '${app.package} is not installed on the device.'
+          : '${app.package} on the device is $versionName'
+              '${sdkEngine == null ? '' : ', but the project needs a perch '
+                  '${app.isProject ? 'project' : 'shell'} build for engine '
+                  '$sdkEngine'}.',
+    );
+  return false;
+}
+
+/// The project SDK's engine revision (12 hex), or null when the SDK can't be
+/// found or read. Silent.
+Future<String?> _quietSdkEngine(ShellHost host) async {
+  try {
+    final root = await locateFlutterRoot(
+      env: host.environment,
+      runner: host.runner,
+      operatingSystem: host.operatingSystem,
+    );
+    if (root == null) return null;
+    return readFlutterSdk(root).engineRev12;
+  } on SdkDetectionException {
+    return null;
+  } on FileSystemException {
+    return null;
+  } on ProcessException {
+    return null;
+  }
+}
 
 int _port(String text, String name, String usage) {
   final port = int.tryParse(text);
@@ -264,6 +414,9 @@ Future<int> _install(
   required ShellHost host,
   required String? serial,
   required bool autoShell,
+  required _Target? Function() target,
+  required String projectDir,
+  required String? flavor,
 }) async {
   // The shell's own snapshots match its engine, so only the kernel and the
   // project's assets are pushed.
@@ -274,15 +427,50 @@ Future<int> _install(
     return exitProblem;
   }
 
-  // The kernel only boots on a shell built from the same engine, so make
-  // sure the installed shell matches the project's Flutter SDK first.
-  final shellVersion = await _ensureMatchingShell(
-    adb,
-    host,
-    serial: serial,
-    autoShell: autoShell,
-  );
+  final app = target();
+  if (app == null) return exitProblem;
+  final package = app.package;
+
+  // The kernel only boots on a shell built from the same engine (and, for
+  // the project shell, the same native code), so make sure the installed
+  // shell matches first.
+  final String? shellVersion;
+  if (app.isProject) {
+    shellVersion = await _ensureMatchingProjectShell(
+      adb,
+      host,
+      package: package,
+      serial: serial,
+      autoShell: autoShell,
+      projectDir: projectDir,
+      flavor: flavor,
+    );
+  } else {
+    shellVersion = await _ensureMatchingShell(
+      adb,
+      host,
+      serial: serial,
+      autoShell: autoShell,
+      projectDir: projectDir,
+    );
+  }
   if (shellVersion == null) return exitProblem;
+
+  // The generic shell is shared by every project: its app data (prefs,
+  // databases, files) must not leak from one project into the next.
+  final id = projectId(projectDir);
+  if (!app.isProject) {
+    final stored = await _readStoredProjectId(host.runner, serial);
+    if (stored != null && stored != id) {
+      if (await adb(<String>['shell', 'pm', 'clear', kShellPackage]) == null) {
+        return exitProblem;
+      }
+      out.writeln(
+        'Cleared the app data of $kShellPackage (it belonged to another '
+        'project).',
+      );
+    }
+  }
 
   // adb can't write the app's private dirs, so stage in /data/local/tmp and
   // let `run-as` (which runs as the app, cwd = its data dir) copy it in.
@@ -294,10 +482,12 @@ Future<int> _install(
       // adb push leaves the file readable only by the shell user; the app's
       // run-as cp needs it world-readable.
       await adb(<String>['shell', 'chmod', 'a+r', staging]) != null &&
-          await adb(_runAs(<String>['mkdir', '-p', _appKernelDir])) != null &&
-          // Plain cp (no -p) on purpose: KernelSwap's skip-copy check relies
+          await adb(_runAs(package, <String>['mkdir', '-p', _appKernelDir])) !=
+              null &&
+          // Plain cp (no -p) on purpose: the loader's skip-copy check relies
           // on cp NOT preserving mtime, so a re-pushed kernel looks newer.
-          await adb(_runAs(<String>['cp', staging, kAppKernelPath])) != null;
+          await adb(_runAs(package, <String>['cp', staging, kAppKernelPath])) !=
+              null;
 
   // Always remove the staged copy. A failed cleanup is reported by adb() but
   // doesn't fail an otherwise successful install.
@@ -309,13 +499,143 @@ Future<int> _install(
   // stamp doesn't match its own versionName (e.g. after a shell reinstall),
   // so a missing stamp means the kernel won't be used: stop here.
   final stamp = "'echo $shellVersion > $_kernelStampPath'";
-  if (await adb(_runAs(<String>['sh', '-c', stamp])) == null) {
+  if (await adb(_runAs(package, <String>['sh', '-c', stamp])) == null) {
     return exitProblem;
   }
-  out.writeln('Installed $kernel to $kShellPackage:$kAppKernelPath');
+  if (!app.isProject) {
+    final record = "'echo $id > $_projectIdPath'";
+    if (await adb(_runAs(package, <String>['sh', '-c', record])) == null) {
+      return exitProblem;
+    }
+  }
+  out.writeln('Installed $kernel to $package:$kAppKernelPath');
 
-  if (!await _pushAssets(adb, base, hostPid, out)) return exitProblem;
+  if (!await _pushAssets(adb, package, base, hostPid, out)) {
+    return exitProblem;
+  }
   return exitOk;
+}
+
+/// Which project the generic shell's app data belongs to (relative to its
+/// data dir).
+const String _projectIdPath = 'files/perch/project';
+
+/// The project id the generic shell on the device holds, or null when there
+/// is none: no file, an empty one, or `cat` (or adb) failing.
+Future<String?> _readStoredProjectId(
+  ProcessRunner runner,
+  String? serial,
+) async {
+  final ProcessResult result;
+  try {
+    result = await runner(
+      'adb',
+      adbArgs(
+        _runAs(kShellPackage, <String>['cat', _projectIdPath]),
+        serial: serial,
+      ),
+    );
+  } on ProcessException {
+    return null;
+  }
+  if (result.exitCode != 0) return null;
+  final id = '${result.stdout}'.trim();
+  return id.isEmpty ? null : id;
+}
+
+/// The app perch pushes kernels into and launches.
+class _Target {
+  /// The generic Perch shell.
+  const _Target.generic()
+      : package = kShellPackage,
+        component = kShellActivity,
+        isProject = false;
+
+  /// The project's own debug app.
+  const _Target.project(this.package, this.component) : isProject = true;
+
+  /// Its Android package.
+  final String package;
+
+  /// `<package>/<activity>` to launch; null when not needed.
+  final String? component;
+
+  /// Whether it is the project shell.
+  final bool isProject;
+
+  /// How messages name it.
+  String get label => isProject
+      ? 'The project shell ($package)'
+      : 'The Perch shell ($kShellPackage)';
+}
+
+/// The project's app as the project shell: its debug applicationId (with
+/// [flavor]) and, when [launcher] is set, its launcher activity. Returns
+/// null after a message when either can't be worked out statically.
+_Target? _projectTarget(
+  String projectDir,
+  String? flavor,
+  StringSink err, {
+  required bool launcher,
+}) {
+  if (!Directory('$projectDir/android').existsSync()) {
+    err.writeln(
+      'The project in $projectDir has no android/ directory, so it has no '
+      'project shell. Use the generic shell (--shell generic).',
+    );
+    return null;
+  }
+  String? read(String path) {
+    final file = File('$projectDir/$path');
+    try {
+      return file.existsSync() ? file.readAsStringSync() : null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  final gradleName =
+      File('$projectDir/android/app/build.gradle.kts').existsSync()
+          ? 'android/app/build.gradle.kts'
+          : 'android/app/build.gradle';
+  final gradle = read(gradleName);
+  final manifest = read(kMainManifest);
+  final package = resolveApplicationId(
+    buildGradle: gradle,
+    manifest: manifest,
+    flavor: flavor,
+  );
+  if (package == null) {
+    err
+      ..writeln(
+        'Could not work out the applicationId of the project\'s debug build'
+        '${flavor == null ? '' : ' (flavor $flavor)'} from '
+        '$projectDir/$gradleName.',
+      )
+      ..writeln(
+        'The project shell needs it as a plain string: applicationId (or '
+        'namespace) and any applicationIdSuffix must be string literals'
+        '${flavor == null ? '' : ', and the flavor must be defined there'}.',
+      );
+    return null;
+  }
+  if (!launcher) return _Target.project(package, null);
+
+  final namespace = (gradle == null ? null : gradleNamespace(gradle)) ??
+      resolveApplicationId(manifest: manifest) ??
+      package;
+  final activity = manifest == null
+      ? null
+      : resolveLauncherActivity(manifest, namespace: namespace);
+  if (activity == null) {
+    err.writeln(
+      'Could not find the launcher activity (an <activity> with a MAIN/'
+      'LAUNCHER intent-filter) in $projectDir/$kMainManifest; the project '
+      'shell is started through it.',
+    );
+    return null;
+  }
+  return _Target.project(package, '$package/$activity');
 }
 
 /// Bundle entries that are not assets: the kernel (pushed separately) and
@@ -350,6 +670,7 @@ String _assetStagingDir(int hostPid) => '/data/local/tmp/perch_assets_$hostPid';
 /// after a message on failure. Does nothing when there are no assets.
 Future<bool> _pushAssets(
   _Adb adb,
+  String package,
   String bundleDir,
   int hostPid,
   StringSink out,
@@ -372,7 +693,7 @@ Future<bool> _pushAssets(
   if (ok) {
     final script = 'rm -rf $_appResDir && mkdir -p $_appResDir/assets && '
         'cp -r $staging $_appResDir/assets/flutter_assets';
-    ok = await adb(_runAs(<String>['sh', '-c', "'$script'"])) != null;
+    ok = await adb(_runAs(package, <String>['sh', '-c', "'$script'"])) != null;
   }
 
   await adb(<String>['shell', 'rm', '-rf', staging]);
@@ -392,11 +713,12 @@ Future<String?> _ensureMatchingShell(
   ShellHost host, {
   required String? serial,
   required bool autoShell,
+  required String projectDir,
 }) async {
   final sdk = await resolveFlutterSdk(host);
   if (sdk == null) return null;
-  final template = loadShellTemplate(host);
-  if (template == null) return null;
+  final plan = planGenericShell(host, sdk, projectDir: projectDir);
+  if (plan == null) return null;
 
   final dump =
       await adb(<String>['shell', 'dumpsys', 'package', kShellPackage]);
@@ -408,7 +730,7 @@ Future<String?> _ensureMatchingShell(
   // Flutter version string itself doesn't matter.
   final sameEngine =
       installed != null && installed.engineRev12 == sdk.engineRev12;
-  if (sameEngine && installed.templateHash == template.hash) {
+  if (sameEngine && installed.templateHash == plan.key) {
     return versionName;
   }
 
@@ -417,18 +739,18 @@ Future<String?> _ensureMatchingShell(
     have = 'The Perch shell is not installed on the device.';
   } else if (sameEngine) {
     have = 'The installed Perch shell ($versionName) was built by a '
-        'different perch version.';
+        'different perch version or for other plugins or manifest entries.';
   } else {
     have = 'The installed Perch shell ($versionName) was not built for this '
         'project\'s Flutter SDK.';
   }
-  final want = 'It needs ${shellBuildName(sdk, template.hash)} '
+  final want = 'It needs ${shellBuildName(sdk, plan.key)} '
       '(Flutter ${sdk.version}, engine ${sdk.engineRev12}).';
 
   if (!autoShell) {
     final cacheRoot = host.resolveCacheRoot();
     if (cacheRoot == null) return null;
-    final apk = shellApkPath(cacheRoot, sdk.engineRev12, template.hash);
+    final apk = shellApkPath(cacheRoot, sdk.engineRev12, plan.key);
     host.err
       ..writeln(have)
       ..writeln(want)
@@ -447,7 +769,7 @@ Future<String?> _ensureMatchingShell(
   // Build (or reuse) the new shell before touching the device, so a failed
   // build never leaves the device without a shell.
   // install runs inside `flutter run`, which holds the SDK's startup lock.
-  final apk = await ensureShellApk(host, sdk, alreadyLocked: true);
+  final apk = await ensureShellApk(host, sdk, plan, alreadyLocked: true);
   if (apk == null) return null;
 
   // Shells built by other Flutter/AGP versions may be signed with a
@@ -464,15 +786,143 @@ Future<String?> _ensureMatchingShell(
   }
   if (await adb(<String>['install', apk]) == null) return null;
   host.out.writeln('Installed the Perch shell from $apk');
-  return shellBuildName(sdk, template.hash);
+  return shellBuildName(sdk, plan.key);
+}
+
+/// Makes sure the project's own app on the device is the project shell
+/// build for the project's current native code, SDK engine and [flavor],
+/// (re)installing it with `adb install -r` (which keeps the app's data) if
+/// not.
+///
+/// The app is never uninstalled: when the installed app is not a perch
+/// project build, or `install -r` is refused because of a different
+/// signing key, this stops and tells the user to run `adb uninstall`.
+///
+/// Returns the versionName now on the device (the kernel's stamp), or null
+/// after writing a message.
+Future<String?> _ensureMatchingProjectShell(
+  _Adb adb,
+  ShellHost host, {
+  required String package,
+  required String? serial,
+  required bool autoShell,
+  required String projectDir,
+  required String? flavor,
+}) async {
+  final sdk = await resolveFlutterSdk(host);
+  if (sdk == null) return null;
+  final plan = planProjectShell(
+    host,
+    sdk,
+    projectDir: projectDir,
+    flavor: flavor,
+  );
+  if (plan == null) return null;
+
+  final adbUninstall = 'adb ${adbArgs(<String>[
+        'uninstall',
+        package
+      ], serial: serial).join(' ')}';
+  final dump = await adb(<String>['shell', 'dumpsys', 'package', package]);
+  if (dump == null) return null;
+  final versionName = parseShellVersionName('${dump.stdout}');
+  if (versionName != null) {
+    final installed = parseProjectBuildId(versionName);
+    if (installed == null) {
+      host.err
+        ..writeln(
+          '$package is installed on the device, but it is not a Perch project '
+          'shell build (its version is $versionName).',
+        )
+        ..writeln(
+          'perch never uninstalls your app, since that erases its data. To '
+          'use the project shell, run `$adbUninstall` yourself, then try '
+          'again.',
+        );
+      return null;
+    }
+    if (installed.engineRev12 == sdk.engineRev12 &&
+        installed.fingerprint == plan.fingerprint.fp8) {
+      return versionName;
+    }
+  }
+
+  final have = versionName == null
+      ? 'The project shell ($package) is not installed on the device.'
+      : 'The installed project shell ($versionName) was built from other '
+          'native code, for another Flutter engine or by another perch.';
+  final want = 'It needs ${plan.buildName} '
+      '(Flutter ${sdk.version}, engine ${sdk.engineRev12}).';
+
+  if (!autoShell) {
+    final flavorArg = flavor == null ? '' : ' --flavor $flavor';
+    host.err
+      ..writeln(have)
+      ..writeln(want)
+      ..writeln(
+        'To fix it, run `perch shell build --shell project$flavorArg`, then '
+        '`adb install -r ${plan.apk}`.',
+      );
+    return null;
+  }
+
+  host.out
+    ..writeln(have)
+    ..writeln(want);
+  // Build (or reuse) it before touching the device; install runs inside
+  // `flutter run`, which holds the SDK's startup lock.
+  final apk = await ensureProjectShellApk(
+    host,
+    sdk,
+    plan,
+    alreadyLocked: true,
+  );
+  if (apk == null) return null;
+
+  final ProcessResult result;
+  try {
+    result = await host.runner(
+      'adb',
+      adbArgs(<String>['install', '-r', apk], serial: serial),
+    );
+  } on ProcessException catch (e) {
+    host.err.writeln(
+      'Could not run adb: ${e.message}. '
+      'Make sure adb is installed and on your PATH.',
+    );
+    return null;
+  }
+  final output = '${result.stdout}\n${result.stderr}'.trim();
+  // Older adb versions exit 0 and only print the failure.
+  if (result.exitCode != 0 || output.contains('Failure [')) {
+    if (output.contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) {
+      host.err
+        ..writeln(
+          'The $package on the device is signed with a different key than '
+          'this debug build, so it can\'t be updated in place.',
+        )
+        ..writeln(
+          'perch never uninstalls your app, since that erases its data. Run '
+          '`$adbUninstall` yourself, then try again.',
+        );
+    } else {
+      host.err.writeln(
+        '`adb install -r $apk` failed with exit code ${result.exitCode}.',
+      );
+      if (output.isNotEmpty) host.err.writeln(output);
+    }
+    return null;
+  }
+  host.out.writeln('Installed the project shell from $apk');
+  return plan.buildName;
 }
 
 String _describe(Duration d) =>
     d.inMilliseconds % 1000 == 0 ? '${d.inSeconds}s' : '${d.inMilliseconds}ms';
 
-/// `adb shell run-as <shell package> <args>`.
-List<String> _runAs(List<String> args) =>
-    <String>['shell', 'run-as', kShellPackage, ...args];
+/// `adb shell run-as <package> <args>`.
+List<String> _runAs(String package, List<String> args) =>
+    <String>['shell', 'run-as', package, ...args];
 
 /// Result of waiting for the shell's pid.
 class _PidWait {
@@ -488,13 +938,14 @@ class _PidWait {
   final bool terminated;
 }
 
-/// Runs `adb shell pidof` for the shell once.
+/// Runs `adb shell pidof` for [package] once.
 ///
 /// Returns its pids (empty when the process isn't running, which pidof
 /// reports by printing nothing or exiting non-zero), or null if adb itself
 /// can't run.
 Future<List<String>?> _pidsOfShell(
   ProcessRunner runner,
+  String package,
   String? serial,
   StringSink err,
 ) async {
@@ -502,7 +953,7 @@ Future<List<String>?> _pidsOfShell(
   try {
     result = await runner(
       'adb',
-      adbArgs(<String>['shell', 'pidof', kShellPackage], serial: serial),
+      adbArgs(<String>['shell', 'pidof', package], serial: serial),
     );
   } on ProcessException catch (e) {
     err.writeln(
@@ -525,6 +976,7 @@ Future<List<String>?> _pidsOfShell(
 /// "Not running yet" just means poll again. Gives up after [timeout].
 Future<_PidWait> _waitForPid({
   required ProcessRunner runner,
+  required _Target target,
   required String? serial,
   required StringSink err,
   required Future<void>? terminate,
@@ -537,7 +989,7 @@ Future<_PidWait> _waitForPid({
   final clock = Stopwatch()..start();
   while (true) {
     if (terminated) return const _PidWait.terminated();
-    final pids = await _pidsOfShell(runner, serial, err);
+    final pids = await _pidsOfShell(runner, target.package, serial, err);
     if (pids == null) return const _PidWait.failed();
     // Several pids are possible during a restart; take the first new one.
     for (final pid in pids) {
@@ -545,10 +997,7 @@ Future<_PidWait> _waitForPid({
     }
     if (clock.elapsed >= timeout) {
       err
-        ..writeln(
-          'The Perch shell ($kShellPackage) did not start within '
-          '${_describe(timeout)}.',
-        )
+        ..writeln('${target.label} did not start within ${_describe(timeout)}.')
         ..writeln('Check that the shell APK is installed on the device.');
       return const _PidWait.failed();
     }
@@ -571,18 +1020,23 @@ Future<int> _run({
   required Duration bannerTimeout,
   required Duration pidPollInterval,
   required Duration pidTimeout,
+  required _Target target,
 }) async {
+  // Once the Flutter tool has asked us to stop, logcat ending is expected.
+  var terminated = false;
+  unawaited(terminate?.then((_) => terminated = true));
+
   // Note the running shell's pid first: right after force-stop, pidof can
   // still report the dying process, whose logs would be the wrong ones.
-  final before = await _pidsOfShell(runner, serial, err);
+  final before = await _pidsOfShell(runner, target.package, serial, err);
   if (before == null) return exitProblem;
   final oldPid = before.isEmpty ? null : before.first;
 
   // Restart the shell so it boots the freshly pushed kernel. `-W` waits for
   // the launch to finish, so the new process exists when we poll.
   for (final step in <List<String>>[
-    <String>['shell', 'am', 'force-stop', kShellPackage],
-    <String>['shell', 'am', 'start', '-W', '-n', kShellActivity],
+    <String>['shell', 'am', 'force-stop', target.package],
+    <String>['shell', 'am', 'start', '-W', '-n', target.component!],
   ]) {
     if (await adb(step) == null) return exitProblem;
   }
@@ -591,6 +1045,7 @@ Future<int> _run({
   // line from a previous run) can't be picked up.
   final wait = await _waitForPid(
     runner: runner,
+    target: target,
     serial: serial,
     err: err,
     terminate: terminate,
@@ -667,10 +1122,10 @@ Future<int> _run({
     },
     onDone: () {
       if (done.isCompleted) return;
-      if (!found) {
+      if (!found && !terminated) {
         err.writeln('adb logcat ended before the Dart VM service started.');
       }
-      finish(found ? exitOk : exitProblem, kill: false);
+      finish(found || terminated ? exitOk : exitProblem, kill: false);
     },
   );
 

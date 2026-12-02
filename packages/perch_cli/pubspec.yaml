@@ -11,6 +11,8 @@ executables:
 
 dependencies:
   args: ^2.4.0
+  xml: ^6.3.0
+  yaml: ^3.1.0
   perch_protocol:
     path: ../perch_protocol
 

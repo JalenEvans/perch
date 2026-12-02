@@ -6,6 +6,30 @@ import 'dart:convert';
 const int _fnvOffsetBasis = 0xcbf29ce484222325;
 const int _fnvPrime = 0x100000001b3;
 
+/// An incremental FNV-1a 64 hash whose result is the first 8 of the 16
+/// zero-padded lowercase hex digits of the final state.
+class Fnv1a64 {
+  int _hash = _fnvOffsetBasis;
+
+  /// Feeds one byte.
+  void add(int byte) {
+    _hash ^= byte;
+    _hash *= _fnvPrime;
+  }
+
+  /// Feeds [bytes] in order.
+  void addAll(Iterable<int> bytes) => bytes.forEach(add);
+
+  /// The first 8 hex digits of the state.
+  String get hex8 =>
+      // The high 32 bits are the first 8 of the 16 hex digits. `>>>` keeps
+      // the sign bit from smearing into them.
+      (_hash >>> 32).toRadixString(16).padLeft(8, '0');
+}
+
+/// [Fnv1a64] over the UTF-8 bytes of [text].
+String fnv1a64Hex8(String text) => (Fnv1a64()..addAll(utf8.encode(text))).hex8;
+
 /// Returns an 8-hex-digit fingerprint of shell template [files].
 ///
 /// FNV-1a (64-bit) over, for each entry sorted by path: the UTF-8 bytes of
@@ -14,21 +38,15 @@ const int _fnvPrime = 0x100000001b3;
 /// lowercase hex digits. The separators keep `{'ab': 'c'}` and
 /// `{'a': 'bc'}` apart.
 String shellTemplateHash(Map<String, String> files) {
-  var hash = _fnvOffsetBasis;
-  void add(int byte) {
-    hash ^= byte;
-    hash *= _fnvPrime;
-  }
-
+  final hash = Fnv1a64();
   for (final path in files.keys.toList()..sort()) {
-    utf8.encode(path).forEach(add);
-    add(0);
-    utf8.encode(files[path]!).forEach(add);
-    add(0);
+    hash
+      ..addAll(utf8.encode(path))
+      ..add(0)
+      ..addAll(utf8.encode(files[path]!))
+      ..add(0);
   }
-  // The high 32 bits are the first 8 of the 16 hex digits. `>>>` keeps the
-  // sign bit from smearing into them.
-  return (hash >>> 32).toRadixString(16).padLeft(8, '0');
+  return hash.hex8;
 }
 
 /// The version of how perch turns the template into a shell (the `flutter
@@ -37,10 +55,22 @@ String shellTemplateHash(Map<String, String> files) {
 const int kShellRecipeVersion = 1;
 
 /// The 8-hex-digit key of a shell build: [shellTemplateHash] of the template
-/// [files] plus a synthetic `__recipe__` -> [kShellRecipeVersion] entry.
+/// [files] plus a synthetic `__recipe__` -> [kShellRecipeVersion] entry, and,
+/// only when non-empty, `__plugins__` -> [pluginFingerprint] and
+/// `__manifest__` -> [manifestAdditions].
 ///
 /// It names the cache dir and ends the shell's versionName, so a change to
-/// either the template or the build recipe yields a new shell.
-String shellBuildKey(Map<String, String> files) => shellTemplateHash(
-      <String, String>{...files, '__recipe__': '$kShellRecipeVersion'},
-    );
+/// the template, the build recipe, the native plugins or the mirrored
+/// manifest entries yields a new shell. Without extras it is unchanged from
+/// the plain key.
+String shellBuildKey(
+  Map<String, String> files, {
+  String pluginFingerprint = '',
+  String manifestAdditions = '',
+}) =>
+    shellTemplateHash(<String, String>{
+      ...files,
+      '__recipe__': '$kShellRecipeVersion',
+      if (pluginFingerprint.isNotEmpty) '__plugins__': pluginFingerprint,
+      if (manifestAdditions.isNotEmpty) '__manifest__': manifestAdditions,
+    });

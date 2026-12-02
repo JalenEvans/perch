@@ -1,0 +1,541 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'cache_lock.dart';
+import 'jdk.dart';
+import 'manifest.dart';
+import 'patch.dart';
+import 'plugins.dart';
+import 'project_inputs.dart';
+import 'project_shell.dart';
+import 'pubspec_paths.dart';
+import 'sdk.dart';
+import 'shell_build.dart';
+import 'template_hash.dart';
+
+/// Where the Perch loader's Java files go in a project copy (the debug
+/// source set only, so release builds of the copy never carry it).
+const String kLoaderSourceDir = 'android/app/src/debug/java/dev/perch/loader';
+
+const String _debugManifest = 'android/app/src/debug/AndroidManifest.xml';
+const String _completeStamp = '.perch-complete';
+const String _fingerprintFile = 'fingerprint.json';
+
+/// How many builds of one project the cache keeps, the current one included.
+const int _keepBuildsPerProject = 3;
+
+/// A project shell build for one project, SDK and flavor: where it lives in
+/// the cache and what it is called.
+class ProjectShellPlan {
+  /// Creates a plan.
+  const ProjectShellPlan({
+    required this.projectDir,
+    required this.flavor,
+    required this.fingerprint,
+    required this.cacheRoot,
+    required this.projectCacheDir,
+    required this.keyDir,
+    required this.buildName,
+  });
+
+  /// The (absolute) project dir; never written to.
+  final String projectDir;
+
+  /// The product flavor, or null.
+  final String? flavor;
+
+  /// The native fingerprint; its fp8 names [keyDir] and ends [buildName].
+  final NativeFingerprint fingerprint;
+
+  /// The shell cache root.
+  final String cacheRoot;
+
+  /// `<cacheRoot>/project-<projectId>`: all builds of this project.
+  final String projectCacheDir;
+
+  /// `<projectCacheDir>/<rev12>-<fp8>`: this build.
+  final String keyDir;
+
+  /// `<ver>-perch-<rev12>-p<fp8>`, the APK's versionName.
+  final String buildName;
+
+  /// The copy of the project the APK is built in.
+  String get copyDir => '$keyDir/app';
+
+  /// The debug APK Gradle writes in [copyDir].
+  String get apk {
+    final f = flavor;
+    final name = f == null ? 'app-debug.apk' : 'app-$f-debug.apk';
+    return '$copyDir/build/app/outputs/flutter-apk/$name';
+  }
+
+  /// The completion stamp; an APK without it isn't trusted.
+  String get stamp => '$copyDir/$_completeStamp';
+}
+
+/// The version name of a project shell build; parsed back by
+/// `parseProjectBuildId`.
+String projectBuildName(FlutterSdkInfo sdk, NativeFingerprint fingerprint) =>
+    '${sdk.version}-perch-${sdk.engineRev12}-p${fingerprint.fp8}';
+
+/// Works out the project shell build of the project at [projectDir] (an
+/// absolute path) for [sdk] and [flavor]. Reads only.
+///
+/// Returns null after a message on any problem: no `android/` dir, no cache
+/// root, unreadable plugins or sources.
+ProjectShellPlan? planProjectShell(
+  ShellHost host,
+  FlutterSdkInfo sdk, {
+  required String projectDir,
+  String? flavor,
+}) {
+  if (!Directory('$projectDir/android').existsSync()) {
+    host.err.writeln(
+      'The project in $projectDir has no android/ directory, so there is no '
+      'Android app to build a project shell from. Add one with '
+      '`flutter create --platforms=android .`, or use the generic shell '
+      '(--shell generic).',
+    );
+    return null;
+  }
+  // A malformed main manifest would only fail deep inside Gradle.
+  final manifest = readOptionalText('$projectDir/$kMainManifest', host.err);
+  if (!manifest.ok) return null;
+  final manifestText = manifest.text;
+  if (manifestText != null) {
+    try {
+      manifestAdditions(manifestText);
+    } on ManifestException catch (e) {
+      host.err.writeln(
+        'Could not read $projectDir/$kMainManifest: ${e.message}.',
+      );
+      return null;
+    }
+  }
+  final cacheRoot = host.resolveCacheRoot();
+  if (cacheRoot == null) return null;
+  final plugins = readProjectPlugins(projectDir, host.err);
+  if (plugins == null) return null;
+
+  final NativeFingerprint fingerprint;
+  try {
+    fingerprint = computeNativeFingerprint(
+      projectDir: projectDir,
+      nativePlugins: plugins.pinned,
+      engineRev12: sdk.engineRev12,
+      recipeVersion: kShellRecipeVersion,
+      flavor: flavor,
+    );
+  } on FileSystemException catch (e) {
+    host.err.writeln(
+      'Could not read the project\'s Android sources: ${e.message} '
+      '(${e.path}).',
+    );
+    return null;
+  }
+
+  final projectCacheDir = '$cacheRoot/project-${projectId(projectDir)}';
+  return ProjectShellPlan(
+    projectDir: projectDir,
+    flavor: flavor,
+    fingerprint: fingerprint,
+    cacheRoot: cacheRoot,
+    projectCacheDir: projectCacheDir,
+    keyDir: '$projectCacheDir/${sdk.engineRev12}-${fingerprint.fp8}',
+    buildName: projectBuildName(sdk, fingerprint),
+  );
+}
+
+/// Returns the cached project shell APK of [plan], building it first if
+/// needed: the project is copied into the cache (without build outputs,
+/// caches and other platforms), the copy gets the Perch loader, and
+/// `flutter build apk --debug` runs in it. The project itself is never
+/// written to.
+///
+/// Like [ensureShellApk]: a cache hit needs the APK and the completion
+/// stamp, and touches the stamp; a build holds the cache lock, re-checks the
+/// cache, and on success prunes the project's builds to the 3 most recently
+/// used. [javaHome] (else `PERCH_JAVA_HOME`, else a detected JDK 17 when the
+/// project's Gradle wrapper needs one) pins Gradle's JDK; [alreadyLocked]
+/// is for builds inside a flutter command.
+///
+/// Returns null after writing a message on any failure.
+Future<String?> ensureProjectShellApk(
+  ShellHost host,
+  FlutterSdkInfo sdk,
+  ProjectShellPlan plan, {
+  String? javaHome,
+  bool alreadyLocked = false,
+}) async {
+  final stamp = File(plan.stamp);
+  bool cached() => File(plan.apk).existsSync() && stamp.existsSync();
+  if (cached()) return touchedCacheHit(stamp, plan.apk);
+
+  if (!isStrictlyInside(plan.keyDir, plan.cacheRoot)) {
+    host.err.writeln(
+      'Refusing to build in ${plan.keyDir}: it is outside ${plan.cacheRoot}.',
+    );
+    return null;
+  }
+
+  final Map<String, String> loader;
+  try {
+    loader = host.loaderTemplate;
+  } on FormatException catch (e) {
+    host.err.writeln(
+      'The Perch loader bundled with perch is corrupt (${e.message}); '
+      'reinstall perch.',
+    );
+    return null;
+  }
+
+  final lock = await acquireCacheLock(
+    cacheRoot: plan.cacheRoot,
+    pid: host.hostPid,
+    clock: host.clock,
+    pollInterval: host.lockPollInterval,
+    timeout: host.lockTimeout,
+    heartbeatInterval: host.lockHeartbeatInterval,
+    staleAfter: host.lockStaleAfter,
+    err: host.err,
+  );
+  if (lock == null) return null;
+  try {
+    if (cached()) return touchedCacheHit(stamp, plan.apk);
+    final built = await _buildProjectShell(
+      host,
+      sdk,
+      plan,
+      loader: loader,
+      javaHome: javaHome,
+      alreadyLocked: alreadyLocked,
+      lock: lock,
+    );
+    if (built != null) _pruneProjectBuilds(plan);
+    return built;
+  } finally {
+    lock.release();
+  }
+}
+
+Future<String?> _buildProjectShell(
+  ShellHost host,
+  FlutterSdkInfo sdk,
+  ProjectShellPlan plan, {
+  required Map<String, String> loader,
+  required String? javaHome,
+  required bool alreadyLocked,
+  required CacheLock lock,
+}) async {
+  final previous = _previousFingerprint(plan);
+  if (previous != null) {
+    final changed = changedSources(previous, plan.fingerprint);
+    if (changed.isNotEmpty) {
+      host.out
+          .writeln('Rebuilding project shell: changed ${changed.join(', ')}');
+    }
+  }
+
+  // Anything already here is an interrupted build: start from scratch.
+  try {
+    final copy = Directory(plan.copyDir);
+    if (copy.existsSync()) copy.deleteSync(recursive: true);
+    final fingerprint = File('${plan.keyDir}/$_fingerprintFile');
+    if (fingerprint.existsSync()) fingerprint.deleteSync();
+    copy.createSync(recursive: true);
+  } on FileSystemException catch (e) {
+    host.err.writeln('Could not prepare ${plan.copyDir}: ${e.message}.');
+    return null;
+  }
+
+  host.out.writeln(
+    'Building the project shell for ${plan.projectDir} (Flutter '
+    '${sdk.version}, engine ${sdk.engineRev12}). This takes a few minutes '
+    'the first time...',
+  );
+
+  try {
+    _copyProject(plan.projectDir, plan.copyDir, plan.cacheRoot);
+  } on FileSystemException catch (e) {
+    host.err.writeln(
+      'Could not copy the project into ${plan.copyDir}: ${e.message} '
+      '(${e.path}).',
+    );
+    return null;
+  }
+
+  final problem = _prepareCopy(plan, loader);
+  if (problem != null) {
+    host.err.writeln(problem);
+    return null;
+  }
+
+  final java = await resolveJavaHome(
+    host,
+    javaHome,
+    needsJdk17: gradleWrapperNeedsJdk17(_wrapperProperties(plan.projectDir)),
+    what: "The project's Gradle wrapper",
+  );
+  if (java != null) {
+    final properties = File('${plan.copyDir}/android/gradle.properties');
+    try {
+      final text = properties.existsSync() ? properties.readAsStringSync() : '';
+      properties.writeAsStringSync(setGradleJavaHome(text, java));
+    } on FileSystemException catch (e) {
+      host.err.writeln('Could not set the JDK in ${properties.path}: '
+          '${e.message}.');
+      return null;
+    }
+  }
+
+  final environment = alreadyLocked
+      ? <String, String>{...host.environment, 'FLUTTER_ALREADY_LOCKED': 'true'}
+      : host.environment;
+  final flavor = plan.flavor;
+  if (!await runFlutterStep(
+    host,
+    host.flutterExecutable(sdk.root),
+    <String>[
+      'build',
+      'apk',
+      '--debug',
+      '--build-name=${plan.buildName}',
+      if (flavor != null) ...<String>['--flavor', flavor],
+    ],
+    workingDirectory: plan.copyDir,
+    environment: environment,
+  )) {
+    return null;
+  }
+
+  if (!File(plan.apk).existsSync()) {
+    host.err.writeln(
+      'flutter build apk finished, but ${plan.apk} was not written.',
+    );
+    return null;
+  }
+  if (!lock.isOwned) {
+    host.err
+      ..writeln(
+        'Lost the shell cache lock while building (another perch took it '
+        'over or removed it); this build is not marked complete.',
+      )
+      ..writeln('Run the command again once the other build has finished.');
+    return null;
+  }
+  try {
+    File('${plan.keyDir}/$_fingerprintFile').writeAsStringSync(
+      '${const JsonEncoder.withIndent('  ').convert(plan.fingerprint.sources)}'
+      '\n',
+    );
+    File(plan.stamp).writeAsStringSync('${plan.buildName}\n');
+  } on FileSystemException catch (e) {
+    host.err.writeln(
+      'Could not mark the project shell build complete: ${e.message}.',
+    );
+    return null;
+  }
+  return plan.apk;
+}
+
+/// The project's `gradle-wrapper.properties`, or null.
+String? _wrapperProperties(String projectDir) {
+  final file =
+      File('$projectDir/android/gradle/wrapper/gradle-wrapper.properties');
+  try {
+    return file.existsSync() ? file.readAsStringSync() : null;
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// Copies [from] into [to], leaving out what [isExcludedFromProjectCopy]
+/// excludes (and the shell cache, should it live inside the project).
+/// Symlinks are recreated, not followed.
+void _copyProject(String from, String to, String cacheRoot) {
+  final cache = Directory(cacheRoot).absolute.path;
+  void walk(Directory dir, String relative) {
+    for (final entity in dir.listSync(followLinks: false)) {
+      final name = entity.path.split(RegExp(r'[/\\]')).last;
+      final path = relative.isEmpty ? name : '$relative/$name';
+      if (isExcludedFromProjectCopy(path)) continue;
+      final target = '$to/$path';
+      if (entity is Link) {
+        Link(target).createSync(entity.targetSync());
+      } else if (entity is Directory) {
+        if (entity.absolute.path == cache) continue;
+        Directory(target).createSync();
+        walk(entity, path);
+      } else if (entity is File) {
+        entity.copySync(target);
+      }
+    }
+  }
+
+  walk(Directory(from), '');
+}
+
+/// Turns the copy into the project shell: absolute pubspec paths, the
+/// loader sources, the loader's provider and the Perch activities. Returns
+/// an error message, or null.
+String? _prepareCopy(ProjectShellPlan plan, Map<String, String> loader) {
+  final copy = plan.copyDir;
+  final project = plan.projectDir;
+  try {
+    // The copy lives elsewhere: relative path dependencies must still point
+    // at the original project's neighbors.
+    for (final name in <String>['pubspec.yaml', 'pubspec_overrides.yaml']) {
+      final file = File('$copy/$name');
+      if (!file.existsSync()) continue;
+      final text = file.readAsStringSync();
+      final String out;
+      try {
+        out = absolutizePubspecPaths(text, projectDir: project);
+      } on FormatException catch (e) {
+        return 'Could not read $project/$name: ${e.message}.';
+      }
+      if (out != text) file.writeAsStringSync(out);
+    }
+    final lock = File('$copy/pubspec.lock');
+    if (lock.existsSync()) {
+      final text = lock.readAsStringSync();
+      final String out;
+      try {
+        out = absolutizeLockPaths(text, projectDir: project);
+      } on FormatException catch (e) {
+        return 'Could not read $project/pubspec.lock: ${e.message}.';
+      }
+      if (out != text) lock.writeAsStringSync(out);
+    }
+
+    for (final entry in loader.entries) {
+      if (entry.key.contains('/') ||
+          entry.key.contains(r'\') ||
+          entry.key.startsWith('.')) {
+        return 'The Perch loader bundled with perch has a bad file name '
+            '"${entry.key}"; reinstall perch.';
+      }
+      File('$copy/$kLoaderSourceDir/${entry.key}')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(entry.value);
+    }
+
+    final debugManifest = File('$copy/$_debugManifest');
+    final original =
+        debugManifest.existsSync() ? debugManifest.readAsStringSync() : null;
+    try {
+      debugManifest
+        ..createSync(recursive: true)
+        ..writeAsStringSync(addLoaderProvider(original));
+    } on ManifestException catch (e) {
+      return 'Could not add the Perch loader to $project/$_debugManifest: '
+          '${e.message}.';
+    }
+
+    var activities = 0;
+    for (final lang in <String>['kotlin', 'java']) {
+      final root = Directory('$copy/android/app/src/main/$lang');
+      if (!root.existsSync()) continue;
+      for (final entity in root.listSync(recursive: true, followLinks: false)) {
+        if (entity is! File) continue;
+        final path = entity.path;
+        if (!path.endsWith('.kt') && !path.endsWith('.java')) continue;
+        final source = entity.readAsStringSync();
+        final rewrite = rewriteActivitySuperclass(path, source);
+        activities += rewrite.hits;
+        if (rewrite.source != source) entity.writeAsStringSync(rewrite.source);
+      }
+    }
+    if (activities == 0) {
+      return 'No activity in $project/android/app/src/main extends '
+          'FlutterActivity or FlutterFragmentActivity, so the Perch loader has '
+          'nothing to hook into. The project shell needs the app to run '
+          'Flutter in one of those (or use --shell generic).';
+    }
+  } on FileSystemException catch (e) {
+    return 'Could not prepare the project shell in $copy: ${e.message} '
+        '(${e.path}).';
+  }
+  return null;
+}
+
+final RegExp _buildDirName = RegExp(r'^[0-9a-f]{12}-[0-9a-f]{8}$');
+
+/// The completed builds of the project other than [plan]'s, with their
+/// stamp mtimes.
+List<MapEntry<Directory, DateTime>> _otherBuilds(
+  ProjectShellPlan plan, {
+  List<Directory>? unstamped,
+}) {
+  final out = <MapEntry<Directory, DateTime>>[];
+  List<FileSystemEntity> entries;
+  try {
+    entries = Directory(plan.projectCacheDir).listSync(followLinks: false);
+  } on FileSystemException {
+    return out;
+  }
+  for (final entry in entries) {
+    if (entry is! Directory) continue;
+    final name = entry.path.split(RegExp(r'[/\\]')).last;
+    if (!_buildDirName.hasMatch(name) || entry.path == plan.keyDir) continue;
+    if (!isStrictlyInside(entry.path, plan.projectCacheDir)) continue;
+    DateTime? used;
+    try {
+      final stamp = File('${entry.path}/app/$_completeStamp');
+      if (stamp.existsSync()) used = stamp.lastModifiedSync();
+    } on FileSystemException {
+      used = null;
+    }
+    if (used == null) {
+      unstamped?.add(entry);
+    } else {
+      out.add(MapEntry(entry, used));
+    }
+  }
+  // Most recently used first.
+  out.sort((a, b) => b.value.compareTo(a.value));
+  return out;
+}
+
+/// The fingerprint of the most recently used other build of the project,
+/// or null if there is none (or it can't be read).
+NativeFingerprint? _previousFingerprint(ProjectShellPlan plan) {
+  for (final build in _otherBuilds(plan)) {
+    final file = File('${build.key.path}/$_fingerprintFile');
+    try {
+      if (!file.existsSync()) continue;
+      final json = jsonDecode(file.readAsStringSync());
+      if (json is! Map) continue;
+      return NativeFingerprint(<String, String>{
+        for (final e in json.entries)
+          if (e.key is String && e.value is String)
+            e.key as String: e.value as String,
+      });
+    } on FormatException {
+      continue;
+    } on FileSystemException {
+      continue;
+    }
+  }
+  return null;
+}
+
+/// Keeps [plan]'s build and the 2 most recently used other completed builds
+/// of the project (any engine revision); deletes the rest and any
+/// unfinished ones. Other projects and the generic shells are untouched.
+/// Best effort and silent.
+void _pruneProjectBuilds(ProjectShellPlan plan) {
+  final unstamped = <Directory>[];
+  final stamped = _otherBuilds(plan, unstamped: unstamped);
+  final doomed = <Directory>[
+    ...unstamped,
+    ...stamped.skip(_keepBuildsPerProject - 1).map((e) => e.key),
+  ];
+  for (final dir in doomed) {
+    try {
+      dir.deleteSync(recursive: true);
+    } on FileSystemException {
+      // Retried after the next build.
+    }
+  }
+}

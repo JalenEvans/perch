@@ -10,6 +10,7 @@ import 'src/android.dart';
 import 'src/common.dart';
 import 'src/doctor.dart';
 import 'src/embed.dart';
+import 'src/loader_template.g.dart';
 import 'src/setup.dart';
 import 'src/shell_build.dart';
 import 'src/shell_template.g.dart';
@@ -24,11 +25,62 @@ export 'src/android.dart'
         assetEntriesToPush,
         isLongRunningCommand,
         stagingPath;
+export 'src/android_ids.dart'
+    show resolveApplicationId, resolveLauncherActivity;
 export 'src/common.dart' show ProcessRunner, ProcessStarter;
-export 'src/jdk.dart' show findJdk17, templateNeedsJdk17;
+export 'src/jdk.dart'
+    show
+        findJdk17,
+        gradleWrapperNeedsJdk17,
+        parseGradleVersion,
+        templateNeedsJdk17;
 export 'src/logcat.dart' show stripLogcatPrefix;
+export 'src/manifest.dart'
+    show
+        ManifestException,
+        addLoaderProvider,
+        manifestAdditions,
+        mergeProjectManifest;
+export 'src/plugins.dart'
+    show
+        AndroidPlugin,
+        LockedPackage,
+        PinnedPlugin,
+        PluginPinException,
+        parseAndroidPlugins,
+        parsePubspecLock,
+        pinPlugins,
+        pluginFingerprint,
+        projectId;
+export 'src/project_shell.dart'
+    show
+        ActivityRewrite,
+        NativeFingerprint,
+        changedSources,
+        computeNativeFingerprint,
+        isExcludedFromProjectCopy,
+        kPerchFlutterActivity,
+        kPerchFlutterFragmentActivity,
+        rewriteActivitySuperclass;
+export 'src/pubspec_paths.dart'
+    show absolutizeLockPaths, absolutizePubspecPaths, generateShellPubspec;
+export 'src/shell_choice.dart'
+    show
+        ShellChoice,
+        ShellKind,
+        ShellPreference,
+        ShellReason,
+        chooseShell,
+        kProjectShellPluginNames,
+        parseShellPreference;
 export 'src/shell_version.dart'
-    show ShellBuildId, parseShellBuildId, parseShellVersionName;
+    show
+        ProjectBuildId,
+        ShellBuildId,
+        parseProjectBuildId,
+        parseShellBuildId,
+        parseShellVersionName;
+export 'src/loader_template.g.dart' show kLoaderTemplate;
 export 'src/embed.dart' show decodeShellTemplate, generateShellTemplateSource;
 export 'src/patch.dart'
     show
@@ -92,6 +144,12 @@ const Duration _defaultLockStaleAfter = Duration(minutes: 2);
 /// every [lockPollInterval] (1 second) for up to [lockTimeout] (15 minutes)
 /// and takes it over once its heartbeat is older than [lockStaleAfter] (2
 /// minutes). [clock] (default: [DateTime.now]) times the lock.
+///
+/// [projectDir] (default: [Directory.current]) is the Flutter project whose
+/// plugins, manifest and Android sources pick and shape the shell;
+/// `shell build --project` overrides it. A project shell build injects
+/// [loaderTemplate] (Java file name -> source; default: the embedded
+/// [kLoaderTemplate]) into the copy of the project it builds.
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -113,6 +171,8 @@ Future<int> run(
   Duration? lockTimeout,
   Duration? lockHeartbeatInterval,
   Duration? lockStaleAfter,
+  String? projectDir,
+  Map<String, String>? loaderTemplate,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -143,6 +203,8 @@ Future<int> run(
     lockHeartbeatInterval:
         lockHeartbeatInterval ?? _defaultLockHeartbeatInterval,
     lockStaleAfter: lockStaleAfter ?? _defaultLockStaleAfter,
+    projectDir: projectDir ?? Directory.current.path,
+    loadLoaderTemplate: () => loaderTemplate ?? kLoaderTemplate,
   );
 
   try {

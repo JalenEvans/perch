@@ -6,8 +6,15 @@ import 'package:args/command_runner.dart' show UsageException;
 import 'cache_lock.dart';
 import 'common.dart';
 import 'jdk.dart';
+import 'manifest.dart';
 import 'patch.dart';
+import 'plugins.dart';
+import 'project_build.dart';
+import 'project_inputs.dart';
+import 'pubspec_paths.dart';
 import 'sdk.dart';
+import 'shell_choice.dart';
+import 'shell_options.dart';
 import 'shell_version.dart';
 import 'template_hash.dart';
 
@@ -43,7 +50,22 @@ class ShellHost {
     required this.lockTimeout,
     required this.lockHeartbeatInterval,
     required this.lockStaleAfter,
-  }) : _loadShellTemplate = loadShellTemplate;
+    required this.projectDir,
+    required Map<String, String> Function() loadLoaderTemplate,
+  })  : _loadShellTemplate = loadShellTemplate,
+        _loadLoaderTemplate = loadLoaderTemplate;
+
+  /// The Flutter project perch works for (plugins, manifest, sources);
+  /// `shell build --project` overrides it.
+  final String projectDir;
+
+  final Map<String, String> Function() _loadLoaderTemplate;
+
+  /// The Perch loader's Java files (file name -> source) injected into a
+  /// project shell build.
+  ///
+  /// Throws [FormatException] if the embedded loader is corrupt.
+  Map<String, String> get loaderTemplate => _loadLoaderTemplate();
 
   /// How often a held cache lock's `heartbeatAt` is refreshed.
   final Duration lockHeartbeatInterval;
@@ -134,8 +156,8 @@ String shellApkPath(
 
 /// The version name a shell is built with; parsed back by
 /// `parseShellBuildId`.
-String shellBuildName(FlutterSdkInfo sdk, String templateHash) =>
-    '${sdk.version}-perch-${sdk.engineRev12}-t$templateHash';
+String shellBuildName(FlutterSdkInfo sdk, String buildKey) =>
+    '${sdk.version}-perch-${sdk.engineRev12}-t$buildKey';
 
 /// Marks a build dir whose APK was fully built and verified. An APK without
 /// it (e.g. a build killed while Gradle was writing it) isn't trusted.
@@ -166,6 +188,89 @@ ShellTemplate? loadShellTemplate(ShellHost host) {
     );
     return null;
   }
+}
+
+/// The generic shell as built for one project: the template plus the
+/// project's native plugins and mirrored manifest entries.
+class GenericShellPlan {
+  /// Creates a plan.
+  const GenericShellPlan({
+    required this.template,
+    required this.key,
+    required this.plugins,
+    required this.projectDir,
+    this.projectManifest,
+    this.projectLock,
+  });
+
+  /// The shell template.
+  final ShellTemplate template;
+
+  /// The 8-hex-digit `shellBuildKey` (template, recipe, plugins, manifest
+  /// additions): names the cache dir and ends the versionName.
+  final String key;
+
+  /// The project's native plugins, pinned; empty without any.
+  final List<PinnedPlugin> plugins;
+
+  /// The project the plan is for.
+  final String projectDir;
+
+  /// The project's main manifest, merged into the shell's; null for none.
+  final String? projectManifest;
+
+  /// The project's `pubspec.lock`, paths made absolute; set with [plugins].
+  final String? projectLock;
+}
+
+/// Works out the generic shell for the project at [projectDir] (the
+/// template and the project's plugins and manifest). Reads only; nothing is
+/// built.
+///
+/// Returns null after a message naming the bad file on any problem.
+GenericShellPlan? planGenericShell(
+  ShellHost host,
+  FlutterSdkInfo sdk, {
+  required String projectDir,
+}) {
+  final template = loadShellTemplate(host);
+  if (template == null) return null;
+  final plugins = readProjectPlugins(projectDir, host.err);
+  if (plugins == null) return null;
+  final manifest = readOptionalText('$projectDir/$kMainManifest', host.err);
+  if (!manifest.ok) return null;
+  final additions = projectManifestAdditions(
+    manifest.text,
+    stockShellManifest(sdk),
+    projectDir,
+    host.err,
+  );
+  if (additions == null) return null;
+
+  String? lock;
+  final projectLock = plugins.lock;
+  if (plugins.pinned.isNotEmpty && projectLock != null) {
+    try {
+      lock = absolutizeLockPaths(projectLock, projectDir: projectDir);
+    } on FormatException catch (e) {
+      host.err
+          .writeln('Could not read $projectDir/pubspec.lock: ${e.message}.');
+      return null;
+    }
+  }
+
+  return GenericShellPlan(
+    template: template,
+    key: shellBuildKey(
+      template.files,
+      pluginFingerprint: pluginFingerprint(plugins.pinned),
+      manifestAdditions: additions,
+    ),
+    plugins: plugins.pinned,
+    projectDir: projectDir,
+    projectManifest: manifest.text,
+    projectLock: lock,
+  );
 }
 
 /// Whether [child] is strictly inside [parent] once both are made absolute
@@ -217,15 +322,15 @@ Future<FlutterSdkInfo?> resolveFlutterSdk(
     host.err.writeln(
       'The Flutter SDK at $root reports version "${sdk.version}", which perch '
       'cannot use: it becomes part of the shell\'s version name, so it must '
-      'look like 3.50.0 or 3.32.0-0.1.pre (letters, digits and dots after '
-      'one dash).',
+      'look like a Flutter version such as 3.50.0, 3.38.0-0.2.pre, '
+      '3.39.0-1.0.pre-123 or 3.38.1+hotfix.2.pre-5.',
     );
     return null;
   }
   return sdk;
 }
 
-final RegExp _flutterVersion = RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$');
+final RegExp _flutterVersion = RegExp('^$flutterVersionPattern\$');
 
 /// Whether [version] can go into a shell's versionName: it must look like
 /// `1.2.3` or `1.2.3-pre.1`, and parse back out of the full build name, so a
@@ -236,7 +341,8 @@ bool isUsableFlutterVersion(String version) {
   return roundTrip?.flutterVersion == version;
 }
 
-/// Returns the cached shell APK for [sdk], building it first if needed.
+/// Returns the cached shell APK for [sdk] and [plan], building it first if
+/// needed.
 ///
 /// The cache is keyed by engine revision and build key. Only a build dir
 /// with both the APK and the completion stamp is a cache hit; anything else
@@ -258,20 +364,19 @@ bool isUsableFlutterVersion(String version) {
 /// Returns null after writing a message to `err` on any failure.
 Future<String?> ensureShellApk(
   ShellHost host,
-  FlutterSdkInfo sdk, {
+  FlutterSdkInfo sdk,
+  GenericShellPlan plan, {
   String? javaHome,
   bool alreadyLocked = false,
 }) async {
   final cacheRoot = host.resolveCacheRoot();
   if (cacheRoot == null) return null;
-  final template = loadShellTemplate(host);
-  if (template == null) return null;
   final rev12 = sdk.engineRev12;
-  final dir = shellBuildDir(cacheRoot, rev12, template.hash);
-  final apk = shellApkPath(cacheRoot, rev12, template.hash);
+  final dir = shellBuildDir(cacheRoot, rev12, plan.key);
+  final apk = shellApkPath(cacheRoot, rev12, plan.key);
   final stamp = File('$dir/$_completeStamp');
   bool cached() => File(apk).existsSync() && stamp.existsSync();
-  if (cached()) return apk;
+  if (cached()) return _touched(stamp, apk);
 
   // engineRev12 is validated hex, but never delete anything that isn't
   // inside the cache, whatever produced the path.
@@ -293,16 +398,22 @@ Future<String?> ensureShellApk(
   if (lock == null) return null;
   try {
     // The build we may have waited for could have produced this very shell.
-    if (cached()) return apk;
+    if (cached()) return _touched(stamp, apk);
     final built = await _buildShell(
       host,
       sdk,
-      template,
+      plan,
       dir: dir,
       apk: apk,
       stamp: stamp,
-      javaHome: await _resolveJavaHome(host, sdk, javaHome),
+      javaHome: await _resolveJavaHome(
+        host,
+        javaHome,
+        needsJdk17: _sdkTemplateNeedsJdk17(sdk),
+        what: "Flutter ${sdk.version}'s Android template",
+      ),
       alreadyLocked: alreadyLocked,
+      lock: lock,
     );
     if (built != null) _pruneOldBuilds(cacheRoot, rev12, keep: dir);
     return built;
@@ -311,19 +422,26 @@ Future<String?> ensureShellApk(
   }
 }
 
-/// Picks the JDK for Gradle: [flag], else a non-empty `PERCH_JAVA_HOME`,
-/// else a detected JDK 17 when the SDK's template needs it or when that
-/// can't be told. Returns null to leave Gradle's default, warning when a
-/// JDK 17 was (maybe) needed but none was found.
-Future<String?> _resolveJavaHome(
-  ShellHost host,
-  FlutterSdkInfo sdk,
-  String? flag,
-) async {
-  if (flag != null) return flag;
-  final fromEnv = host.environment['PERCH_JAVA_HOME'];
-  if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
+/// Marks a cache hit as just used (the stamp's mtime orders the keep-3
+/// prune) and returns [apk]. A failed touch is ignored: it only makes the
+/// build look older to a later prune.
+String touchedCacheHit(File stamp, String apk) => _touched(stamp, apk);
 
+String _touched(File stamp, String apk) {
+  try {
+    stamp.setLastModifiedSync(DateTime.now());
+  } on FileSystemException {
+    // Not ours to touch, or gone: keep going.
+  }
+  return apk;
+}
+
+/// How many builds of one engine revision the cache keeps, the current one
+/// included.
+const int _keepBuildsPerEngine = 3;
+
+/// Whether the SDK's Android template needs JDK 17 (null: can't tell).
+bool? _sdkTemplateNeedsJdk17(FlutterSdkInfo sdk) {
   String? gradleUtils;
   try {
     final file = File(
@@ -333,7 +451,32 @@ Future<String?> _resolveJavaHome(
   } on FileSystemException {
     gradleUtils = null;
   }
-  final needs = templateNeedsJdk17(gradleUtils);
+  return templateNeedsJdk17(gradleUtils);
+}
+
+/// Picks the JDK for Gradle: [flag], else a non-empty `PERCH_JAVA_HOME`,
+/// else a detected JDK 17 when [needsJdk17] (what [what] uses needs it) or
+/// when that can't be told (null). Returns null to leave Gradle's default,
+/// warning when a JDK 17 was (maybe) needed but none was found.
+Future<String?> resolveJavaHome(
+  ShellHost host,
+  String? flag, {
+  required bool? needsJdk17,
+  required String what,
+}) =>
+    _resolveJavaHome(host, flag, needsJdk17: needsJdk17, what: what);
+
+Future<String?> _resolveJavaHome(
+  ShellHost host,
+  String? flag, {
+  required bool? needsJdk17,
+  required String what,
+}) async {
+  if (flag != null) return flag;
+  final fromEnv = host.environment['PERCH_JAVA_HOME'];
+  if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
+
+  final needs = needsJdk17;
   if (needs == false) return null;
 
   final found = await findJdk17(
@@ -346,10 +489,9 @@ Future<String?> _resolveJavaHome(
   host.err
     ..writeln(
       needs == true
-          ? 'Flutter ${sdk.version}\'s Android template uses a Gradle that '
-              'needs JDK 17, but no JDK 17 was found.'
-          : 'Could not tell whether Flutter ${sdk.version}\'s Android '
-              'template needs JDK 17, and no JDK 17 was found.',
+          ? '$what uses a Gradle that needs JDK 17, but no JDK 17 was found.'
+          : 'Could not tell whether $what needs JDK 17, and no JDK 17 was '
+              'found.',
     )
     ..writeln(
       'Building with Gradle\'s default JDK, which may fail. Set '
@@ -358,9 +500,12 @@ Future<String?> _resolveJavaHome(
   return null;
 }
 
-/// Deletes the other `<rev12>-<8 hex>` build dirs of [rev12] under
-/// [cacheRoot] (shells for the same engine from older templates or
-/// recipes), keeping [keep]. Best effort and silent: a dir that can't be
+/// Keeps at most [_keepBuildsPerEngine] builds of [rev12] under [cacheRoot]:
+/// the just-built [keep] and the most recently used other
+/// `<rev12>-<8 hex>` dirs, by the mtime of their `perch_shell/.perch-complete`
+/// stamp (touched on every cache hit). Unstamped dirs (interrupted builds)
+/// never count and are deleted. Other revisions, other names, plain files
+/// and symlinks are left alone. Best effort and silent: a dir that can't be
 /// deleted is skipped.
 void _pruneOldBuilds(String cacheRoot, String rev12, {required String keep}) {
   final sibling = RegExp('^${RegExp.escape(rev12)}-[0-9a-f]{8}\$');
@@ -371,6 +516,9 @@ void _pruneOldBuilds(String cacheRoot, String rev12, {required String keep}) {
   } on FileSystemException {
     return;
   }
+
+  final stamped = <MapEntry<Directory, DateTime>>[];
+  final doomed = <Directory>[];
   for (final entry in entries) {
     // Real directories only: never follow or delete through a symlink.
     if (entry is! Directory) continue;
@@ -379,8 +527,27 @@ void _pruneOldBuilds(String cacheRoot, String rev12, {required String keep}) {
     if (entry.path == keepDir || !isStrictlyInside(entry.path, cacheRoot)) {
       continue;
     }
+    final stamp = File('${entry.path}/perch_shell/$_completeStamp');
+    DateTime? used;
     try {
-      entry.deleteSync(recursive: true);
+      if (stamp.existsSync()) used = stamp.lastModifiedSync();
+    } on FileSystemException {
+      used = null;
+    }
+    if (used == null) {
+      doomed.add(entry);
+    } else {
+      stamped.add(MapEntry(entry, used));
+    }
+  }
+
+  // Newest use first; the current build takes one of the kept places.
+  stamped.sort((a, b) => b.value.compareTo(a.value));
+  doomed.addAll(stamped.skip(_keepBuildsPerEngine - 1).map((e) => e.key));
+
+  for (final dir in doomed) {
+    try {
+      dir.deleteSync(recursive: true);
     } on FileSystemException {
       // Skipped; it is retried after the next build.
     }
@@ -392,12 +559,13 @@ void _pruneOldBuilds(String cacheRoot, String rev12, {required String keep}) {
 Future<String?> _buildShell(
   ShellHost host,
   FlutterSdkInfo sdk,
-  ShellTemplate template, {
+  GenericShellPlan plan, {
   required String dir,
   required String apk,
   required File stamp,
   required String? javaHome,
   required bool alreadyLocked,
+  required CacheLock lock,
 }) async {
   final rev12 = sdk.engineRev12;
   final flutter = host.flutterExecutable(sdk.root);
@@ -436,13 +604,26 @@ Future<String?> _buildShell(
     return null;
   }
 
-  final problem = _prepareProject(dir, template.files, javaHome);
+  final problem = _prepareProject(dir, plan, javaHome);
   if (problem != null) {
     host.err.writeln(problem);
     return null;
   }
 
-  final buildName = shellBuildName(sdk, template.hash);
+  // The plugins' native code comes in through the shell's own pubspec, so
+  // it must be resolved before Gradle runs.
+  if (plan.plugins.isNotEmpty &&
+      !await _flutter(
+        host,
+        flutter,
+        <String>['pub', 'get'],
+        workingDirectory: dir,
+        environment: env,
+      )) {
+    return null;
+  }
+
+  final buildName = shellBuildName(sdk, plan.key);
   if (!await _flutter(
     host,
     flutter,
@@ -457,6 +638,19 @@ Future<String?> _buildShell(
     host.err.writeln('flutter build apk finished, but $apk was not written.');
     return null;
   }
+  // Last check right before the stamp: if another perch took the cache lock
+  // over (e.g. it judged ours stale), it may be building into this same dir,
+  // so this build can't be trusted as complete. The heartbeat notices too,
+  // but only once per interval.
+  if (!lock.isOwned) {
+    host.err
+      ..writeln(
+        'Lost the shell cache lock while building (another perch took it '
+        'over or removed it); this build is not marked complete.',
+      )
+      ..writeln('Run the command again once the other build has finished.');
+    return null;
+  }
   // Only now is the build trustworthy as a cache entry.
   try {
     stamp.writeAsStringSync('$buildName\n');
@@ -466,6 +660,24 @@ Future<String?> _buildShell(
   }
   return apk;
 }
+
+/// Runs one flutter command through the host's build runner. Returns false
+/// after writing a message (with the tool's output) when it can't run or
+/// exits non-zero.
+Future<bool> runFlutterStep(
+  ShellHost host,
+  String flutter,
+  List<String> arguments, {
+  String? workingDirectory,
+  required Map<String, String> environment,
+}) =>
+    _flutter(
+      host,
+      flutter,
+      arguments,
+      workingDirectory: workingDirectory,
+      environment: environment,
+    );
 
 Future<bool> _flutter(
   ShellHost host,
@@ -503,9 +715,10 @@ Future<bool> _flutter(
 /// Returns an error message, or null on success.
 String? _prepareProject(
   String dir,
-  Map<String, String> template,
+  GenericShellPlan plan,
   String? javaHome,
 ) {
+  final template = plan.template.files;
   try {
     // `flutter create --org dev.perch --project-name perch_shell` puts its
     // MainActivity in the dev.perch.perch_shell package; the template ships
@@ -541,7 +754,35 @@ String? _prepareProject(
     if (!manifest.existsSync()) {
       return 'flutter create did not generate ${manifest.path}.';
     }
-    manifest.writeAsStringSync(patchManifestLabel(manifest.readAsStringSync()));
+    var manifestText = patchManifestLabel(manifest.readAsStringSync());
+    final projectManifest = plan.projectManifest;
+    if (projectManifest != null) {
+      try {
+        manifestText = mergeProjectManifest(
+          shellManifest: manifestText,
+          projectManifest: projectManifest,
+        );
+      } on ManifestException catch (e) {
+        return 'Could not merge ${plan.projectDir}/$kMainManifest into the '
+            'shell manifest: ${e.message}.';
+      }
+    }
+    manifest.writeAsStringSync(manifestText);
+
+    // The project's native plugins, pinned to what it resolved.
+    if (plan.plugins.isNotEmpty) {
+      final pubspec = File('$dir/pubspec.yaml');
+      try {
+        pubspec.writeAsStringSync(
+          generateShellPubspec(pubspec.readAsStringSync(), plan.plugins),
+        );
+      } on FormatException catch (e) {
+        return 'Could not add the project\'s plugins to the shell pubspec: '
+            '${e.message}.';
+      }
+      final lock = plan.projectLock;
+      if (lock != null) File('$dir/pubspec.lock').writeAsStringSync(lock);
+    }
 
     // Cap the Gradle heap (newer templates ask for 8G), then pin the JDK if
     // asked to.
@@ -563,26 +804,33 @@ String? _prepareProject(
 
 /// Builds the parser for `perch shell ...`.
 ArgParser buildShellParser() {
-  return ArgParser()
-    ..addCommand(
-      'build',
-      ArgParser()
-        ..addOption(
-          'flutter-root',
-          help: 'Flutter SDK to build for (default: FLUTTER_ROOT, then PATH).',
-        )
-        ..addOption(
-          'java-home',
-          help: 'JDK for Gradle (sets org.gradle.java.home).',
-        ),
+  final build = ArgParser()
+    ..addOption(
+      'flutter-root',
+      help: 'Flutter SDK to build for (default: FLUTTER_ROOT, then PATH).',
+    )
+    ..addOption(
+      'java-home',
+      help: 'JDK for Gradle (sets org.gradle.java.home).',
+    )
+    ..addOption(
+      'project',
+      help: 'The Flutter project to build the shell for (default: the '
+          'current directory).',
     );
+  addShellOptions(build);
+  return ArgParser()..addCommand('build', build);
 }
 
 /// Usage text for `perch shell`.
 String shellUsage(ArgParser parser) => '''
 Usage: perch shell build [--flutter-root <dir>] [--java-home <dir>]
+                         [--project <dir>] [--shell generic|project|auto]
+                         [--flavor <name>]
 
-Builds (or reuses) the Perch shell APK for a Flutter SDK and prints its path.
+Builds (or reuses) the shell APK for a Flutter SDK and project and prints its
+path: the generic Perch shell (with the project's plugins), or the project's
+own debug app with the Perch loader.
 
 Options for build:
 ${parser.commands['build']!.usage}''';
@@ -612,17 +860,43 @@ Future<int> runShell(
     );
   }
 
+  final flavor = flavorOption(command, usage);
+  final preference = shellOption(command);
+  final projectDir = trimTrailingSeparators(
+    Directory((command['project'] as String?) ?? host.projectDir).absolute.path,
+  );
+  if (!Directory(projectDir).existsSync()) {
+    host.err.writeln('The project directory $projectDir does not exist.');
+    return exitProblem;
+  }
+
   final sdk = await resolveFlutterSdk(
     host,
     flutterRoot: command['flutter-root'] as String?,
   );
   if (sdk == null) return exitProblem;
+  final javaHome = command['java-home'] as String?;
 
-  final apk = await ensureShellApk(
-    host,
-    sdk,
-    javaHome: command['java-home'] as String?,
+  final choice = chooseShell(
+    projectDir,
+    preference: preference,
+    pluginNames: nativePluginNames(projectDir),
   );
+  final String? apk;
+  if (choice.kind == ShellKind.project) {
+    final plan = planProjectShell(
+      host,
+      sdk,
+      projectDir: projectDir,
+      flavor: flavor,
+    );
+    if (plan == null) return exitProblem;
+    apk = await ensureProjectShellApk(host, sdk, plan, javaHome: javaHome);
+  } else {
+    final plan = planGenericShell(host, sdk, projectDir: projectDir);
+    if (plan == null) return exitProblem;
+    apk = await ensureShellApk(host, sdk, plan, javaHome: javaHome);
+  }
   if (apk == null) return exitProblem;
   host.out.writeln(apk);
   return exitOk;

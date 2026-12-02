@@ -7,7 +7,15 @@ import 'support/shell_rig.dart';
 
 /// The SDK version ends up in the APK's versionName and must round-trip
 /// through `parseShellBuildId`, so it has to look like
-/// `^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$`.
+/// `^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)*(\+hotfix\.\d+\.pre-\d+)?$`.
+///
+/// The shapes come from flutter_tools' `GitTagVersion.frameworkVersionFor`
+/// (version.dart in the 3.50.0 SDK on disk):
+/// - a stable tag, `3.50.0`, and a beta tag, `3.38.0-0.2.pre`;
+/// - past a beta tag (dev/master): `3.39.0-1.0.pre-123`, which has a SECOND
+///   hyphen before the commit count;
+/// - past a stable tag: `3.38.2-0.0.pre-7`;
+/// - past a hotfix (an unexpected state): `3.38.1+hotfix.2.pre-5`.
 const List<String> validVersions = <String>[
   '3.10.6',
   '3.50.0',
@@ -16,6 +24,16 @@ const List<String> validVersions = <String>[
   '3.50.0-beta.1',
   '3.50.0-dev',
   '3.50.0-A.b.9',
+  // Real Flutter shapes.
+  '3.38.0-0.2.pre',
+  '3.39.0-1.0.pre',
+  '3.39.0-1.0.pre-123',
+  '3.41.0-1.0.pre-12345',
+  '3.38.2-0.0.pre-7',
+  '3.39.0-1.0.pre.123',
+  '3.38.1+hotfix.2.pre-5',
+  // Hyphen-separated suffix segments in general.
+  '3.50.0-beta-1',
 ];
 
 const List<String> invalidVersions = <String>[
@@ -26,7 +44,6 @@ const List<String> invalidVersions = <String>[
   '3.50.0+build',
   '3.50.0-',
   '3.50.0-beta_1',
-  '3.50.0-beta-1',
   '3.50.0 beta',
   '3.50.0\nx',
   '../3.50.0',
@@ -36,6 +53,18 @@ const List<String> invalidVersions = <String>[
   '3.-1.0',
   '3.50.0-ß',
   '3.50.0-perch-abc/def',
+  // Malformed variants of the real shapes.
+  '3.39.0-1.0.pre-',
+  '3.39.0--1',
+  '3.39.0-1.0.pre--123',
+  '3.39.0-1.0.pre-12 3',
+  '3.38.1+hotfix',
+  '3.38.1+hotfix.2',
+  '3.38.1+hotfix.2.pre',
+  '3.38.1+hotfix.x.pre-5',
+  '3.38.1+hotfix.2.pre-5+x',
+  '3.38.1+hotfix.2.pre-5-extra',
+  '3.38.1+other.2.pre-5',
 ];
 
 Future<ShellRig> rigWithVersion(String version) async {
@@ -120,7 +149,14 @@ void main() {
       });
     }
 
-    for (final version in <String>['3.32.0-0.1.pre', '3.50.0-beta.1']) {
+    for (final version in <String>[
+      '3.32.0-0.1.pre',
+      '3.50.0-beta.1',
+      '3.38.0-0.2.pre',
+      '3.39.0-1.0.pre-123',
+      '3.38.2-0.0.pre-7',
+      '3.38.1+hotfix.2.pre-5',
+    ]) {
       test('"$version" round-trips: a shell built for it matches', () async {
         final name = '$version-perch-cdbeda788a29-t$buildKey8';
         final dump = fixture('dumpsys/installed.txt')
@@ -140,6 +176,20 @@ void main() {
           isFalse,
           reason: 'matched: no adb install',
         );
+      });
+    }
+  });
+
+  group('every accepted Flutter version round-trips through parseShellBuildId',
+      () {
+    for (final version in validVersions) {
+      test('"$version"', () {
+        final name = '$version-perch-371f77202a73-t$buildKey8';
+        final id = parseShellBuildId(name);
+        expect(id, isNotNull);
+        expect(id!.flutterVersion, version);
+        expect(id.engineRev12, '371f77202a73');
+        expect(id.templateHash, buildKey8);
       });
     }
   });

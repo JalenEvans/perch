@@ -7,6 +7,11 @@ import 'dart:io';
 /// While held, a heartbeat rewrites the lock's `heartbeatAt` every
 /// heartbeat interval, so waiters can tell a live (if slow) build from a
 /// crashed one.
+///
+/// The lock is "ours" while the file holds our `pid` AND `startedAt` (its
+/// `heartbeatAt` may differ). Once it doesn't (taken over, replaced with
+/// anything else, or deleted) the lock is lost: the heartbeat stops without
+/// writing, [isOwned] is false, and [release] leaves the file alone.
 class CacheLock {
   CacheLock._(
     this._file, {
@@ -15,8 +20,7 @@ class CacheLock {
     required DateTime Function() clock,
     required Duration heartbeatInterval,
   }) : _clock = clock {
-    _content = _encode(startedAt);
-    _file.writeAsStringSync(_content, flush: true);
+    _file.writeAsStringSync(_encode(startedAt), flush: true);
     _heartbeat = Timer.periodic(heartbeatInterval, (_) => _beat());
   }
 
@@ -29,8 +33,8 @@ class CacheLock {
   final DateTime startedAt;
 
   final DateTime Function() _clock;
-  late String _content;
   Timer? _heartbeat;
+  bool _lost = false;
 
   String _encode(DateTime heartbeatAt) => jsonEncode(<String, Object?>{
         'pid': pid,
@@ -38,17 +42,31 @@ class CacheLock {
         'heartbeatAt': heartbeatAt.toUtc().toIso8601String(),
       });
 
-  /// Rewrites `heartbeatAt`, unless the lock is no longer ours (taken over
-  /// or deleted), in which case the heartbeat stops rather than overwrite it.
-  void _beat() {
+  /// Whether the lock file still holds our pid and startedAt. Once false it
+  /// stays false (a lost lock is never reclaimed). Never throws.
+  bool get isOwned {
+    if (_lost) return false;
     try {
-      if (_file.readAsStringSync() != _content) {
-        _stop();
-        return;
+      final holder = _parse(_file.readAsStringSync());
+      if (holder != null &&
+          holder.pid == pid &&
+          holder.startedAt.isAtSameMomentAs(startedAt)) {
+        return true;
       }
-      final next = _encode(_clock());
-      _file.writeAsStringSync(next, flush: true);
-      _content = next;
+    } on FileSystemException {
+      // Deleted or unreadable: not ours any more.
+    }
+    _lost = true;
+    _stop();
+    return false;
+  }
+
+  /// Rewrites `heartbeatAt` while the lock is ours; once it isn't, stops
+  /// without writing (never overwriting or recreating someone else's lock).
+  void _beat() {
+    if (!isOwned) return;
+    try {
+      _file.writeAsStringSync(_encode(_clock()), flush: true);
     } on FileSystemException {
       _stop();
     }
@@ -59,14 +77,13 @@ class CacheLock {
     _heartbeat = null;
   }
 
-  /// Stops the heartbeat, then removes the lock if it is still ours (it may
-  /// have been taken over meanwhile). Never throws.
+  /// Stops the heartbeat, then removes the lock only if it is still ours (it
+  /// may have been taken over, replaced or deleted meanwhile). Never throws.
   void release() {
     _stop();
+    if (!isOwned) return;
     try {
-      if (_file.existsSync() && _file.readAsStringSync() == _content) {
-        _file.deleteSync();
-      }
+      _file.deleteSync();
     } on FileSystemException {
       // Nothing more we can do; a leftover lock goes stale eventually.
     }

@@ -68,10 +68,33 @@ List<String> dumpsysCall({String? serial}) => adb(
       serial: serial,
     );
 
-/// The kernel flow (including the version stamp) that precedes the assets.
+/// The project id of the project dir (the cwd in these tests); the generic
+/// shell keeps it on the device.
+final String cwdProjectId = projectId(Directory.current.path);
+
+List<String> catCall({String? serial}) => adb(
+      <String>['shell', 'run-as', kShellPackage, 'cat', 'files/perch/project'],
+      serial: serial,
+    );
+
+List<String> idWriteCall({String? serial}) => adb(
+      <String>[
+        'shell',
+        'run-as',
+        kShellPackage,
+        'sh',
+        '-c',
+        "'echo $cwdProjectId > files/perch/project'",
+      ],
+      serial: serial,
+    );
+
+/// The kernel flow that precedes the assets: read the project id, push,
+/// chmod, mkdir, cp, rm, the version stamp, write the project id.
 List<List<String>> kernelFlow(Directory dir, {String? serial}) {
   final staging = stagingPath(hostPid);
   return <List<String>>[
+    catCall(serial: serial),
     adb(<String>['push', '${dir.path}/kernel_blob.bin', staging],
         serial: serial),
     adb(<String>['shell', 'chmod', 'a+r', staging], serial: serial),
@@ -102,6 +125,7 @@ List<List<String>> kernelFlow(Directory dir, {String? serial}) {
       ],
       serial: serial,
     ),
+    idWriteCall(serial: serial),
   ];
 }
 

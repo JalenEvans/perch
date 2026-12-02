@@ -5,20 +5,29 @@ import 'package:args/command_runner.dart' show UsageException;
 
 import 'android.dart';
 import 'common.dart';
+import 'shell_choice.dart' show ShellPreference;
+import 'shell_options.dart';
 
 /// Returns the Flutter 3.50 custom-device entry that drives Perch over adb.
 ///
 /// Every command array starts with [perchCommand] (how to invoke `perch`).
-/// When [serial] is given, it is passed as `android --serial <serial>`.
-/// Optional entries the Flutter tool doesn't need are explicit nulls.
+/// When [serial] is given, it is passed as `android --serial <serial>`; a
+/// [shell] of `generic` or `project` (`auto`, the default, is left out) and
+/// a [flavor] follow as `--shell <shell>` and `--flavor <flavor>`, before the
+/// subcommand. Optional entries the Flutter tool doesn't need are explicit
+/// nulls.
 Map<String, Object?> perchCustomDeviceJson({
   List<String> perchCommand = const <String>['perch'],
   String? serial,
+  String? shell,
+  String? flavor,
 }) {
   List<String> android(List<String> args) => <String>[
         ...perchCommand,
         'android',
         if (serial != null) ...<String>['--serial', serial],
+        if (shell != null && shell != 'auto') ...<String>['--shell', shell],
+        if (flavor != null) ...<String>['--flavor', flavor],
         ...args,
       ];
 
@@ -44,7 +53,7 @@ Map<String, Object?> perchCustomDeviceJson({
 
 /// Builds the parser for `perch setup`.
 ArgParser buildSetupParser() {
-  return ArgParser()
+  final parser = ArgParser()
     ..addFlag(
       'print',
       negatable: false,
@@ -57,11 +66,14 @@ ArgParser buildSetupParser() {
           'not split on spaces).',
       defaultsTo: 'perch',
     );
+  addShellOptions(parser);
+  return parser;
 }
 
 /// Usage text for `perch setup`.
 String setupUsage(ArgParser parser) => '''
 Usage: perch setup [--print] [--serial <id>] [--perch-command <cmd>]
+                   [--shell generic|project|auto] [--flavor <name>]
 
 Registers Perch as a Flutter custom device.
 
@@ -92,9 +104,13 @@ Future<int> runSetup(
       setupUsage(parser),
     );
   }
+  final flavor = flavorOption(results, setupUsage(parser));
+  final shell = shellOption(results);
   final json = perchCustomDeviceJson(
     perchCommand: perchCommand,
     serial: results['serial'] as String?,
+    shell: shell == ShellPreference.auto ? null : shell.name,
+    flavor: flavor,
   );
 
   if (results['print'] as bool) {

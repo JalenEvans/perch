@@ -5,6 +5,10 @@ import 'package:test/test.dart';
 import 'support/shell_rig.dart';
 
 /// Creates [name] under the cache root as a directory holding a file.
+///
+/// It has no `.perch-complete` stamp, i.e. it is a partial build: unstamped
+/// siblings of the current revision are always pruned, whatever the keep-3
+/// rule says about stamped builds (see cache_lru_test.dart for those).
 Directory siblingDir(ShellRig rig, String name) {
   final dir = Directory('${rig.cacheRoot}/$name/perch_shell/build')
     ..createSync(recursive: true);
@@ -20,7 +24,7 @@ File siblingFile(ShellRig rig, String name) {
 
 void main() {
   group('cache prune after a successful build', () {
-    // 3.50.0 test SDK: rev12 371f77202a73, current key 1873bc5b.
+    // 3.50.0 test SDK: rev12 371f77202a73, current key is buildKey8.
     const rev = '371f77202a73';
 
     test('removes older builds of the same engine revision', () async {

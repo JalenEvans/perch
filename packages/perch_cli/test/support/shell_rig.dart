@@ -50,12 +50,13 @@ String fixture(String relative) =>
 /// [shellTemplate] plus the synthetic `__recipe__` -> `1` entry (computed
 /// offline with an independent implementation; see template_hash_test.dart
 /// for the algorithm).
-const String buildKey8 = '1873bc5b';
+const String buildKey8 = '65d7b7ea';
 
 /// Files the (faked) shell template embeds, keyed by project-relative path.
 const Map<String, String> shellTemplate = <String, String>{
   'lib/main.dart': '// perch shell main\nvoid main() {}\n',
-  'pubspec.yaml': 'name: perch_shell\n# perch shell pubspec\n',
+  'pubspec.yaml': 'name: perch_shell\n# perch shell pubspec\n'
+      'dependencies:\n  flutter:\n    sdk: flutter\n',
   'android/app/src/main/kotlin/dev/perch/shell/MainActivity.kt':
       'package dev.perch.shell\n\nclass MainActivity\n',
   'android/app/src/main/kotlin/dev/perch/shell/KernelSwap.kt':
@@ -114,6 +115,19 @@ String makeSdkRoot(Directory parent, TestSdk sdk) {
     'gradle_utils/${sdk.version}.dart',
     'packages/flutter_tools/lib/src/android/gradle_utils.dart',
   );
+  // The SDK's own app manifest template: the build reads it, before
+  // `flutter create` runs, to tell whether a project's manifest adds anything
+  // to the generic shell. 3.10.6 keeps it under `app_shared`.
+  final templateDir = sdk.version == '3.10.6' ? 'app_shared' : 'app';
+  Directory(
+    '${root.path}/packages/flutter_tools/templates/$templateDir/android.tmpl/'
+    'app/src/main',
+  ).createSync(recursive: true);
+  copy(
+    'templates/${sdk.version}/AndroidManifest.xml.tmpl',
+    'packages/flutter_tools/templates/$templateDir/android.tmpl/app/src/main/'
+        'AndroidManifest.xml.tmpl',
+  );
   return root.path;
 }
 
@@ -155,6 +169,21 @@ class ShellRig {
 
   /// Files as they were when `flutter build` started (null = missing).
   final Map<String, String?> atBuild = <String, String?>{};
+
+  /// Files as they were when `flutter pub get` ran (null = missing).
+  final Map<String, String?> atPubGet = <String, String?>{};
+
+  /// More paths (relative to the build's working directory) to snapshot when
+  /// `flutter build` / `flutter pub get` start, e.g. for project builds.
+  final List<String> extraSnapshotPaths = <String>[];
+
+  /// Called when a project build (`flutter build` outside the generic shell's
+  /// build dir) starts, with its working directory.
+  void Function(String workingDirectory)? onProjectBuild;
+
+  /// Exit code of the faked `flutter pub get`, and whether it throws.
+  int pubGetExit = 0;
+  bool pubGetThrows = false;
   bool? staleExistedAtCreate;
   bool? atBuildStamp;
 
@@ -163,7 +192,12 @@ class ShellRig {
 
   String get cacheRoot => '${tmp.path}/cache';
   String get home => '${tmp.path}/home';
-  String get buildDir => '$cacheRoot/${sdk.rev12}-$buildKey8/perch_shell';
+
+  /// The shell build key (`shellBuildKey`) the generic shell is cached under.
+  /// Defaults to the key of the plain template; plugin/manifest tests set it.
+  String buildKey = buildKey8;
+
+  String get buildDir => '$cacheRoot/${sdk.rev12}-$buildKey/perch_shell';
   String get apkPath => '$buildDir/build/app/outputs/flutter-apk/app-debug.apk';
   String get stampPath => '$buildDir/.perch-complete';
   String get gradlePath => 'android/app/${sdk.gradleName}';
@@ -264,27 +298,54 @@ class ShellRig {
       _writeGeneratedProject();
       return ok();
     }
+    if (arguments.first == 'pub') {
+      if (pubGetThrows) {
+        throw ProcessException(executable, arguments, 'cannot run', 2);
+      }
+      final cwd = workingDirectory ?? buildDir;
+      for (final path in _snapshotPaths) {
+        final f = File('$cwd/$path');
+        atPubGet[path] = f.existsSync() ? f.readAsStringSync() : null;
+      }
+      if (pubGetExit != 0) return failed(pubGetExit);
+      return ok();
+    }
     if (arguments.first == 'build') {
+      final cwd = workingDirectory ?? buildDir;
       atBuildStamp = stampExists;
       lockAtBuildStart = _readLock();
-      for (final path in <String>[
-        ...shellTemplate.keys,
-        generatedMainActivity,
-        gradlePath,
-        manifestPath,
-        propertiesPath,
-      ]) {
-        atBuild[path] = read(path);
+      onProjectBuild?.call(cwd);
+      for (final path in _snapshotPaths) {
+        final f = File('$cwd/$path');
+        atBuild[path] = f.existsSync() ? f.readAsStringSync() : null;
       }
       final hook = whileBuilding;
       if (hook != null) await hook();
       lockAtBuildEnd = _readLock();
       if (buildExit != 0) return failed(buildExit);
-      if (writeApk) putApk();
+      if (writeApk) {
+        final flavorAt = arguments.indexOf('--flavor');
+        final flavor = flavorAt == -1 ? null : arguments[flavorAt + 1];
+        final name = flavor == null ? 'app-debug.apk' : 'app-$flavor-debug.apk';
+        File('$cwd/build/app/outputs/flutter-apk/$name')
+          ..createSync(recursive: true)
+          ..writeAsStringSync('apk');
+      }
       return ok();
     }
     fail('unexpected flutter command: $executable ${arguments.join(' ')}');
   }
+
+  List<String> get _snapshotPaths => <String>[
+        ...shellTemplate.keys,
+        generatedMainActivity,
+        gradlePath,
+        manifestPath,
+        propertiesPath,
+        'pubspec.yaml',
+        'pubspec.lock',
+        ...extraSnapshotPaths,
+      ];
 
   void _writeGeneratedProject() {
     void write(String relative, String content) {

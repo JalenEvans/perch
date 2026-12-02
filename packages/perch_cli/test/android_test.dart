@@ -284,6 +284,10 @@ void main() {
   });
 
   group('android uninstall', () {
+    // `perch android uninstall` first asks `adb shell pm path <pkg>`: exit 0
+    // with `package:` output means installed. Anything else means there is
+    // nothing to clean: silent exit 0 and NO run-as call.
+    final pmPathCall = <String>['shell', 'pm', 'path', kShellPackage];
     final rmCall = <String>[
       'shell',
       'run-as',
@@ -303,32 +307,133 @@ void main() {
       'files/perch/kernel.shell',
     ];
 
+    bool isPmPath(Call call) =>
+        call.arguments.contains('pm') && call.arguments.contains('path');
+
+    ProcessResult installed(Call call) => isPmPath(call)
+        ? ok('package:/data/app/~~x/$kShellPackage-y/base.apk\n')
+        : ok();
+
     test('removes the kernel, then the assets and version stamp, exits 0',
         () async {
-      final rig = Rig();
+      final rig = Rig(handler: installed);
       expect(await rig.go(<String>['android', 'uninstall']), 0);
-      expect(rig.runnerArgs, <List<String>>[rmCall, cleanCall]);
+      expect(rig.runnerArgs, <List<String>>[pmPathCall, rmCall, cleanCall]);
     });
 
     test('a failing asset and stamp cleanup exits 1', () async {
       final rig = Rig(
-        handler: (call) => call.arguments.contains('-rf') ? failed() : ok(),
+        handler: (call) =>
+            call.arguments.contains('-rf') ? failed() : installed(call),
       );
       expect(await rig.go(<String>['android', 'uninstall']), 1);
-      expect(rig.runnerArgs, <List<String>>[rmCall, cleanCall]);
+      expect(rig.runnerArgs, <List<String>>[pmPathCall, rmCall, cleanCall]);
       expect(rig.err.toString(), isNotEmpty);
     });
 
     test('is repeatable: a second run also exits 0', () async {
-      final rig = Rig();
+      final rig = Rig(handler: installed);
       expect(await rig.go(<String>['android', 'uninstall']), 0);
       expect(await rig.go(<String>['android', 'uninstall']), 0);
     });
 
-    test('adb non-zero (e.g. app not installed) exits 1', () async {
-      final rig = Rig(handler: (_) => failed());
+    test('a run-as failure other than "unknown package" exits 1', () async {
+      final rig = Rig(
+        handler: (call) => call.arguments.contains('run-as')
+            ? failed(1, 'run-as: package not debuggable: $kShellPackage')
+            : installed(call),
+      );
       expect(await rig.go(<String>['android', 'uninstall']), 1);
       expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('a package that is not installed: silent exit 0, no run-as call',
+        () async {
+      final rig = Rig(handler: (call) => isPmPath(call) ? failed(1, '') : ok());
+      expect(await rig.go(<String>['android', 'uninstall']), 0);
+      expect(rig.runnerArgs, <List<String>>[pmPathCall]);
+      expect(rig.err.toString(), isEmpty);
+      expect(rig.out.toString(), isEmpty);
+    });
+
+    for (final entry in <String, ProcessResult>{
+      'exit 0 and no output': ok(),
+      'exit 0 and blank output': ok('\n'),
+      'exit 0 without a package: line': ok('Error: something\n'),
+      'exit 1 with package: output': ProcessResult(0, 1, 'package:/x', ''),
+      'exit 1 and an error': ProcessResult(0, 1, '', 'error: no devices'),
+    }.entries) {
+      test('pm path with ${entry.key} counts as not installed', () async {
+        final rig = Rig(
+          handler: (call) => isPmPath(call) ? entry.value : ok(),
+        );
+        expect(await rig.go(<String>['android', 'uninstall']), 0);
+        expect(rig.runnerArgs, <List<String>>[pmPathCall]);
+        expect(rig.err.toString(), isEmpty);
+      });
+    }
+
+    test('a split install (several package: lines) counts as installed',
+        () async {
+      final rig = Rig(
+        handler: (call) => isPmPath(call)
+            ? ok(
+                'package:/data/app/x/base.apk\npackage:/data/app/x/split.apk\n')
+            : ok(),
+      );
+      expect(await rig.go(<String>['android', 'uninstall']), 0);
+      expect(rig.runnerArgs, <List<String>>[pmPathCall, rmCall, cleanCall]);
+    });
+
+    test('"unknown package" from run-as (a race) is success, silently',
+        () async {
+      final rig = Rig(
+        handler: (call) => call.arguments.contains('run-as')
+            ? failed(1, 'run-as: unknown package: $kShellPackage')
+            : installed(call),
+      );
+      expect(await rig.go(<String>['android', 'uninstall']), 0);
+      expect(rig.err.toString(), isEmpty);
+      expect(rig.runnerArgs.first, pmPathCall);
+    });
+
+    test('"unknown package" on the second run-as is success too', () async {
+      final rig = Rig(
+        handler: (call) => call.arguments.contains('-rf')
+            ? failed(1, 'run-as: unknown package: $kShellPackage')
+            : installed(call),
+      );
+      expect(await rig.go(<String>['android', 'uninstall']), 0);
+      expect(rig.err.toString(), isEmpty);
+    });
+
+    test('--serial prefixes the pm path call', () async {
+      final rig = Rig(handler: installed);
+      expect(
+        await rig.go(<String>['android', '--serial', 'emu-1', 'uninstall']),
+        0,
+      );
+      expect(rig.runnerArgs.first, <String>['-s', 'emu-1', ...pmPathCall]);
+    });
+
+    test('a missing adb is an error, not "not installed"', () async {
+      final rig = Rig(
+        handler: (call) => isPmPath(call)
+            ? throw ProcessException(call.executable, call.arguments, 'nope', 2)
+            : ok(),
+      );
+      expect(await rig.go(<String>['android', 'uninstall']), 1);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('adb uninstall is never called', () async {
+      final rig = Rig(handler: installed);
+      await rig.go(<String>['android', 'uninstall']);
+      expect(
+        rig.runnerArgs
+            .any((a) => a.contains('uninstall') && a.first != 'shell'),
+        isFalse,
+      );
     });
   });
 

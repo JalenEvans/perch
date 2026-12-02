@@ -67,9 +67,34 @@ List<String> stampCall({String versionName = currentName, String? serial}) =>
       serial: serial,
     );
 
-/// The kernel push flow, as run after any shell (re)install: push, mkdir, cp,
-/// staging cleanup, then the version stamp. [versionName] is the shell's
-/// versionName: the parsed one when it matched, else the freshly built one.
+/// The project id the generic shell keeps on the device is the id of the
+/// project dir (the cwd in these tests).
+final String cwdProjectId = projectId(Directory.current.path);
+
+/// Reads the project id left on the device (a missing/empty answer, as the
+/// default fake gives, means "no other project": no clear).
+List<String> catCall({String? serial}) => adbArgs(
+      <String>['shell', 'run-as', kShellPackage, 'cat', 'files/perch/project'],
+      serial: serial,
+    );
+
+/// Records which project the shell's app data belongs to.
+List<String> idWriteCall({String? serial}) => adbArgs(
+      <String>[
+        'shell',
+        'run-as',
+        kShellPackage,
+        'sh',
+        '-c',
+        "'echo $cwdProjectId > files/perch/project'",
+      ],
+      serial: serial,
+    );
+
+/// The kernel push flow, as run after any shell (re)install: read the project
+/// id, push, chmod, mkdir, cp, staging cleanup, the version stamp, then write
+/// the project id. [versionName] is the shell's versionName: the parsed one
+/// when it matched, else the freshly built one.
 List<List<String>> kernelFlow(
   Directory dir, {
   String? serial,
@@ -77,6 +102,7 @@ List<List<String>> kernelFlow(
 }) {
   final staging = stagingPath(hostPid);
   return <List<String>>[
+    catCall(serial: serial),
     adbArgs(<String>['push', '${dir.path}/kernel_blob.bin', staging],
         serial: serial),
     adbArgs(<String>['shell', 'chmod', 'a+r', staging], serial: serial),
@@ -97,6 +123,7 @@ List<List<String>> kernelFlow(
     ),
     adbArgs(<String>['shell', 'rm', '-f', staging], serial: serial),
     stampCall(versionName: versionName, serial: serial),
+    idWriteCall(serial: serial),
   ];
 }
 
@@ -561,9 +588,11 @@ void main() {
       final dir = await bundleDir();
 
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      // Everything up to and including the stamp; no project id after it.
+      final flow = kernelFlow(dir);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(),
-        ...kernelFlow(dir),
+        ...flow.sublist(0, flow.length - 1),
       ]);
       expect(rig.err.toString(), isNotEmpty);
     });
@@ -574,7 +603,8 @@ void main() {
       final dir = await bundleDir();
 
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
-      final stamp = rig.runnerArgs.last;
+      final stamp = rig.runnerArgs[rig.runnerArgs.length - 2];
+      expect(rig.runnerArgs.last, idWriteCall());
       expect(stamp, stampCall(versionName: rig.sdk.buildName));
       expect(stamp.last, isNot(contains('aaaaaaaaaaaa')));
     });
@@ -584,7 +614,7 @@ void main() {
       final dir = await bundleDir();
 
       await rig.go(<String>['android', 'install', dir.path]);
-      expect(rig.runnerArgs.last, <String>[
+      expect(rig.runnerArgs[rig.runnerArgs.length - 2], <String>[
         'shell',
         'run-as',
         'dev.perch.shell',

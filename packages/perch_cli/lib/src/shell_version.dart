@@ -52,8 +52,20 @@ class ShellBuildId {
 // A dotted version with an optional `-prerelease` (no further dashes), then
 // `-perch-`, exactly 12 lowercase hex characters, `-t` and exactly 8.
 final RegExp _buildId = RegExp(
-  r'^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)-perch-([0-9a-f]{12})-t([0-9a-f]{8})$',
+  '^($flutterVersionPattern)-perch-([0-9a-f]{12})-t([0-9a-f]{8})\$',
 );
+
+/// The Flutter versions a shell's versionName can carry (unanchored, no
+/// capture groups), as `flutter_tools` produces them: `3.50.0`, a beta
+/// `3.38.0-0.2.pre`, a dev build past a tag `3.39.0-1.0.pre-123`, and a
+/// hotfix build `3.38.1+hotfix.2.pre-5`.
+///
+/// Shared by the SDK check and [parseShellBuildId], so every accepted
+/// version round-trips: the build id's fixed-format tail
+/// (`-perch-<12 hex>-t<8 hex>`) is anchored at the end, so the greedy
+/// version part is exactly the version, even one with more hyphens.
+const String flutterVersionPattern =
+    r'\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)*(?:\+hotfix\.\d+\.pre-\d+)?';
 
 /// Parses a shell [versionName] such as `3.50.0-perch-371f77202a73-tf3757bee`.
 ///
@@ -66,5 +78,50 @@ ShellBuildId? parseShellBuildId(String versionName) {
     flutterVersion: match.group(1)!,
     engineRev12: match.group(2)!,
     templateHash: match.group(3)!,
+  );
+}
+
+/// What a project shell APK (`perch shell build --shell project`) was built
+/// from, as encoded in its version name:
+/// `<flutterVersion>-perch-<engineRev12>-p<fingerprint>`.
+class ProjectBuildId {
+  /// Creates a build id.
+  const ProjectBuildId({
+    required this.flutterVersion,
+    required this.engineRev12,
+    required this.fingerprint,
+  });
+
+  /// The Flutter framework version.
+  final String flutterVersion;
+
+  /// The first 12 hex characters of the engine revision.
+  final String engineRev12;
+
+  /// The 8-hex-digit native fingerprint of the project build.
+  final String fingerprint;
+
+  /// The version name that encodes this id.
+  String get versionName => '$flutterVersion-perch-$engineRev12-p$fingerprint';
+
+  @override
+  String toString() => 'ProjectBuildId($versionName)';
+}
+
+final RegExp _projectBuildId = RegExp(
+  '^($flutterVersionPattern)-perch-([0-9a-f]{12})-p([0-9a-f]{8})\$',
+);
+
+/// Parses a project shell [versionName] such as
+/// `3.50.0-perch-371f77202a73-p0a1b2c3d`.
+///
+/// Returns null for anything else, including generic shell names (`-t…`).
+ProjectBuildId? parseProjectBuildId(String versionName) {
+  final match = _projectBuildId.firstMatch(versionName);
+  if (match == null) return null;
+  return ProjectBuildId(
+    flutterVersion: match.group(1)!,
+    engineRev12: match.group(2)!,
+    fingerprint: match.group(3)!,
   );
 }

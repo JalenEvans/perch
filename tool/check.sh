@@ -76,6 +76,8 @@ for rel in packages/perch_protocol packages/perch_cli apps/perch_shell; do
   if [[ "$rel" == "packages/perch_cli" ]]; then
     step "$rel" "embedded shell template is up to date"
     "$DART" run tool/embed_shell.dart --check
+    step "$rel" "embedded loader template is up to date"
+    "$DART" run tool/embed_loader.dart --check
   fi
 
   if (( CHECK_FORMAT )); then
