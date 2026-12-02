@@ -1,0 +1,6 @@
+List of devices attached
+5ME0000000000001       device usb:18100224X product:rk3566_r model:rk3568_r device:rk3566_r transport_id:2067
+adb-R5CY0000000-AbCdEf._adb-tls-connect._tcp device product:pa2qsqw model:SM_S936U device:pa2q transport_id:2072
+emulator-5554          device product:sdk_gphone16k_arm64 model:sdk_gphone16k_arm64 device:emu64a16k transport_id:1155
+emulator-5556          device product:sdk_gphone_arm64 model:sdk_gphone_arm64 device:emulator_arm64 transport_id:2014
+

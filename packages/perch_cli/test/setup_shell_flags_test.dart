@@ -187,7 +187,7 @@ void main() {
         <String>['--shell', 'generic', '--serial', 'emu-1'],
       );
       expect(code, 0);
-      final add = rig.calls[1].arguments;
+      final add = rig.calls[2].arguments;
       expect(add.take(3).toList(), <String>['custom-devices', 'add', '--json']);
       expect(
         jsonDecode(add[3]),

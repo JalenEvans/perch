@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
@@ -51,6 +52,51 @@ Map<String, Object?> perchCustomDeviceJson({
   };
 }
 
+const Set<String> _dartVmNames = <String>{
+  'dart',
+  'dart.exe',
+  'dartaotruntime',
+  'dartaotruntime.exe',
+};
+
+/// The command the custom device should run perch with, given the running
+/// binary [resolvedExecutable]: `perch` when it is the Dart VM (`dart run`,
+/// `dart pub global run`, ...; basename `dart`/`dartaotruntime`, `.exe` on
+/// Windows, any case), otherwise the binary's own absolute path, so the
+/// device keeps working without perch on the Flutter tool's PATH.
+String defaultPerchCommand(
+  String resolvedExecutable, {
+  required String operatingSystem,
+}) {
+  final base = resolvedExecutable.split(RegExp(r'[/\\]')).last.toLowerCase();
+  return _dartVmNames.contains(base) ? 'perch' : resolvedExecutable;
+}
+
+/// Deletes an earlier `perch` custom device, if any. Flutter's "Couldn't
+/// find device with id" is fine; any other failure is reported (false).
+Future<bool> _deleteOldEntry(ProcessRunner runner, StringSink err) async {
+  const args = <String>['custom-devices', 'delete', '-d', 'perch'];
+  final ProcessResult result;
+  try {
+    result = await runner('flutter', args);
+  } on ProcessException catch (e) {
+    err.writeln(
+      'Could not run flutter: ${e.message}. '
+      'Make sure flutter is installed and on your PATH.',
+    );
+    return false;
+  }
+  if (result.exitCode == 0) return true;
+  final output = '${result.stdout}\n${result.stderr}';
+  if (output.contains("Couldn't find device with id")) return true;
+  err.writeln(
+    '`flutter ${args.join(' ')}` failed with exit code ${result.exitCode}.',
+  );
+  final text = output.trim();
+  if (text.isNotEmpty) err.writeln(text);
+  return false;
+}
+
 /// Builds the parser for `perch setup`.
 ArgParser buildSetupParser() {
   final parser = ArgParser()
@@ -63,8 +109,8 @@ ArgParser buildSetupParser() {
     ..addOption(
       'perch-command',
       help: 'The perch executable the Flutter tool should run (one path; '
-          'not split on spaces).',
-      defaultsTo: 'perch',
+          'not split on spaces). Default: this perch binary, or `perch` '
+          'when running under the Dart VM.',
     );
   addShellOptions(parser);
   return parser;
@@ -89,6 +135,8 @@ Future<int> runSetup(
   required ProcessRunner runner,
   required StringSink out,
   required StringSink err,
+  required String resolvedExecutable,
+  required String os,
 }) async {
   if (results.rest.isNotEmpty) {
     throw UsageException(
@@ -97,7 +145,11 @@ Future<int> runSetup(
     );
   }
   // One element, never split: it is usually a path, which may hold spaces.
-  final perchCommand = <String>[(results['perch-command'] as String).trim()];
+  final explicit = results['perch-command'] as String?;
+  final perchCommand = <String>[
+    explicit?.trim() ??
+        defaultPerchCommand(resolvedExecutable, operatingSystem: os),
+  ];
   if (perchCommand.single.isEmpty) {
     throw UsageException(
       '--perch-command must not be empty.',
@@ -127,6 +179,8 @@ Future<int> runSetup(
       null) {
     return exitProblem;
   }
+  // Replace any earlier entry: `add` refuses an id that already exists.
+  if (!await _deleteOldEntry(runner, err)) return exitProblem;
   if (await runChecked(
         runner,
         err,

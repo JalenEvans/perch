@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
@@ -29,13 +30,24 @@ typedef BuildRunner = Future<ProcessResult> Function(
   Map<String, String>? environment,
 });
 
+/// Starts a build tool (`flutter build apk`) whose output is streamed live,
+/// for `perch prepare`. Injected into `run` so tests can fake it.
+typedef BuildStarter = Future<Process> Function(
+  String executable,
+  List<String> arguments, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+});
+
 /// Everything the shell build and the install version check need from the
 /// host. Internal; built once per `run`.
 class ShellHost {
   /// Creates the host context.
   ///
   /// [loadShellTemplate] is only called when a shell is actually built.
-  const ShellHost({
+  ShellHost({
+    this.buildStarter,
+    this.terminate,
     required this.runner,
     required this.buildRunner,
     required this.environment,
@@ -54,6 +66,20 @@ class ShellHost {
     required Map<String, String> Function() loadLoaderTemplate,
   })  : _loadShellTemplate = loadShellTemplate,
         _loadLoaderTemplate = loadLoaderTemplate;
+
+  /// Starts the streamed `flutter build apk` of `perch prepare`.
+  final BuildStarter? buildStarter;
+
+  /// Completes when perch is asked to stop (SIGINT/SIGTERM).
+  final Future<void>? terminate;
+
+  /// Whether `flutter build apk` streams its output live through
+  /// [buildStarter] (and can be cancelled via [terminate]), as for
+  /// `perch prepare`; otherwise it runs through [buildRunner].
+  bool streamBuilds = false;
+
+  /// Set when a streamed build was cancelled by [terminate].
+  bool cancelled = false;
 
   /// The Flutter project perch works for (plugins, manifest, sources);
   /// `shell build --project` overrides it.
@@ -201,7 +227,12 @@ class GenericShellPlan {
     required this.projectDir,
     this.projectManifest,
     this.projectLock,
+    this.skippedManifestEntries = const <String>[],
   });
+
+  /// The project's manifest entries left out of the shell's manifest
+  /// (`projectOnlyManifestEntries`), warned about when a build runs.
+  final List<String> skippedManifestEntries;
 
   /// The shell template.
   final ShellTemplate template;
@@ -247,15 +278,11 @@ GenericShellPlan? planGenericShell(
   );
   if (additions == null) return null;
   // Entries only the project's own app can resolve are left out of the
-  // shell's manifest; say which.
+  // shell's manifest; a build says which.
   final manifestText = manifest.text;
-  if (manifestText != null) {
-    for (final entry in projectOnlyManifestEntries(manifestText)) {
-      host.err.writeln(
-        'Skipping $entry: references a project resource/placeholder',
-      );
-    }
-  }
+  final skipped = manifestText == null
+      ? const <String>[]
+      : projectOnlyManifestEntries(manifestText);
 
   String? lock;
   final projectLock = plugins.lock;
@@ -280,6 +307,7 @@ GenericShellPlan? planGenericShell(
     projectDir: projectDir,
     projectManifest: manifest.text,
     projectLock: lock,
+    skippedManifestEntries: skipped,
   );
 }
 
@@ -596,6 +624,11 @@ Future<String?> _buildShell(
     'Building the Perch shell for Flutter ${sdk.version} (engine $rev12). '
     'This takes a few minutes the first time...',
   );
+  for (final entry in plan.skippedManifestEntries) {
+    host.err.writeln(
+      'Skipping $entry: references a project resource/placeholder',
+    );
+  }
 
   if (!await _flutter(
     host,
@@ -634,9 +667,9 @@ Future<String?> _buildShell(
   }
 
   final buildName = shellBuildName(sdk, plan.key);
-  if (!await _flutter(
+  if (!await runBuildApk(
     host,
-    flutter,
+    sdk.root,
     <String>['build', 'apk', '--debug', '--build-name=$buildName'],
     workingDirectory: dir,
     environment: env,
@@ -671,23 +704,99 @@ Future<String?> _buildShell(
   return apk;
 }
 
-/// Runs one flutter command through the host's build runner. Returns false
-/// after writing a message (with the tool's output) when it can't run or
-/// exits non-zero.
-Future<bool> runFlutterStep(
+/// Runs `flutter build apk <arguments...>` (the [arguments] include `build
+/// apk`) for the SDK at [sdkRoot]: streamed live when the host
+/// [ShellHost.streamBuilds], else captured through the build runner.
+/// Returns false after a message on failure (or cancellation).
+Future<bool> runBuildApk(
   ShellHost host,
-  String flutter,
+  String sdkRoot,
   List<String> arguments, {
-  String? workingDirectory,
+  required String workingDirectory,
   required Map<String, String> environment,
-}) =>
-    _flutter(
+}) {
+  final starter = host.buildStarter;
+  if (host.streamBuilds && starter != null) {
+    return _streamFlutter(
       host,
+      starter,
+      sdkRoot,
+      arguments,
+      workingDirectory: workingDirectory,
+      environment: environment,
+    );
+  }
+  return _flutter(
+    host,
+    host.flutterExecutable(sdkRoot),
+    arguments,
+    workingDirectory: workingDirectory,
+    environment: environment,
+  );
+}
+
+/// Starts [sdkRoot]'s own `flutter` (`bin/flutter`, `bin\flutter.bat` on
+/// Windows, as the captured build uses) with [arguments] through [starter],
+/// forwarding its stdout to `out` and its stderr to `err` line by line
+/// while it runs.
+///
+/// When [ShellHost.terminate] completes first, the build is killed, the
+/// host is marked [ShellHost.cancelled] and false is returned.
+Future<bool> _streamFlutter(
+  ShellHost host,
+  BuildStarter starter,
+  String sdkRoot,
+  List<String> arguments, {
+  required String workingDirectory,
+  required Map<String, String> environment,
+}) async {
+  final flutter = host.flutterExecutable(sdkRoot);
+  final command = 'flutter ${arguments.take(2).join(' ')}';
+
+  final Process process;
+  try {
+    process = await starter(
       flutter,
       arguments,
       workingDirectory: workingDirectory,
       environment: environment,
     );
+  } on ProcessException catch (e) {
+    host.err.writeln('Could not run $flutter: ${e.message}.');
+    return false;
+  }
+
+  Future<void> forward(Stream<List<int>> stream, StringSink sink) => stream
+      .transform(const Utf8Decoder(allowMalformed: true))
+      .transform(const LineSplitter())
+      .listen(sink.writeln)
+      .asFuture<void>()
+      .catchError((Object _) {});
+  final forwarded = Future.wait<void>(<Future<void>>[
+    forward(process.stdout, host.out),
+    forward(process.stderr, host.err),
+  ]);
+
+  final stop = host.terminate;
+  final code = await Future.any<int?>(<Future<int?>>[
+    process.exitCode.then<int?>((c) => c),
+    if (stop != null) stop.then<int?>((_) => null),
+  ]);
+  if (code == null) {
+    host.cancelled = true;
+    process.kill();
+    await process.exitCode;
+    await forwarded;
+    host.err.writeln('Cancelled: `$command` was stopped.');
+    return false;
+  }
+  await forwarded;
+  if (code != 0) {
+    host.err.writeln('`$command` failed with exit code $code.');
+    return false;
+  }
+  return true;
+}
 
 Future<bool> _flutter(
   ShellHost host,
@@ -813,7 +922,11 @@ String? _prepareProject(
 }
 
 /// Builds the parser for `perch shell ...`.
-ArgParser buildShellParser() {
+ArgParser buildShellParser() =>
+    ArgParser()..addCommand('build', buildShellBuildParser());
+
+/// The options of `perch shell build` (and `perch prepare`).
+ArgParser buildShellBuildParser() {
   final build = ArgParser()
     ..addOption(
       'flutter-root',
@@ -829,7 +942,40 @@ ArgParser buildShellParser() {
           'current directory).',
     );
   addShellOptions(build);
-  return ArgParser()..addCommand('build', build);
+  return build;
+}
+
+/// Usage text for `perch prepare`.
+String prepareUsage(ArgParser parser) => '''
+Usage: perch prepare [--flutter-root <dir>] [--java-home <dir>]
+                     [--project <dir>] [--shell generic|project|auto]
+                     [--flavor <name>]
+
+Like `perch shell build`, with the Gradle build's output shown live: builds
+(or reuses) the shell APK for the project ahead of `flutter run`, and prints
+its path last. Ctrl-C stops the build (exit 130).
+
+Options:
+${parser.usage}''';
+
+/// Runs `perch prepare` with already-parsed [results].
+///
+/// Throws [UsageException] for bad usage before doing anything.
+Future<int> runPrepare(
+  ArgResults results, {
+  required ArgParser parser,
+  required ShellHost host,
+}) async {
+  final usage = prepareUsage(parser);
+  if (results.rest.isNotEmpty) {
+    throw UsageException(
+      'prepare takes no arguments, got "${results.rest.join(' ')}".',
+      usage,
+    );
+  }
+  host.streamBuilds = true;
+  final code = await _buildForProject(results, usage: usage, host: host);
+  return host.cancelled ? exitCancelled : code;
 }
 
 /// Usage text for `perch shell`.
@@ -869,7 +1015,16 @@ Future<int> runShell(
       usage,
     );
   }
+  return _buildForProject(command, usage: usage, host: host);
+}
 
+/// The shared body of `shell build` and `prepare`: picks the shell for the
+/// project and builds (or reuses) it, printing the APK path last.
+Future<int> _buildForProject(
+  ArgResults command, {
+  required String usage,
+  required ShellHost host,
+}) async {
   final flavor = flavorOption(command, usage);
   final preference = shellOption(command);
   final projectDir = trimTrailingSeparators(

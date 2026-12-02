@@ -5,7 +5,8 @@ import 'package:perch_cli/perch_cli.dart';
 
 Future<void> main(List<String> arguments) async {
   // Only the long-running commands handle SIGINT/SIGTERM themselves (to kill
-  // logcat or remove the forward). Everything else keeps the default signal
+  // logcat or the streamed build, or remove the forward). Everything else
+  // keeps the default signal
   // behavior, so Ctrl-C and the Flutter tool's SIGTERM still kill it.
   final signals = <StreamSubscription<ProcessSignal>>[];
   Completer<void>? terminate;
@@ -48,11 +49,36 @@ Future<void> main(List<String> arguments) async {
         environment: environment,
         runInShell: _needsShell(executable),
       ),
+      // `perch prepare` streams its Gradle build live.
+      buildStarter: (
+        String executable,
+        List<String> args, {
+        String? workingDirectory,
+        Map<String, String>? environment,
+      }) =>
+          Process.start(
+        executable,
+        args,
+        workingDirectory: workingDirectory,
+        environment: environment,
+        runInShell: _needsShell(executable),
+      ),
       out: stdout,
       err: stderr,
       operatingSystem: Platform.operatingSystem,
       environment: Platform.environment,
       terminate: terminate?.future,
+      resolvedExecutable: Platform.resolvedExecutable,
+      readFile: (String path) {
+        try {
+          final file = File(path);
+          return file.existsSync() ? file.readAsStringSync() : null;
+        } on FileSystemException {
+          return null;
+        }
+      },
+      fileExists: (String path) =>
+          FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound,
     );
   } finally {
     // Stop watching signals so the VM can exit, and flush buffered output.

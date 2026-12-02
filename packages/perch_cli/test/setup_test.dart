@@ -223,25 +223,31 @@ void main() {
         r'C:\Program Files\Perch\perch.exe',
       ]);
       expect(
-        jsonDecode(rig.calls[1].arguments[3]),
+        jsonDecode(rig.calls[2].arguments[3]),
         perchCustomDeviceJson(
           perchCommand: <String>[r'C:\Program Files\Perch\perch.exe'],
         ),
       );
     });
 
-    test('enables custom devices then adds the entry via --json', () async {
+    test('enables custom devices, deletes any old entry, then adds via --json',
+        () async {
       final rig = Rig();
       expect(await rig.go(<String>['setup']), 0);
 
-      expect(rig.calls, hasLength(2));
+      expect(rig.calls, hasLength(3));
       expect(rig.calls[0].executable, 'flutter');
       expect(
         rig.calls[0].arguments,
         <String>['config', '--enable-custom-devices'],
       );
       expect(rig.calls[1].executable, 'flutter');
-      final add = rig.calls[1].arguments;
+      expect(
+        rig.calls[1].arguments,
+        <String>['custom-devices', 'delete', '-d', 'perch'],
+      );
+      expect(rig.calls[2].executable, 'flutter');
+      final add = rig.calls[2].arguments;
       expect(add, hasLength(4));
       expect(add.take(3).toList(), <String>['custom-devices', 'add', '--json']);
       expect(jsonDecode(add[3]), perchCustomDeviceJson());
@@ -257,7 +263,7 @@ void main() {
         '/opt/bin/perch',
       ]);
       expect(
-        jsonDecode(rig.calls[1].arguments[3]),
+        jsonDecode(rig.calls[2].arguments[3]),
         perchCustomDeviceJson(
           perchCommand: <String>['/opt/bin/perch'],
           serial: 'emu-1',
@@ -273,7 +279,7 @@ void main() {
 
     test('exits 1 when custom-devices add fails', () async {
       final rig = Rig(
-        handler: (call) => call.arguments.contains('custom-devices')
+        handler: (call) => call.arguments.contains('add')
             ? failed()
             : ProcessResult(0, 0, '', ''),
       );

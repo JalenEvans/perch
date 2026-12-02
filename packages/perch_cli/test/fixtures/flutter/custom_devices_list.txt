@@ -1,0 +1,2 @@
+List of custom devices in "/Users/jalenevans/.config/custom_devices.json":
+  id: perch, label: Perch Dev Client (Android), enabled: true

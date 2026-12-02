@@ -25,6 +25,9 @@ const int exitProblem = 1;
 /// Bad command-line usage.
 const int exitUsage = 64;
 
+/// Stopped by a termination signal (128 + SIGINT).
+const int exitCancelled = 130;
+
 /// Runs [executable] through [runner] and returns the result if it exited 0.
 ///
 /// Otherwise writes a clear message to [err] and returns null. Never throws

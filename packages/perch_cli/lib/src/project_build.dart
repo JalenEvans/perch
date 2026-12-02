@@ -105,12 +105,18 @@ ProjectShellPlan? planProjectShell(
   if (deferred != null) {
     host.err
       ..writeln(
-        'Play Store deferred components (${deferred.symbol} in '
-        '$projectDir/${deferred.path}) are not supported with the project '
-        'shell: they replace the Flutter loader set-up the Perch loader hooks '
-        'into.',
+        'The project uses a custom Flutter loader set-up (deferred components '
+        'or FlutterInjector.setInstance): ${deferred.symbol} in '
+        '$projectDir/${deferred.path}.',
       )
-      ..writeln('Run the project with a normal `flutter run` instead.');
+      ..writeln(
+        'That is not supported with the project shell, whose Perch loader '
+        "needs Flutter's default loader set-up.",
+      )
+      ..writeln(
+        'Use the generic shell instead (--shell generic) if the app runs '
+        'without that set-up, or a normal `flutter run`.',
+      );
     return null;
   }
 
@@ -308,9 +314,9 @@ Future<String?> _buildProjectShell(
       ? <String, String>{...host.environment, 'FLUTTER_ALREADY_LOCKED': 'true'}
       : host.environment;
   final flavor = plan.flavor;
-  if (!await runFlutterStep(
+  if (!await runBuildApk(
     host,
-    host.flutterExecutable(sdk.root),
+    sdk.root,
     <String>[
       'build',
       'apk',

@@ -13,6 +13,11 @@ void main() {
       // A serial that is named like a subcommand is still just a value.
       <String>['android', '--serial', 'run', 'run'],
       <String>['android', '--serial=forward', 'forward', '1', '2'],
+      // `perch prepare` streams a long build and handles Ctrl-C itself.
+      <String>['prepare'],
+      <String>['prepare', '--project', '/work/app'],
+      <String>['prepare', '--shell', 'project', '--flavor', 'dev'],
+      <String>['prepare', '--shell=project'],
     ];
     for (final args in longRunning) {
       test('$args is long running', () {
@@ -21,6 +26,12 @@ void main() {
     }
 
     final shortLived = <List<String>>[
+      // Look-alikes of `prepare`, and the other build command.
+      <String>['prepared'],
+      <String>['prepare-shell'],
+      <String>['shell', 'build'],
+      <String>['shell', 'prepare'],
+      <String>['android', 'prepare'],
       <String>['android', 'ping'],
       <String>['android', 'install', '/tmp/bundle'],
       <String>['android', 'uninstall'],

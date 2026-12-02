@@ -34,15 +34,16 @@ String? _androidAttr(XmlElement e, String name) =>
     e.getAttribute('android:$name');
 
 /// Whether [e] (or anything inside it) has an attribute value that refers to
-/// a project resource (`@type/name`, but not the framework's `@android:`) or
-/// a manifest placeholder (`${...}`): things only the project's own app has.
+/// a project resource (`@type/name`, `@+id/name` or a theme attribute
+/// `?attr/name`, but not the framework's `@android:` nor the `@null` and
+/// `@empty` constants) or a manifest placeholder (`${...}`): things only the
+/// project's own app has.
 bool _refersToProject(XmlElement e) {
   for (final a in e.attributes) {
     final v = a.value;
-    if ((v.startsWith('@') && !v.startsWith('@android:')) ||
-        v.contains(r'${')) {
-      return true;
-    }
+    if (v.contains(r'${')) return true;
+    if (v == '@null' || v == '@empty' || v.startsWith('@android:')) continue;
+    if (v.startsWith('@') || v.startsWith('?')) return true;
   }
   return e.childElements.any(_refersToProject);
 }

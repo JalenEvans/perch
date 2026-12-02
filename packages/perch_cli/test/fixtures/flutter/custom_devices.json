@@ -1,0 +1,54 @@
+{
+  "custom-devices": [
+    {
+      "id": "perch",
+      "label": "Perch Dev Client (Android)",
+      "sdkNameAndVersion": "Perch",
+      "platform": "linux-arm64",
+      "enabled": true,
+      "ping": [
+        "/tmp/perch-test/perch",
+        "android",
+        "--serial",
+        "emulator-5556",
+        "ping"
+      ],
+      "pingSuccessRegex": null,
+      "postBuild": null,
+      "install": [
+        "/tmp/perch-test/perch",
+        "android",
+        "--serial",
+        "emulator-5556",
+        "install",
+        "${localPath}"
+      ],
+      "uninstall": [
+        "/tmp/perch-test/perch",
+        "android",
+        "--serial",
+        "emulator-5556",
+        "uninstall"
+      ],
+      "runDebug": [
+        "/tmp/perch-test/perch",
+        "android",
+        "--serial",
+        "emulator-5556",
+        "run"
+      ],
+      "forwardPort": [
+        "/tmp/perch-test/perch",
+        "android",
+        "--serial",
+        "emulator-5556",
+        "forward",
+        "${hostPort}",
+        "${devicePort}"
+      ],
+      "forwardPortSuccessRegex": "perch: forwarding ready",
+      "screenshot": null,
+      "readLogs": null
+    }
+  ]
+}

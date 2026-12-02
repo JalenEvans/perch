@@ -58,12 +58,14 @@ List<String> adbArgs(List<String> args, {String? serial}) =>
 const List<String> _androidOptions = <String>['serial', 'shell', 'flavor'];
 
 /// Whether [args] (the full `perch` command line) is a long-running command:
+/// `prepare ...`, or
 /// `android [--serial <id>] [--shell <s>] [--flavor <f>] run|forward ...`.
 ///
 /// Such commands handle SIGINT/SIGTERM themselves to clean up; everything
 /// else keeps the default signal behavior. An option value that is named
 /// like a subcommand is still just the value.
 bool isLongRunningCommand(List<String> args) {
+  if (args.isNotEmpty && args.first == 'prepare') return true;
   if (args.isEmpty || args.first != 'android') return false;
   var i = 1;
   while (i < args.length) {
