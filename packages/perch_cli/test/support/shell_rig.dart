@@ -292,6 +292,8 @@ class ShellRig {
 
   /// Run inside the faked `flutter create` / `pub get` once they succeed, so a
   /// test can request termination "between steps".
+  void Function()? onCreateStart;
+  void Function()? onPubGetStart;
   void Function()? afterCreate;
   void Function()? afterPubGet;
 
@@ -310,6 +312,7 @@ class ShellRig {
       ),
     );
     if (arguments.first == 'create') {
+      onCreateStart?.call();
       staleExistedAtCreate = File('$buildDir/stale.txt').existsSync();
       lockAtCreate = _readLock();
       if (createThrows) {
@@ -321,6 +324,7 @@ class ShellRig {
       return ok();
     }
     if (arguments.first == 'pub') {
+      onPubGetStart?.call();
       if (pubGetThrows) {
         throw ProcessException(executable, arguments, 'cannot run', 2);
       }

@@ -9,7 +9,15 @@ import 'shell_rig.dart';
 
 /// A `flutter build apk` process the test drives by hand.
 class FakeBuildProcess implements Process {
-  FakeBuildProcess({this.onExit, this.ignoreSigint = false});
+  FakeBuildProcess({
+    this.onExit,
+    this.ignoreSigint = false,
+    this.holdStreams = false,
+  });
+
+  /// Leave stdout/stderr open when the process exits (a grandchild still
+  /// holds the pipes).
+  final bool holdStreams;
 
   /// Every signal sent with [kill], in order.
   final List<ProcessSignal> signals = <ProcessSignal>[];
@@ -30,8 +38,10 @@ class FakeBuildProcess implements Process {
   Future<void> finish(int code) async {
     if (_exit.isCompleted) return;
     onExit?.call(code);
-    unawaited(_stdout.close());
-    unawaited(_stderr.close());
+    if (!holdStreams) {
+      unawaited(_stdout.close());
+      unawaited(_stderr.close());
+    }
     _exit.complete(code);
   }
 
@@ -75,9 +85,11 @@ class StreamingBuild {
     this.autoExit,
     this.script = const <String>[],
     this.ignoreSigint = false,
+    this.holdStreams = false,
   });
 
   final bool ignoreSigint;
+  final bool holdStreams;
 
   final ShellRig rig;
 
@@ -118,6 +130,7 @@ class StreamingBuild {
         stampAtStart = File('$cwd/.perch-complete').existsSync();
         final process = FakeBuildProcess(
           ignoreSigint: ignoreSigint,
+          holdStreams: holdStreams,
           onExit: (code) {
             if (code != 0 || !writeApk) return;
             final at = arguments.indexOf('--flavor');
@@ -151,6 +164,7 @@ extension PrepareRigGo on ShellRig {
     required StreamingBuild build,
     Future<void>? terminate,
     Duration? cancelGracePeriod,
+    Duration? outputDrainTimeout,
     DateTime Function()? clock,
     Duration? lockTimeout,
     Map<String, String>? env,
@@ -174,6 +188,7 @@ extension PrepareRigGo on ShellRig {
       clock: clock,
       terminate: terminate,
       cancelGracePeriod: cancelGracePeriod,
+      outputDrainTimeout: outputDrainTimeout,
     ).timeout(const Duration(seconds: 20));
   }
 }

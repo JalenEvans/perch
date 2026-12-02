@@ -124,6 +124,7 @@ const Duration _defaultLockTimeout = Duration(minutes: 15);
 const Duration _defaultLockHeartbeatInterval = Duration(seconds: 30);
 const Duration _defaultLockStaleAfter = Duration(minutes: 2);
 const Duration _defaultCancelGracePeriod = Duration(seconds: 10);
+const Duration _defaultOutputDrainTimeout = Duration(seconds: 2);
 const Duration _defaultDoctorTimeout = Duration(seconds: 30);
 
 /// Runs the `perch` CLI with [args] and returns the process exit code.
@@ -165,7 +166,10 @@ const Duration _defaultDoctorTimeout = Duration(seconds: 30);
 /// [Process.start]) to stream the output live. [terminate] cancels a build
 /// (exit 130): while waiting on the cache lock, between steps, or by
 /// sending the streamed build SIGINT and, after [cancelGracePeriod] (10
-/// seconds), SIGKILL. `doctor` gives each command [doctorTimeout] (30
+/// seconds), SIGKILL; its output is then forwarded for at most
+/// [outputDrainTimeout] (2 seconds). A captured step (`flutter create`,
+/// `pub get`) that fails after termination was requested counts as
+/// cancelled, not failed. `doctor` gives each command [doctorTimeout] (30
 /// seconds) before reporting it as hanging. `setup` derives the default
 /// perch command from
 /// [resolvedExecutable] (default: [Platform.resolvedExecutable]). `doctor`
@@ -200,6 +204,7 @@ Future<int> run(
   bool Function(String path)? fileExists,
   Duration? cancelGracePeriod,
   Duration? doctorTimeout,
+  Duration? outputDrainTimeout,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -220,6 +225,7 @@ Future<int> run(
     buildStarter: buildStarter ?? _processStartBuild,
     terminate: terminate,
     cancelGracePeriod: cancelGracePeriod ?? _defaultCancelGracePeriod,
+    outputDrainTimeout: outputDrainTimeout ?? _defaultOutputDrainTimeout,
     runner: runner,
     buildRunner: buildRunner ?? _processRunBuild,
     environment: env,

@@ -192,7 +192,7 @@ Future<int> runSetup(
       null) {
     return exitProblem;
   }
-  // Replace any earlier entries: `add` refuses an id that already exists.
+  // `add` appends, so remove every earlier entry first.
   final deleted = await _deleteOldEntries(runner, err);
   if (deleted == null) return exitProblem;
   if (await runChecked(

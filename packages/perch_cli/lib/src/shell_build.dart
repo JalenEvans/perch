@@ -66,6 +66,7 @@ class ShellHost {
     required this.projectDir,
     required Map<String, String> Function() loadLoaderTemplate,
     this.cancelGracePeriod = const Duration(seconds: 10),
+    this.outputDrainTimeout = const Duration(seconds: 2),
   })  : _loadShellTemplate = loadShellTemplate,
         _loadLoaderTemplate = loadLoaderTemplate {
     final stop = terminate;
@@ -88,6 +89,11 @@ class ShellHost {
 
   /// How long a streamed build gets to stop after SIGINT before SIGKILL.
   final Duration cancelGracePeriod;
+
+  /// How long a cancelled streamed build's output is still forwarded after
+  /// it was stopped, before perch stops listening (the pipes may be held
+  /// open by its children).
+  final Duration outputDrainTimeout;
 
   bool _terminated = false;
 
@@ -796,12 +802,16 @@ Future<bool> _streamFlutter(
     return false;
   }
 
-  Future<void> forward(Stream<List<int>> stream, StringSink sink) => stream
-      .transform(const Utf8Decoder(allowMalformed: true))
-      .transform(const LineSplitter())
-      .listen(sink.writeln)
-      .asFuture<void>()
-      .catchError((Object _) {});
+  final subscriptions = <StreamSubscription<String>>[];
+  Future<void> forward(Stream<List<int>> stream, StringSink sink) {
+    final subscription = stream
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(sink.writeln);
+    subscriptions.add(subscription);
+    return subscription.asFuture<void>().catchError((Object _) {});
+  }
+
   final forwarded = Future.wait<void>(<Future<void>>[
     forward(process.stdout, host.out),
     forward(process.stderr, host.err),
@@ -826,7 +836,17 @@ Future<bool> _streamFlutter(
       process.kill(ProcessSignal.sigkill);
       await process.exitCode;
     }
-    await forwarded;
+    // A grandchild (a Gradle daemon, say) can keep the pipes open after the
+    // kill: forward what arrives for a little while, then stop listening.
+    await forwarded.timeout(
+      host.outputDrainTimeout,
+      onTimeout: () async {
+        for (final subscription in subscriptions) {
+          await subscription.cancel();
+        }
+        return <void>[];
+      },
+    );
     host.err.writeln('Cancelled: `$command` was stopped.');
     return false;
   }
@@ -855,10 +875,14 @@ Future<bool> _flutter(
       environment: environment,
     );
   } on ProcessException catch (e) {
+    // Stopped on purpose (Ctrl-C reaches the whole process group): report
+    // the cancellation, not a failure.
+    if (host.stopIfTerminated()) return false;
     host.err.writeln('Could not run $flutter: ${e.message}.');
     return false;
   }
   if (result.exitCode != 0) {
+    if (host.stopIfTerminated()) return false;
     host.err.writeln('`$command` failed with exit code ${result.exitCode}.');
     for (final stream in <Object?>[result.stdout, result.stderr]) {
       final text = '$stream'.trim();

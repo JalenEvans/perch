@@ -301,4 +301,127 @@ void main() {
       expect(build.processes.single.signals, isEmpty);
     });
   });
+
+  group('output that never closes after the kill', () {
+    for (final entry in commands.entries) {
+      test('${entry.key}: still exits 130 promptly, lock released', () async {
+        final rig = await ShellRig.create();
+        final build = StreamingBuild(
+          rig,
+          ignoreSigint: true,
+          holdStreams: true,
+        );
+        final stop = Completer<void>();
+        final watch = Stopwatch()..start();
+        final done = rig.goPrepare(
+          entry.value,
+          projectDir: makeProject().path,
+          build: build,
+          terminate: stop.future,
+          cancelGracePeriod: const Duration(milliseconds: 100),
+          outputDrainTimeout: const Duration(milliseconds: 100),
+        );
+        await eventually(() => build.processes.isNotEmpty);
+        stop.complete();
+
+        expect(await done, 130);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 3)));
+        expect(build.processes.single.signals, <ProcessSignal>[
+          ProcessSignal.sigint,
+          ProcessSignal.sigkill,
+        ]);
+        expect(File(rig.lockPath).existsSync(), isFalse);
+        expect(rig.stampExists, isFalse);
+      });
+    }
+  });
+
+  group('a Ctrl-C that also fails the captured step', () {
+    for (final entry in commands.entries) {
+      test('${entry.key}: flutter create fails + terminate: 130, cancelled',
+          () async {
+        final project = makeProject();
+        final rig = await rigFor(project);
+        final build = StreamingBuild(rig, autoExit: 0);
+        final stop = Completer<void>.sync();
+        rig.createExit = 130;
+        rig.onCreateStart = stop.complete;
+
+        final code = await rig.goPrepare(
+          entry.value,
+          projectDir: project.path,
+          build: build,
+          terminate: stop.future,
+        );
+
+        expect(code, 130);
+        expect(rig.err.toString(), contains('Cancelled'));
+        expect(rig.err.toString(), isNot(contains('failed with exit code')));
+        expect(build.starts, isEmpty);
+        expect(File(rig.lockPath).existsSync(), isFalse);
+        expect(rig.stampExists, isFalse);
+      });
+
+      test('${entry.key}: pub get fails + terminate: 130, cancelled', () async {
+        final project = makeProject(const ProjectSpec(plugins: true));
+        final rig = await rigFor(project);
+        final build = StreamingBuild(rig, autoExit: 0);
+        final stop = Completer<void>.sync();
+        rig.pubGetExit = 1;
+        rig.onPubGetStart = stop.complete;
+
+        final code = await rig.goPrepare(
+          entry.value,
+          projectDir: project.path,
+          build: build,
+          terminate: stop.future,
+        );
+
+        expect(code, 130);
+        expect(rig.err.toString(), contains('Cancelled'));
+        expect(rig.err.toString(), isNot(contains('failed with exit code')));
+        expect(rig.builds.map((c) => c.arguments.first), <String>[
+          'create',
+          'pub',
+        ]);
+        expect(build.starts, isEmpty);
+        expect(File(rig.lockPath).existsSync(), isFalse);
+        expect(rig.stampExists, isFalse);
+      });
+    }
+
+    test('without terminate a failing create is still exit 1 with the error',
+        () async {
+      final project = makeProject();
+      final rig = await rigFor(project);
+      final build = StreamingBuild(rig, autoExit: 0);
+      rig.createExit = 1;
+
+      final code = await rig.goPrepare(
+        commands['prepare']!,
+        projectDir: project.path,
+        build: build,
+      );
+
+      expect(code, 1);
+      expect(rig.err.toString(), contains('failed with exit code 1'));
+      expect(rig.err.toString(), isNot(contains('Cancelled')));
+    });
+
+    test('without terminate a failing pub get is still exit 1', () async {
+      final project = makeProject(const ProjectSpec(plugins: true));
+      final rig = await rigFor(project);
+      final build = StreamingBuild(rig, autoExit: 0);
+      rig.pubGetExit = 1;
+
+      final code = await rig.goPrepare(
+        commands['prepare']!,
+        projectDir: project.path,
+        build: build,
+      );
+
+      expect(code, 1);
+      expect(rig.err.toString(), contains('failed with exit code 1'));
+    });
+  });
 }
