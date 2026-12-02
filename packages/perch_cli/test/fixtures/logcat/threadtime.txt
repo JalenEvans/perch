@@ -1,0 +1,7 @@
+12-01 17:02:35.977  6645  6645 I dev.perch.shel: Late-enabling -Xcheck:jni
+12-01 17:02:36.176  6645  6645 D NetworkSecurityConfig: No Network Security Config specified, using platform default
+12-01 17:02:36.177  6645  6645 D NetworkSecurityConfig: No Network Security Config specified, using platform default
+12-01 17:02:36.557  6645  6679 E flutter : [ERROR:flutter/impeller/toolkit/egl/egl.cc(56)] EGL Error: Success (12288) in ../../../flutter/impeller/toolkit/egl/display.cc:161
+12-01 17:02:36.557  6645  6679 E flutter : [ERROR:flutter/impeller/toolkit/egl/egl.cc(56)] EGL Error: Success (12288) in ../../../flutter/impeller/toolkit/egl/display.cc:161
+12-01 17:02:36.578  6645  6679 I flutter : [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using the Impeller rendering backend (OpenGLES).
+12-01 17:02:36.701  6645  6685 I flutter : The Dart VM service is listening on http://127.0.0.1:34395/z2kf0O0Vlvg=/

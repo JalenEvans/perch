@@ -1,0 +1,702 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:perch_cli/perch_cli.dart';
+import 'package:test/test.dart';
+
+const String _vmLine = 'The Dart VM service is listening on';
+
+class Call {
+  Call(this.executable, this.arguments);
+  final String executable;
+  final List<String> arguments;
+
+  @override
+  String toString() => '$executable ${arguments.join(' ')}';
+}
+
+/// A hand-written [Process] whose stdout is driven by the test.
+class FakeProcess implements Process {
+  final StreamController<List<int>> _stdout = StreamController<List<int>>();
+  final Completer<int> _exit = Completer<int>();
+  bool killed = false;
+
+  void emit(String text) => _stdout.add(utf8.encode(text));
+
+  /// Makes the stdout stream emit an error event, as a broken pipe would.
+  void emitError(Object error) => _stdout.addError(error);
+
+  /// Ends the stream and the process, as if adb logcat exited by itself.
+  void finish([int code = 0]) {
+    unawaited(_stdout.close());
+    if (!_exit.isCompleted) _exit.complete(code);
+  }
+
+  @override
+  Stream<List<int>> get stdout => _stdout.stream;
+
+  @override
+  Stream<List<int>> get stderr => const Stream<List<int>>.empty();
+
+  @override
+  Future<int> get exitCode => _exit.future;
+
+  @override
+  int get pid => 4242;
+
+  @override
+  bool kill([ProcessSignal signal = ProcessSignal.sigterm]) {
+    killed = true;
+    finish(-15);
+    return true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+ProcessResult ok([String stdout = '']) => ProcessResult(0, 0, stdout, '');
+
+ProcessResult failed([int code = 1, String stderr = 'adb: error']) =>
+    ProcessResult(0, code, '', stderr);
+
+ProcessResult devices(String body) => ok('List of devices attached\n$body\n');
+
+const int kHostPid = 777;
+const String kShellPid = '4321';
+
+class Rig {
+  Rig({this.handler, List<String>? pidofOutputs})
+      : pidofOutputs = pidofOutputs ?? <String>['$kShellPid\n'];
+
+  /// Decides the result of a runner call; null means "use the default".
+  final ProcessResult? Function(Call call)? handler;
+
+  /// Successive stdout values returned by `adb shell pidof`; the last repeats.
+  final List<String> pidofOutputs;
+
+  final List<Call> calls = <Call>[];
+  final List<Call> starts = <Call>[];
+
+  /// How many runner calls had happened when the starter was invoked.
+  final List<int> runnerCallsAtStart = <int>[];
+  final FakeProcess process = FakeProcess();
+  final Completer<void> terminate = Completer<void>();
+  final StringBuffer out = StringBuffer();
+  final StringBuffer err = StringBuffer();
+  int pidofCalls = 0;
+
+  Future<ProcessResult> _runner(
+      String executable, List<String> arguments) async {
+    final call = Call(executable, arguments);
+    calls.add(call);
+    final h = handler;
+    final custom = h == null ? null : h(call);
+    if (custom != null) return custom;
+    if (call.arguments.contains('pidof')) {
+      final i = pidofCalls++;
+      final index = i < pidofOutputs.length ? i : pidofOutputs.length - 1;
+      return ok(pidofOutputs[index]);
+    }
+    return ok();
+  }
+
+  ProcessStarter get _starter =>
+      (String executable, List<String> arguments) async {
+        runnerCallsAtStart.add(calls.length);
+        starts.add(Call(executable, arguments));
+        return process;
+      };
+
+  Future<int> go(
+    List<String> args, {
+    Duration? bannerTimeout,
+    Duration pidPollInterval = const Duration(milliseconds: 1),
+    Duration pidTimeout = const Duration(seconds: 2),
+    int hostPid = kHostPid,
+  }) {
+    return run(
+      args,
+      runner: _runner,
+      out: out,
+      err: err,
+      operatingSystem: 'macos',
+      starter: _starter,
+      terminate: terminate.future,
+      bannerTimeout: bannerTimeout,
+      pidPollInterval: pidPollInterval,
+      pidTimeout: pidTimeout,
+      hostPid: hostPid,
+    ).timeout(const Duration(seconds: 5));
+  }
+
+  List<String> get outLines => const LineSplitter()
+      .convert(out.toString())
+      .where((l) => l.trim().isNotEmpty)
+      .toList();
+
+  List<List<String>> get runnerArgs => calls.map((c) => c.arguments).toList();
+}
+
+/// Waits in real time (1ms steps, 2s deadline) so timer-based lib behavior,
+/// such as pid polling, has a chance to run.
+Future<void> until(bool Function() condition) async {
+  final deadline = DateTime.now().add(const Duration(seconds: 2));
+  while (!condition()) {
+    if (DateTime.now().isAfter(deadline)) {
+      fail('condition was never met within 2s');
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+  }
+}
+
+Future<void> settle() async {
+  for (var i = 0; i < 20; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+Future<Directory> bundleDir({bool withKernel = true}) async {
+  final dir = await Directory.systemTemp.createTemp('perch_cli_test_');
+  addTearDown(() => dir.delete(recursive: true));
+  if (withKernel) {
+    File('${dir.path}/kernel_blob.bin').writeAsStringSync('kernel');
+  }
+  File('${dir.path}/vm_snapshot_data').writeAsStringSync('vm');
+  File('${dir.path}/isolate_snapshot_data').writeAsStringSync('isolate');
+  return dir;
+}
+
+List<String> fixtureLines(String name) => File('test/fixtures/logcat/$name')
+    .readAsLinesSync()
+    .where((l) => l.trim().isNotEmpty)
+    .toList();
+
+/// Starts `android run`, waits for logcat to start, and returns the future.
+Future<int> startRun(Rig rig, {Duration? bannerTimeout}) async {
+  final done = rig.go(<String>['android', 'run'], bannerTimeout: bannerTimeout);
+  await until(() => rig.starts.isNotEmpty);
+  return Future<int>.value(done);
+}
+
+void main() {
+  group('E19 staging path', () {
+    test('stagingPath embeds the host pid', () {
+      expect(stagingPath(777), '/data/local/tmp/perch_kernel_blob_777.bin');
+      expect(stagingPath(1), '/data/local/tmp/perch_kernel_blob_1.bin');
+      expect(stagingPath(1), isNot(stagingPath(2)));
+    });
+  });
+
+  group('install (staged via /data/local/tmp)', () {
+    final staging = stagingPath(kHostPid);
+    List<String> pushCall(Directory dir) => <String>[
+          'push',
+          '${dir.path}/kernel_blob.bin',
+          staging,
+        ];
+    final mkdirCall = <String>[
+      'shell',
+      'run-as',
+      kShellPackage,
+      'mkdir',
+      '-p',
+      'files/perch',
+    ];
+    final cpCall = <String>[
+      'shell',
+      'run-as',
+      kShellPackage,
+      'cp',
+      staging,
+      kAppKernelPath,
+    ];
+    final cleanupCall = <String>['shell', 'rm', '-f', staging];
+
+    /// Fails exactly the runner call whose arguments equal [target].
+    ProcessResult? Function(Call) failOn(List<String> target) {
+      return (call) => call.arguments.join('\u0000') == target.join('\u0000')
+          ? failed()
+          : null;
+    }
+
+    test('E19 stages with the host-pid path, then copies with run-as',
+        () async {
+      final dir = await bundleDir();
+      final rig = Rig();
+      final code = await rig.go(<String>['android', 'install', dir.path]);
+      expect(code, 0);
+      expect(rig.runnerArgs, <List<String>>[
+        pushCall(dir),
+        mkdirCall,
+        cpCall,
+        cleanupCall,
+      ]);
+      expect(rig.calls.every((c) => c.executable == 'adb'), isTrue);
+    });
+
+    test('E19 push, cp and rm all use the same host-pid path', () async {
+      final dir = await bundleDir();
+      for (final pid in <int>[1, 99999]) {
+        final rig = Rig();
+        await rig.go(<String>['android', 'install', dir.path], hostPid: pid);
+        final path = stagingPath(pid);
+        expect(rig.runnerArgs[0].last, path);
+        expect(rig.runnerArgs[2], contains(path));
+        expect(rig.runnerArgs[3].last, path);
+        final others = rig.runnerArgs.expand((a) => a).where(
+              (a) => a.startsWith('/data/local/tmp/') && a != path,
+            );
+        expect(others, isEmpty);
+      }
+    });
+
+    test('D4 never pushes the snapshot files', () async {
+      final dir = await bundleDir();
+      final rig = Rig();
+      await rig.go(<String>['android', 'install', dir.path]);
+      final all = rig.runnerArgs.expand((a) => a).join(' ');
+      expect(all, isNot(contains('vm_snapshot_data')));
+      expect(all, isNot(contains('isolate_snapshot_data')));
+    });
+
+    test('D5 missing kernel_blob.bin exits 1 with no adb call', () async {
+      final dir = await bundleDir(withKernel: false);
+      final rig = Rig();
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.calls, isEmpty);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('D5 nonexistent localPath exits 1 with no adb call', () async {
+      final dir = await bundleDir();
+      final rig = Rig();
+      final missing = '${dir.path}/does_not_exist';
+      expect(await rig.go(<String>['android', 'install', missing]), 1);
+      expect(rig.calls, isEmpty);
+    });
+
+    test('push failure exits 1 and stops (no further calls)', () async {
+      final dir = await bundleDir();
+      final rig = Rig(handler: failOn(pushCall(dir)));
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs, <List<String>>[pushCall(dir)]);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('run-as mkdir failure exits 1, skips cp, still cleans up', () async {
+      final dir = await bundleDir();
+      final rig = Rig(handler: failOn(mkdirCall));
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs, <List<String>>[
+        pushCall(dir),
+        mkdirCall,
+        cleanupCall,
+      ]);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('run-as cp failure exits 1 and still cleans up', () async {
+      final dir = await bundleDir();
+      final rig = Rig(handler: failOn(cpCall));
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs, <List<String>>[
+        pushCall(dir),
+        mkdirCall,
+        cpCall,
+        cleanupCall,
+      ]);
+    });
+
+    test('cleanup failure after success still exits 0', () async {
+      final dir = await bundleDir();
+      final rig = Rig(handler: failOn(cleanupCall));
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs, hasLength(4));
+    });
+
+    test('cp failure stays exit 1 even if cleanup also fails', () async {
+      final dir = await bundleDir();
+      final rig = Rig(
+        handler: (call) {
+          final joined = call.arguments.join('\u0000');
+          return joined == cpCall.join('\u0000') ||
+                  joined == cleanupCall.join('\u0000')
+              ? failed()
+              : null;
+        },
+      );
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs.last, cleanupCall);
+    });
+  });
+
+  group('E18 run start sequence', () {
+    test('force-stop, am start, pidof, then logcat --pid (no -c, no -s)',
+        () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.finish();
+      await done;
+
+      expect(rig.runnerArgs, <List<String>>[
+        <String>['shell', 'am', 'force-stop', kShellPackage],
+        <String>['shell', 'am', 'start', '-n', kShellActivity],
+        <String>['shell', 'pidof', kShellPackage],
+      ]);
+      expect(rig.starts.single.executable, 'adb');
+      expect(
+        rig.starts.single.arguments,
+        <String>['logcat', '--pid=$kShellPid', '-v', 'brief'],
+      );
+      expect(rig.runnerCallsAtStart.single, 3);
+      for (final call in rig.calls) {
+        expect(call.arguments, isNot(contains('logcat')), reason: '$call');
+      }
+    });
+
+    final notYet = <String, List<String>>{
+      'empty output': <String>['', '', '$kShellPid\n'],
+      'blank lines': <String>['\n', ' \n', '$kShellPid\n'],
+    };
+    notYet.forEach((name, outputs) {
+      test('polls pidof until it returns a pid ($name)', () async {
+        final rig = Rig(pidofOutputs: outputs);
+        final done = rig.go(<String>['android', 'run']);
+        await until(() => rig.starts.isNotEmpty);
+        rig.process.finish();
+        await done;
+
+        expect(rig.pidofCalls, 3);
+        expect(rig.runnerCallsAtStart.single, 5);
+        expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
+      });
+    });
+
+    test('pidof exiting non-zero (process not found yet) keeps polling',
+        () async {
+      var pidofSeen = 0;
+      final rig = Rig(
+        handler: (call) {
+          if (!call.arguments.contains('pidof')) return null;
+          pidofSeen++;
+          return pidofSeen < 3 ? failed(1, '') : ok('$kShellPid\n');
+        },
+      );
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.finish();
+      await done;
+
+      expect(pidofSeen, 3);
+      expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
+    });
+
+    test('a pid with a trailing CRLF is accepted', () async {
+      final rig = Rig(pidofOutputs: <String>['$kShellPid\r\n']);
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.finish();
+      await done;
+      expect(rig.starts.single.arguments[1], '--pid=$kShellPid');
+    });
+
+    test('pidof never succeeds: exit 1 with a message, no logcat', () async {
+      final rig = Rig(pidofOutputs: <String>['']);
+      final code = await rig.go(
+        <String>['android', 'run'],
+        pidPollInterval: const Duration(milliseconds: 5),
+        pidTimeout: const Duration(milliseconds: 60),
+      );
+      expect(code, 1);
+      expect(rig.err.toString(), isNotEmpty);
+      expect(rig.starts, isEmpty);
+      expect(rig.pidofCalls, greaterThan(1));
+    });
+
+    test('--serial prefixes pidof and logcat', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', '--serial', 'emu-1', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.finish();
+      await done;
+
+      expect(
+        rig.runnerArgs.last,
+        <String>['-s', 'emu-1', 'shell', 'pidof', kShellPackage],
+      );
+      expect(
+        rig.starts.single.arguments,
+        <String>['-s', 'emu-1', 'logcat', '--pid=$kShellPid', '-v', 'brief'],
+      );
+    });
+  });
+
+  group('E17 run relays app log lines', () {
+    test('strips the prefix, keeps order, relays the VM line once', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process
+        ..emit('I/flutter ( 4321): hello\n')
+        ..emit('I/flutter ( 4321): $_vmLine http://127.0.0.1:43523/abc=/\n')
+        ..emit('I/flutter ( 4321): world\n');
+      await until(() => rig.outLines.length >= 3);
+      rig.process.finish();
+
+      expect(await done, 0);
+      expect(rig.outLines, <String>[
+        'hello',
+        '$_vmLine http://127.0.0.1:43523/abc=/',
+        'world',
+      ]);
+    });
+
+    test('does not relay other tags', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process
+        ..emit('D/EGL_emulation( 4321): eglCreateContext\n')
+        ..emit('I/Perch   ( 4321): Swapped kernel: a -> b\n')
+        ..emit('I/flutter ( 4321): kept\n')
+        ..emit('--------- beginning of main\n');
+      await until(() => rig.outLines.isNotEmpty);
+      rig.process.finish();
+      await done;
+
+      expect(rig.outLines, <String>['kept']);
+    });
+
+    test('real brief logcat: only flutter-tag lines, prefix stripped',
+        () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      for (final line in fixtureLines('brief.txt')) {
+        rig.process.emit('$line\n');
+      }
+      await until(() => rig.outLines.length >= 3);
+      rig.process.finish();
+
+      expect(await done, 0);
+      expect(rig.outLines, <String>[
+        '[IMPORTANT:flutter/shell/platform/android/'
+            'android_context_gl_impeller.cc(105)] '
+            'Using the Impeller rendering backend (OpenGLES).',
+        '$_vmLine http://127.0.0.1:34395/z2kf0O0Vlvg=/',
+        '[ERROR:flutter/impeller/toolkit/egl/egl.cc(56)] EGL Error: Success '
+            '(12288) in ../../../flutter/impeller/toolkit/egl/display.cc:161',
+      ]);
+    });
+
+    test('a line split across chunks is relayed whole', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process
+        ..emit('I/flutter ( 4321): hel')
+        ..emit('lo there\n');
+      await until(() => rig.outLines.isNotEmpty);
+      rig.process.finish();
+      await done;
+
+      expect(rig.outLines, <String>['hello there']);
+    });
+
+    test('app lines without a VM line: relayed, but exit 1 at close', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('I/flutter ( 4321): only an app line\n');
+      await until(() => rig.outLines.isNotEmpty);
+      rig.process.finish();
+
+      expect(await done, 1);
+      expect(rig.outLines, <String>['only an app line']);
+    });
+
+    test('D9 stays running until the stream closes', () async {
+      final rig = Rig();
+      var completed = false;
+      final done = rig.go(<String>['android', 'run']).then((c) {
+        completed = true;
+        return c;
+      });
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('$_vmLine http://127.0.0.1:9/t=/\n');
+      await settle();
+      expect(completed, isFalse);
+      rig.process.finish();
+      expect(await done, 0);
+    });
+
+    test('D9 terminate kills logcat and exits 0', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.terminate.complete();
+
+      expect(await done, 0);
+      expect(rig.process.killed, isTrue);
+      expect(rig.outLines, isEmpty);
+    });
+  });
+
+  group('run: banner timeout (no VM service line)', () {
+    const short = Duration(milliseconds: 50);
+
+    test('no banner within the timeout: exit 1, hint on err, logcat killed',
+        () async {
+      final rig = Rig();
+      final code =
+          await rig.go(<String>['android', 'run'], bannerTimeout: short);
+
+      expect(code, 1);
+      expect(rig.err.toString(), contains('perch android uninstall'));
+      expect(rig.process.killed, isTrue);
+      expect(rig.outLines, isEmpty);
+    });
+
+    test('app log lines alone do not satisfy the banner wait', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run'], bannerTimeout: short);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('I/flutter ( 4321): chatty but no banner\n');
+
+      expect(await done, 1);
+      expect(rig.err.toString(), contains('perch android uninstall'));
+      expect(rig.process.killed, isTrue);
+      expect(rig.outLines, <String>['chatty but no banner']);
+    });
+
+    test('banner before the timeout: the timeout does not fire', () async {
+      final rig = Rig();
+      var completed = false;
+      final done =
+          rig.go(<String>['android', 'run'], bannerTimeout: short).then((c) {
+        completed = true;
+        return c;
+      });
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('$_vmLine http://127.0.0.1:9/t=/\n');
+      await until(() => rig.outLines.isNotEmpty);
+
+      await Future<void>.delayed(short * 4);
+      expect(completed, isFalse);
+      expect(rig.process.killed, isFalse);
+      expect(rig.err.toString(), isEmpty);
+
+      rig.process.finish();
+      expect(await done, 0);
+      expect(rig.err.toString(), isEmpty);
+    });
+
+    test('banner before the timeout: terminate still exits 0', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run'], bannerTimeout: short);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('$_vmLine http://127.0.0.1:9/t=/\n');
+      await until(() => rig.outLines.isNotEmpty);
+      await Future<void>.delayed(short * 3);
+      rig.terminate.complete();
+
+      expect(await done, 0);
+      expect(rig.process.killed, isTrue);
+    });
+  });
+
+  group('run: logcat stream error', () {
+    test('a stdout error exits 1 and kills logcat, without throwing', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emitError(const SocketException('broken pipe'));
+
+      expect(await done, 1);
+      expect(rig.process.killed, isTrue);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('an error after a relayed banner still exits 1', () async {
+      final rig = Rig();
+      final done = rig.go(<String>['android', 'run']);
+      await until(() => rig.starts.isNotEmpty);
+      rig.process.emit('$_vmLine http://127.0.0.1:9/t=/\n');
+      await until(() => rig.outLines.isNotEmpty);
+      rig.process.emitError(const SocketException('broken pipe'));
+
+      expect(await done, 1);
+      expect(rig.process.killed, isTrue);
+    });
+  });
+
+  group('D13 --serial on every adb call', () {
+    Future<void> drive(String command, Rig rig, List<String> serialArgs) async {
+      switch (command) {
+        case 'ping':
+          await rig.go(<String>['android', ...serialArgs, 'ping']);
+          break;
+        case 'install':
+          final dir = await bundleDir();
+          await rig.go(<String>['android', ...serialArgs, 'install', dir.path]);
+          break;
+        case 'uninstall':
+          await rig.go(<String>['android', ...serialArgs, 'uninstall']);
+          break;
+        case 'run':
+          rig.process.finish();
+          await rig.go(<String>['android', ...serialArgs, 'run']);
+          break;
+        case 'forward':
+          rig.terminate.complete();
+          await rig.go(
+            <String>['android', ...serialArgs, 'forward', '8100', '8101'],
+          );
+          break;
+        default:
+          fail('unknown command $command');
+      }
+    }
+
+    for (final command in <String>[
+      'ping',
+      'install',
+      'uninstall',
+      'run',
+      'forward',
+    ]) {
+      for (final serial in <String?>['emu-1', null]) {
+        test('$command ${serial == null ? 'without' : 'with'} --serial',
+            () async {
+          final rig = Rig(
+            handler: (call) => call.arguments.contains('devices')
+                ? devices('emu-1\tdevice\n')
+                : null,
+          );
+          await drive(command, rig, <String>[
+            if (serial != null) ...<String>['--serial', serial],
+          ]);
+
+          final all = <Call>[...rig.calls, ...rig.starts];
+          expect(all, isNotEmpty);
+          for (final call in all) {
+            expect(call.executable, 'adb', reason: '$call');
+            if (serial != null) {
+              expect(
+                call.arguments.take(2).toList(),
+                <String>['-s', serial],
+                reason: '$call',
+              );
+            } else {
+              // Only adb's global -s (first argument) is checked.
+              expect(call.arguments.first, isNot('-s'), reason: '$call');
+            }
+          }
+        });
+      }
+    }
+  });
+}

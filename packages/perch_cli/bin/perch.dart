@@ -9,7 +9,7 @@ Future<void> main(List<String> arguments) async {
   // behavior, so Ctrl-C and the Flutter tool's SIGTERM still kill it.
   final signals = <StreamSubscription<ProcessSignal>>[];
   Completer<void>? terminate;
-  if (_isLongRunning(arguments)) {
+  if (isLongRunningCommand(arguments)) {
     final completer = terminate = Completer<void>();
     void onSignal(ProcessSignal _) {
       if (!completer.isCompleted) completer.complete();
@@ -54,21 +54,3 @@ Future<void> main(List<String> arguments) async {
 /// shell. Other tools (adb.exe) run directly, never via cmd.exe.
 bool _needsShell(String executable) =>
     Platform.isWindows && executable == 'flutter';
-
-/// Whether [args] is `android [--serial <id>] run|forward ...`.
-bool _isLongRunning(List<String> args) {
-  final android = args.indexOf('android');
-  if (android == -1) return false;
-  var i = android + 1;
-  while (i < args.length) {
-    final arg = args[i];
-    if (arg == '--serial') {
-      i += 2; // skip the option and its value
-    } else if (arg.startsWith('--serial=')) {
-      i += 1;
-    } else {
-      return arg == 'run' || arg == 'forward';
-    }
-  }
-  return false;
-}

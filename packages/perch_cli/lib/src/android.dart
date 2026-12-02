@@ -6,6 +6,7 @@ import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
 
 import 'common.dart';
+import 'logcat.dart';
 import 'vm_service.dart';
 
 /// Android package name of the prebuilt Perch shell APK.
@@ -16,7 +17,11 @@ const String kShellActivity = '$kShellPackage/.MainActivity';
 
 /// World-writable device path the kernel is pushed to before `run-as` copies
 /// it into the app (adb can't write the app's own dirs directly).
-const String kStagingPath = '/data/local/tmp/perch_kernel_blob.bin';
+///
+/// It embeds the host's [hostPid] so concurrent installs from different
+/// `perch` processes never share (or delete) each other's staged file.
+String stagingPath(int hostPid) =>
+    '/data/local/tmp/perch_kernel_blob_$hostPid.bin';
 
 /// Where the shell reads a pushed kernel from, relative to the app's data dir
 /// (the working directory of `run-as`): `context.filesDir/perch`.
@@ -32,6 +37,28 @@ const String _kernelBlob = 'kernel_blob.bin';
 /// Returns adb [args], prefixed with `-s <serial>` when [serial] is given.
 List<String> adbArgs(List<String> args, {String? serial}) =>
     serial == null ? List<String>.of(args) : <String>['-s', serial, ...args];
+
+/// Whether [args] (the full `perch` command line) is a long-running command:
+/// `android [--serial <id>] run|forward ...`.
+///
+/// Such commands handle SIGINT/SIGTERM themselves to clean up; everything
+/// else keeps the default signal behavior. A `--serial` value that is named
+/// like a subcommand is still just the value.
+bool isLongRunningCommand(List<String> args) {
+  if (args.isEmpty || args.first != 'android') return false;
+  var i = 1;
+  while (i < args.length) {
+    final arg = args[i];
+    if (arg == '--serial') {
+      i += 2; // the option and its value
+    } else if (arg.startsWith('--serial=')) {
+      i += 1;
+    } else {
+      return arg == 'run' || arg == 'forward';
+    }
+  }
+  return false;
+}
 
 /// Builds the parser for `perch android ...`.
 ArgParser buildAndroidParser() {
@@ -70,6 +97,9 @@ Future<int> runAndroid(
   required StringSink err,
   required Future<void>? terminate,
   required Duration bannerTimeout,
+  required int hostPid,
+  required Duration pidPollInterval,
+  required Duration pidTimeout,
 }) async {
   final usage = androidUsage(parser);
   final command = results.command;
@@ -102,7 +132,7 @@ Future<int> runAndroid(
       return _ping(adb, serial, out, err);
     case 'install':
       expectArgs(1, ' <localPath>');
-      return _install(adb, rest.single, out, err);
+      return _install(adb, rest.single, stagingPath(hostPid), out, err);
     case 'uninstall':
       expectArgs(0, '');
       // Non-zero (e.g. shell not installed, so run-as fails) exits 1.
@@ -110,7 +140,18 @@ Future<int> runAndroid(
       return removed == null ? exitProblem : exitOk;
     case 'run':
       expectArgs(0, '');
-      return _run(adb, starter, serial, out, err, terminate, bannerTimeout);
+      return _run(
+        runner: runner,
+        adb: adb,
+        starter: starter,
+        serial: serial,
+        out: out,
+        err: err,
+        terminate: terminate,
+        bannerTimeout: bannerTimeout,
+        pidPollInterval: pidPollInterval,
+        pidTimeout: pidTimeout,
+      );
     case 'forward':
       expectArgs(2, ' <hostPort> <devicePort>');
       final hostPort = _port(rest[0], 'hostPort', usage);
@@ -179,6 +220,7 @@ Future<int> _ping(
 Future<int> _install(
   _Adb adb,
   String localPath,
+  String staging,
   StringSink out,
   StringSink err,
 ) async {
@@ -191,16 +233,16 @@ Future<int> _install(
   }
   // adb can't write the app's private dirs, so stage in /data/local/tmp and
   // let `run-as` (which runs as the app, cwd = its data dir) copy it in.
-  if (await adb(<String>['push', kernel, kStagingPath]) == null) {
+  if (await adb(<String>['push', kernel, staging]) == null) {
     return exitProblem;
   }
-  final copied = await adb(_runAs(<String>['mkdir', '-p', _appKernelDir])) !=
-          null &&
-      await adb(_runAs(<String>['cp', kStagingPath, kAppKernelPath])) != null;
+  final copied =
+      await adb(_runAs(<String>['mkdir', '-p', _appKernelDir])) != null &&
+          await adb(_runAs(<String>['cp', staging, kAppKernelPath])) != null;
 
   // Always remove the staged copy. A failed cleanup is reported by adb() but
   // doesn't fail an otherwise successful install.
-  await adb(<String>['shell', 'rm', '-f', kStagingPath]);
+  await adb(<String>['shell', 'rm', '-f', staging]);
 
   if (!copied) return exitProblem;
   out.writeln('Installed $kernel to $kShellPackage:$kAppKernelPath');
@@ -214,30 +256,111 @@ String _describe(Duration d) =>
 List<String> _runAs(List<String> args) =>
     <String>['shell', 'run-as', kShellPackage, ...args];
 
-Future<int> _run(
-  _Adb adb,
-  ProcessStarter starter,
-  String? serial,
-  StringSink out,
-  StringSink err,
-  Future<void>? terminate,
-  Duration bannerTimeout,
-) async {
-  // Clear old logs so a stale VM service line can't be picked up, then
-  // restart the shell so it boots the freshly pushed kernel.
+/// Result of waiting for the shell's pid.
+class _PidWait {
+  const _PidWait.found(String this.pid) : terminated = false;
+  const _PidWait.failed()
+      : pid = null,
+        terminated = false;
+  const _PidWait.terminated()
+      : pid = null,
+        terminated = true;
+
+  final String? pid;
+  final bool terminated;
+}
+
+/// Polls `adb shell pidof` until the shell process exists.
+///
+/// pidof exits non-zero or prints nothing while the process isn't up yet,
+/// so those just mean "poll again". Gives up after [timeout].
+Future<_PidWait> _waitForPid({
+  required ProcessRunner runner,
+  required String? serial,
+  required StringSink err,
+  required Future<void>? terminate,
+  required Duration interval,
+  required Duration timeout,
+}) async {
+  var terminated = false;
+  unawaited(terminate?.then((_) => terminated = true));
+  final clock = Stopwatch()..start();
+  while (true) {
+    if (terminated) return const _PidWait.terminated();
+    final ProcessResult result;
+    try {
+      result = await runner(
+        'adb',
+        adbArgs(<String>['shell', 'pidof', kShellPackage], serial: serial),
+      );
+    } on ProcessException catch (e) {
+      err.writeln(
+        'Could not run adb: ${e.message}. '
+        'Make sure adb is installed and on your PATH.',
+      );
+      return const _PidWait.failed();
+    }
+    if (result.exitCode == 0) {
+      // Several pids are possible (e.g. during a restart); take the first.
+      final pids = '${result.stdout}'.trim().split(RegExp(r'\s+'));
+      if (int.tryParse(pids.first) != null) return _PidWait.found(pids.first);
+    }
+    if (clock.elapsed >= timeout) {
+      err
+        ..writeln(
+          'The Perch shell ($kShellPackage) did not start within '
+          '${_describe(timeout)}.',
+        )
+        ..writeln('Check that the shell APK is installed on the device.');
+      return const _PidWait.failed();
+    }
+    // Wake early on terminate instead of sleeping the whole interval.
+    await Future.any(<Future<void>>[
+      Future<void>.delayed(interval),
+      if (terminate != null) terminate,
+    ]);
+  }
+}
+
+Future<int> _run({
+  required ProcessRunner runner,
+  required _Adb adb,
+  required ProcessStarter starter,
+  required String? serial,
+  required StringSink out,
+  required StringSink err,
+  required Future<void>? terminate,
+  required Duration bannerTimeout,
+  required Duration pidPollInterval,
+  required Duration pidTimeout,
+}) async {
+  // Restart the shell so it boots the freshly pushed kernel.
   for (final step in <List<String>>[
-    <String>['logcat', '-c'],
     <String>['shell', 'am', 'force-stop', kShellPackage],
     <String>['shell', 'am', 'start', '-n', kShellActivity],
   ]) {
     if (await adb(step) == null) return exitProblem;
   }
 
+  // Follow only the new shell process, so old logs (and a stale VM service
+  // line from a previous run) can't be picked up.
+  final wait = await _waitForPid(
+    runner: runner,
+    serial: serial,
+    err: err,
+    terminate: terminate,
+    interval: pidPollInterval,
+    timeout: pidTimeout,
+  );
+  if (wait.terminated) return exitOk;
+  final pid = wait.pid;
+  if (pid == null) return exitProblem;
+
   final Process logcat;
   try {
     logcat = await starter(
       'adb',
-      adbArgs(<String>['logcat', '-s', 'flutter'], serial: serial),
+      adbArgs(<String>['logcat', '--pid=$pid', '-v', 'brief'], serial: serial),
     );
   } on ProcessException catch (e) {
     err.writeln('Could not start adb logcat: ${e.message}.');
@@ -272,18 +395,24 @@ Future<int> _run(
     finish(exitProblem, kill: true);
   });
 
-  // Relay only the VM service line: the Flutter tool scrapes our stdout.
+  // Relay the app's `flutter`-tag log messages (prefix stripped) so the
+  // Flutter tool shows them; it also scrapes our stdout for the VM line.
   unawaited(logcat.stderr.drain<void>().catchError((Object _) {}));
   final lines = logcat.stdout
       .transform(const Utf8Decoder(allowMalformed: true))
       .transform(const LineSplitter())
       .listen(
     (line) {
-      final uri = parseVmServiceLine(line);
-      if (uri == null) return;
-      found = true;
-      bannerTimer?.cancel();
-      out.writeln('$vmServiceBanner $uri');
+      final message = stripLogcatPrefix(line);
+      // The banner is detected on any line, tagged or not.
+      final uri = parseVmServiceLine(message ?? line);
+      if (uri != null) {
+        found = true;
+        bannerTimer?.cancel();
+        out.writeln('$vmServiceBanner $uri');
+      } else if (message != null && message.trim().isNotEmpty) {
+        out.writeln(message);
+      }
     },
     onError: (Object error) {
       err.writeln('Lost the adb logcat stream: $error');

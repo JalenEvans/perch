@@ -17,9 +17,29 @@ export 'src/android.dart'
         kForwardReadyMarker,
         kShellActivity,
         kShellPackage,
-        kStagingPath,
-        adbArgs;
+        adbArgs,
+        isLongRunningCommand,
+        stagingPath;
 export 'src/common.dart' show ProcessRunner, ProcessStarter;
+export 'src/logcat.dart' show stripLogcatPrefix;
+export 'src/shell_version.dart'
+    show ShellBuildId, parseShellBuildId, parseShellVersionName;
+export 'src/embed.dart' show decodeShellTemplate, generateShellTemplateSource;
+export 'src/patch.dart'
+    show
+        PatchException,
+        patchApplicationId,
+        patchManifestLabel,
+        patchMinSdk,
+        patchNamespace,
+        setGradleJavaHome;
+export 'src/sdk.dart'
+    show
+        FileReader,
+        FlutterSdkInfo,
+        SdkDetectionException,
+        locateFlutterRoot,
+        readFlutterSdk;
 export 'src/setup.dart' show perchCustomDeviceJson;
 export 'src/vm_service.dart' show parseVmServiceLine;
 
@@ -27,6 +47,8 @@ export 'src/vm_service.dart' show parseVmServiceLine;
 const String perchVersion = '0.1.0';
 
 const Duration _defaultBannerTimeout = Duration(seconds: 60);
+const Duration _defaultPidPollInterval = Duration(milliseconds: 250);
+const Duration _defaultPidTimeout = Duration(seconds: 10);
 
 /// Runs the `perch` CLI with [args] and returns the process exit code.
 ///
@@ -39,8 +61,11 @@ const Duration _defaultBannerTimeout = Duration(seconds: 60);
 /// finish cleanly when [terminate] completes; without it, `android forward`
 /// returns as soon as the forward is in place.
 ///
-/// `android run` exits 1 if the shell prints no VM service banner within
-/// [bannerTimeout] (60 seconds when null).
+/// `android run` polls `pidof` every [pidPollInterval] (250 ms when null) for
+/// up to [pidTimeout] (10 seconds) until the shell process exists, then exits
+/// 1 if the shell prints no VM service banner within [bannerTimeout] (60
+/// seconds). `android install` stages through a device path keyed by
+/// [hostPid] (this process's pid when null).
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -50,6 +75,9 @@ Future<int> run(
   ProcessStarter? starter,
   Future<void>? terminate,
   Duration? bannerTimeout,
+  int? hostPid,
+  Duration? pidPollInterval,
+  Duration? pidTimeout,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -101,6 +129,9 @@ Future<int> run(
           err: err,
           terminate: terminate,
           bannerTimeout: bannerTimeout ?? _defaultBannerTimeout,
+          hostPid: hostPid ?? pid,
+          pidPollInterval: pidPollInterval ?? _defaultPidPollInterval,
+          pidTimeout: pidTimeout ?? _defaultPidTimeout,
         );
       case 'setup':
         return await runSetup(

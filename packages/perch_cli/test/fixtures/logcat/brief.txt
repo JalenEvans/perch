@@ -1,0 +1,15 @@
+I/dev.perch.shel( 6645): Late-enabling -Xcheck:jni
+I/dev.perch.shel( 6645): Unquickening 12 vdex files!
+I/dev.perch.shel( 6645): The ClassLoaderContext is a special shared library.
+I/ResourceExtractor( 6645): Found extracted resources res_timestamp-1-1796162362599
+D/FlutterJNI( 6645): Beginning load of flutter...
+I/Perch   ( 6645): Swapped kernel: /data/user/0/dev.perch.shell/files/perch/kernel_blob.bin -> /data/user/0/dev.perch.shell/app_flutter/flutter_assets/kernel_blob.bin
+W/dev.perch.shel( 6645): Accessing hidden method Landroid/view/SurfaceControl$Builder;->setHidden(Z)Landroid/view/SurfaceControl$Builder; (blacklist, linking, denied)
+D/EGL_emulation( 6645): eglCreateContext: 0xb40000752c12f5b0: maj 3 min 0 rcv 3
+D/EGL_emulation( 6645): eglMakeCurrent: 0xb40000752c12f5b0: ver 3 0 (tinfo 0xb4000074cc15c8b0) (first time)
+I/flutter ( 6645): [IMPORTANT:flutter/shell/platform/android/android_context_gl_impeller.cc(105)] Using the Impeller rendering backend (OpenGLES).
+D/HostConnection( 6645): HostConnection::get() New Host Connection established 0xb40000753c119950, tid 6680
+D/EGL_emulation( 6645): eglMakeCurrent: 0xb40000752c12f5b0: ver 3 0 (tinfo 0xb4000074cc160900) (first time)
+I/flutter ( 6645): The Dart VM service is listening on http://127.0.0.1:34395/z2kf0O0Vlvg=/
+W/dev.perch.shel( 6645): Accessing hidden method Landroid/view/accessibility/AccessibilityNodeInfo;->getSourceNodeId()J (greylist,test-api, reflection, allowed)
+E/flutter ( 6645): [ERROR:flutter/impeller/toolkit/egl/egl.cc(56)] EGL Error: Success (12288) in ../../../flutter/impeller/toolkit/egl/display.cc:161

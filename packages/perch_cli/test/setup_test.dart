@@ -173,7 +173,8 @@ void main() {
       expect(jsonDecode(rig.out.toString().trim()), perchCustomDeviceJson());
     });
 
-    test('--print honours --serial and --perch-command', () async {
+    test('--print honours --serial and a --perch-command with spaces',
+        () async {
       final rig = Rig();
       final code = await rig.go(<String>[
         'setup',
@@ -181,17 +182,52 @@ void main() {
         '--serial',
         'emu-1',
         '--perch-command',
-        'dart run perch',
+        '/opt/my tools/perch',
       ]);
       expect(code, 0);
       expect(
         jsonDecode(rig.out.toString().trim()),
         perchCustomDeviceJson(
-          perchCommand: <String>['dart', 'run', 'perch'],
+          perchCommand: <String>['/opt/my tools/perch'],
           serial: 'emu-1',
         ),
       );
       expect(rig.calls, isEmpty);
+    });
+
+    test('E20 --perch-command is one element, never split', () async {
+      final rig = Rig();
+      await rig.go(<String>[
+        'setup',
+        '--print',
+        '--perch-command',
+        'dart run perch',
+      ]);
+      final json =
+          jsonDecode(rig.out.toString().trim()) as Map<String, Object?>;
+      expect(
+        json['ping'],
+        <String>['dart run perch', 'android', 'ping'],
+      );
+      expect(
+        json['runDebug'],
+        <String>['dart run perch', 'android', 'run'],
+      );
+    });
+
+    test('E20 a Windows-style path with spaces stays one element', () async {
+      final rig = Rig();
+      await rig.go(<String>[
+        'setup',
+        '--perch-command',
+        r'C:\Program Files\Perch\perch.exe',
+      ]);
+      expect(
+        jsonDecode(rig.calls[1].arguments[3]),
+        perchCustomDeviceJson(
+          perchCommand: <String>[r'C:\Program Files\Perch\perch.exe'],
+        ),
+      );
     });
 
     test('enables custom devices then adds the entry via --json', () async {

@@ -53,7 +53,8 @@ ArgParser buildSetupParser() {
     ..addOption('serial', help: 'adb serial to pin the device entry to.')
     ..addOption(
       'perch-command',
-      help: 'How the Flutter tool should invoke perch (split on spaces).',
+      help: 'The perch executable the Flutter tool should run (one path; '
+          'not split on spaces).',
       defaultsTo: 'perch',
     );
 }
@@ -83,12 +84,9 @@ Future<int> runSetup(
       setupUsage(parser),
     );
   }
-  final perchCommand = (results['perch-command'] as String)
-      .trim()
-      .split(RegExp(r'\s+'))
-      .where((part) => part.isNotEmpty)
-      .toList();
-  if (perchCommand.isEmpty) {
+  // One element, never split: it is usually a path, which may hold spaces.
+  final perchCommand = <String>[(results['perch-command'] as String).trim()];
+  if (perchCommand.single.isEmpty) {
     throw UsageException(
       '--perch-command must not be empty.',
       setupUsage(parser),

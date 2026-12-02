@@ -1,0 +1,151 @@
+Activity Resolver Table:
+  Non-Data Actions:
+      android.intent.action.MAIN:
+        38af2c3 dev.perch.shell/.MainActivity filter df2f740
+          Action: "android.intent.action.MAIN"
+          Category: "android.intent.category.LAUNCHER"
+
+Receiver Resolver Table:
+  Non-Data Actions:
+      androidx.profileinstaller.action.SAVE_PROFILE:
+        348f679 dev.perch.shell/androidx.profileinstaller.ProfileInstallReceiver filter 7b0476c
+          Action: "androidx.profileinstaller.action.SAVE_PROFILE"
+      androidx.profileinstaller.action.INSTALL_PROFILE:
+        348f679 dev.perch.shell/androidx.profileinstaller.ProfileInstallReceiver filter bbfffbe
+          Action: "androidx.profileinstaller.action.INSTALL_PROFILE"
+      androidx.profileinstaller.action.SKIP_FILE:
+        348f679 dev.perch.shell/androidx.profileinstaller.ProfileInstallReceiver filter b9ff81f
+          Action: "androidx.profileinstaller.action.SKIP_FILE"
+      androidx.profileinstaller.action.BENCHMARK_OPERATION:
+        348f679 dev.perch.shell/androidx.profileinstaller.ProfileInstallReceiver filter 5598135
+          Action: "androidx.profileinstaller.action.BENCHMARK_OPERATION"
+
+Permissions:
+  Permission [dev.perch.shell.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION] (a7fe88e):
+    sourcePackage=dev.perch.shell
+    uid=10166 gids=null type=0 prot=signature
+    perm=Permission{4974212 dev.perch.shell.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION}
+
+Registered ContentProviders:
+  dev.perch.shell/androidx.startup.InitializationProvider:
+    Provider{674cde3 dev.perch.shell/androidx.startup.InitializationProvider}
+
+ContentProvider Authorities:
+  [dev.perch.shell.androidx-startup]:
+    Provider{674cde3 dev.perch.shell/androidx.startup.InitializationProvider}
+      applicationInfo=ApplicationInfo{70903e0 dev.perch.shell}
+
+Key Set Manager:
+  [dev.perch.shell]
+      Signing KeySets: 35
+
+Packages:
+  Package [dev.perch.shell] (d451699):
+    userId=10166
+    pkg=Package{6a36d5e dev.perch.shell}
+    codePath=/data/app/~~j-LTaiw9I_IbdYKiE_UXUQ==/dev.perch.shell-g_qZswPz7lX7QLyLdvPZAA==
+    resourcePath=/data/app/~~j-LTaiw9I_IbdYKiE_UXUQ==/dev.perch.shell-g_qZswPz7lX7QLyLdvPZAA==
+    legacyNativeLibraryDir=/data/app/~~j-LTaiw9I_IbdYKiE_UXUQ==/dev.perch.shell-g_qZswPz7lX7QLyLdvPZAA==/lib
+    primaryCpuAbi=arm64-v8a
+    secondaryCpuAbi=null
+    versionCode=1 minSdk=30 targetSdk=36
+    versionName=0.1.0
+    splits=[base]
+    apkSigningVersion=2
+    applicationInfo=ApplicationInfo{6a36d5e dev.perch.shell}
+    flags=[ DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP ]
+    privateFlags=[ PRIVATE_FLAG_ACTIVITIES_RESIZE_MODE_RESIZEABLE_VIA_SDK_VERSION ALLOW_AUDIO_PLAYBACK_CAPTURE PRIVATE_FLAG_ALLOW_NATIVE_HEAP_POINTER_TAGGING ]
+    forceQueryable=false
+    queriesPackages=[]
+    queriesIntents=[Intent { act=android.intent.action.PROCESS_TEXT dat=content://*/* typ=text/plain }]
+    dataDir=/data/user/0/dev.perch.shell
+    supportsScreens=[small, medium, large, xlarge, resizeable, anyDensity]
+    usesOptionalLibraries:
+      androidx.window.extensions
+      androidx.window.sidecar
+    usesLibraryFiles:
+      /system_ext/framework/androidx.window.sidecar.jar
+    timeStamp=2026-12-01 16:59:22
+    firstInstallTime=2026-12-01 16:43:39
+    lastUpdateTime=2026-12-01 16:59:22
+    signatures=PackageSignatures{39c653f version:2, signatures:[99308d5e], past signatures:[]}
+    installPermissionsFixed=true
+    pkgFlags=[ DEBUGGABLE HAS_CODE ALLOW_CLEAR_USER_DATA ALLOW_BACKUP ]
+    declared permissions:
+      dev.perch.shell.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION: prot=signature, INSTALLED
+    requested permissions:
+      android.permission.INTERNET
+      dev.perch.shell.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+    install permissions:
+      android.permission.INTERNET: granted=true
+      dev.perch.shell.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION: granted=true
+    User 0: ceDataInode=131215 installed=true hidden=false suspended=false distractionFlags=0 stopped=false notLaunched=false enabled=0 instant=false virtual=false
+    overlay paths:
+      /product/overlay/EmulationPixel5/EmulationPixel5Overlay.apk
+      gids=[3003]
+      runtime permissions:
+
+Queries:
+  system apps queryable: false
+  queries via package name:
+  queries via intent:
+  queryable via interaction:
+    User 0:
+      [com.android.providers.settings,com.android.emulator.multidisplay,com.android.location.fused,com.android.wallpaperbackup,android,com.android.localtransport,com.android.server.telecom,com.android.dynsystem,com.android.inputdevices,com.android.settings,com.android.keychain]:
+        dev.perch.shell
+      com.google.android.inputmethod.latin:
+        dev.perch.shell
+
+Package Changes:
+  Sequence number=359
+  User 0:
+    seq=0, package=com.google.android.permissioncontroller
+    seq=1, package=com.android.systemui
+    seq=4, package=com.google.android.cellbroadcastreceiver
+    seq=5, package=com.google.android.inputmethod.latin
+    seq=8, package=com.google.android.sdksetup
+    seq=24, package=com.google.android.apps.youtube.music
+    seq=27, package=com.google.android.partnersetup
+    seq=127, package=com.google.android.apps.messaging
+    seq=160, package=com.android.settings
+    seq=266, package=com.google.android.apps.docs
+    seq=304, package=com.android.vending
+    seq=305, package=com.google.android.youtube
+    seq=307, package=com.google.android.gsf
+    seq=314, package=com.google.android.calendar
+    seq=315, package=com.android.camera2
+    seq=316, package=com.android.nfc
+    seq=318, package=com.android.traceur
+    seq=319, package=com.android.stk
+    seq=320, package=com.google.android.apps.maps
+    seq=322, package=com.google.android.apps.photos
+    seq=325, package=com.google.android.apps.wellbeing
+    seq=343, package=com.google.android.projection.gearhead
+    seq=348, package=com.google.android.setupwizard
+    seq=352, package=com.google.android.gm
+    seq=353, package=com.google.android.googlequicksearchbox
+    seq=356, package=com.google.android.gms
+    seq=358, package=dev.perch.shell
+
+
+Dexopt state:
+  [dev.perch.shell]
+    path: /data/app/~~j-LTaiw9I_IbdYKiE_UXUQ==/dev.perch.shell-g_qZswPz7lX7QLyLdvPZAA==/base.apk
+      arm64: [status=run-from-apk] [reason=unknown]
+
+
+Compiler stats:
+  [dev.perch.shell]
+    (No recorded stats)
+
+APEX session state:
+
+Active APEX packages:
+
+
+Inactive APEX packages:
+
+
+Factory APEX packages:
+
+

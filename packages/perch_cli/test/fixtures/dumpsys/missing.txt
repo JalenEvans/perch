@@ -1,0 +1,57 @@
+
+Queries:
+  system apps queryable: false
+  forceQueryable:
+    [com.android.providers.settings,com.android.emulator.multidisplay,com.android.location.fused,com.android.wallpaperbackup,android,com.android.localtransport,com.android.server.telecom,com.android.dynsystem,com.android.inputdevices,com.android.settings,com.android.keychain]
+    [com.android.ons,com.android.mms.service,com.android.service.ims,com.android.service.ims.presence,com.android.stk,com.android.providers.telephony,com.android.phone]
+  ...
+Package Changes:
+  Sequence number=359
+  User 0:
+    seq=0, package=com.google.android.permissioncontroller
+    seq=1, package=com.android.systemui
+    seq=4, package=com.google.android.cellbroadcastreceiver
+    seq=5, package=com.google.android.inputmethod.latin
+    seq=8, package=com.google.android.sdksetup
+    seq=24, package=com.google.android.apps.youtube.music
+    seq=27, package=com.google.android.partnersetup
+    seq=127, package=com.google.android.apps.messaging
+    seq=160, package=com.android.settings
+    seq=266, package=com.google.android.apps.docs
+    seq=304, package=com.android.vending
+    seq=305, package=com.google.android.youtube
+    seq=307, package=com.google.android.gsf
+    seq=314, package=com.google.android.calendar
+    seq=315, package=com.android.camera2
+    seq=316, package=com.android.nfc
+    seq=318, package=com.android.traceur
+    seq=319, package=com.android.stk
+    seq=320, package=com.google.android.apps.maps
+    seq=322, package=com.google.android.apps.photos
+    seq=325, package=com.google.android.apps.wellbeing
+    seq=343, package=com.google.android.projection.gearhead
+    seq=348, package=com.google.android.setupwizard
+    seq=352, package=com.google.android.gm
+    seq=353, package=com.google.android.googlequicksearchbox
+    seq=356, package=com.google.android.gms
+    seq=358, package=dev.perch.shell
+
+
+Dexopt state:
+  Unable to find package: com.does.not.exist
+
+
+Compiler stats:
+  Unable to find package: com.does.not.exist
+
+APEX session state:
+
+Active APEX packages:
+
+
+Inactive APEX packages:
+
+
+Factory APEX packages:
+
+
