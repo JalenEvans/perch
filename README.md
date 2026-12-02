@@ -82,15 +82,30 @@ failure). To see progress, build ahead of time:
 perch shell build [--flutter-root <sdk>] [--java-home <jdk>]
 ```
 
-Flutter 3.10.x (Gradle 7.5) needs JDK 17, and the automatic build inside
-`flutter run` can't pick a JDK yet. For 3.10.x, prebuild once with
-`perch shell build --flutter-root <sdk> --java-home <jdk17>`.
+When the SDK's Android template uses Gradle < 8.4 (Flutter up to 3.24.1), the
+build needs JDK 17 and picks it automatically. Precedence: `--java-home`, then
+`PERCH_JAVA_HOME`, then auto-detect (macOS `/usr/libexec/java_home -v 17`;
+elsewhere `JAVA_HOME_17_X64`, `JAVA_HOME_17_ARM64`, `JAVA_HOME_17`). If none is
+found, perch warns and tries the default JDK.
+
+The cache is safe for concurrent builds (lock at `~/.perch/shells/.lock`; a lock
+older than 30 minutes is taken over, and a waiting build gives up after 15) and
+automatically prunes older builds of the same engine. Legacy directories named
+only by engine revision aren't pruned; delete them by hand.
+
+Install also writes `files/perch/kernel.shell` on the device. The shell only
+boots a pushed kernel stamped for its exact `versionName`.
+
+### Assets and fonts
+
+Project assets and fonts work: install pushes `flutter_assets` into the shell,
+which serves them through Android's public `ResourcesLoader` (API 30). Hot reload
+doesn't re-push assets, so after editing an asset mid-session, start a fresh
+`flutter run`.
 
 ### Limitations
 
 - adb is required (USB or emulator; wireless adb should work but is unverified).
-- Project assets and fonts aren't available in the shell yet (the Flutter tool
-  doesn't upload assets to native devices; a fix is planned).
 - Plugins aren't supported.
 - Switching between projects on different Flutter versions reinstalls the shell
   each time.
@@ -100,7 +115,8 @@ Flutter 3.10.x (Gradle 7.5) needs JDK 17, and the automatic build inside
 
 Recovery: if the shell shows a blank screen or crashes after a Flutter/shell
 upgrade or a bad push, run `perch android uninstall` (or clear the shell's app
-data). The pushed kernel survives `adb install -r`.
+data). It also removes pushed assets. The pushed kernel survives
+`adb install -r`.
 
 ## Development
 

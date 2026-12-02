@@ -12,7 +12,10 @@ shows a "Waiting for connection" screen.
   `<flutter-version>-perch-<engine-rev12>-t<template-hash8>`, which is how Perch
   matches the installed shell to your project's SDK and to the shell code in
   your perch version (a newer perch with changed shell code rebuilds and
-  replaces the shell).
+  replaces the shell). It only boots a pushed kernel stamped (in
+  `files/perch/kernel.shell`) for its exact `versionName`.
+- Serves project assets and fonts pushed by install through Android's
+  `ResourcesLoader` (API 30).
 
 After editing this app, regenerate the embedded copy:
 `cd packages/perch_cli && dart run tool/embed_shell.dart`.
