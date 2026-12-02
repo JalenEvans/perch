@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:perch_cli/perch_cli.dart';
 import 'package:test/test.dart';
 
+import 'support/shell_rig.dart' as sr;
+
 const String _vmLine = 'The Dart VM service is listening on';
 
 class Call {
@@ -65,6 +67,12 @@ ProcessResult devices(String body) => ok('List of devices attached\n$body\n');
 
 const int kHostPid = 777;
 const String kShellPid = '4321';
+
+/// `dumpsys package` output of a shell whose engine revision matches the
+/// 3.50.0 test SDK (derived from a real capture of the installed shell).
+final String matchingDump = sr
+    .fixture('dumpsys/installed.txt')
+    .replaceFirst('versionName=0.1.0', 'versionName=3.50.0-perch-371f77202a73');
 
 class Rig {
   Rig({this.handler, List<String>? pidofOutputs})
@@ -189,8 +197,9 @@ void main() {
     });
   });
 
-  group('install (staged via /data/local/tmp)', () {
+  group('install (matching shell, staged via /data/local/tmp)', () {
     final staging = stagingPath(kHostPid);
+    final dumpsysCall = <String>['shell', 'dumpsys', 'package', kShellPackage];
     List<String> pushCall(Directory dir) => <String>[
           'push',
           '${dir.path}/kernel_blob.bin',
@@ -214,47 +223,62 @@ void main() {
     ];
     final cleanupCall = <String>['shell', 'rm', '-f', staging];
 
+    /// A rig whose installed shell matches the project SDK, so install goes
+    /// straight to the kernel push flow. [other] handles non-dumpsys calls.
+    Future<sr.ShellRig> matchingRig({
+      ProcessResult? Function(sr.Call)? other,
+    }) {
+      return sr.ShellRig.create(
+        handler: (call) {
+          if (call.arguments.contains('dumpsys')) return sr.ok(matchingDump);
+          return other == null ? null : other(call);
+        },
+      );
+    }
+
     /// Fails exactly the runner call whose arguments equal [target].
-    ProcessResult? Function(Call) failOn(List<String> target) {
+    ProcessResult? Function(sr.Call) failOn(List<String> target) {
       return (call) => call.arguments.join('\u0000') == target.join('\u0000')
-          ? failed()
+          ? sr.failed()
           : null;
     }
 
     test('E19 stages with the host-pid path, then copies with run-as',
         () async {
       final dir = await bundleDir();
-      final rig = Rig();
+      final rig = await matchingRig();
       final code = await rig.go(<String>['android', 'install', dir.path]);
       expect(code, 0);
       expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall,
         pushCall(dir),
         mkdirCall,
         cpCall,
         cleanupCall,
       ]);
       expect(rig.calls.every((c) => c.executable == 'adb'), isTrue);
+      expect(rig.builds, isEmpty);
     });
 
     test('E19 push, cp and rm all use the same host-pid path', () async {
       final dir = await bundleDir();
       for (final pid in <int>[1, 99999]) {
-        final rig = Rig();
+        final rig = await matchingRig();
         await rig.go(<String>['android', 'install', dir.path], hostPid: pid);
         final path = stagingPath(pid);
-        expect(rig.runnerArgs[0].last, path);
-        expect(rig.runnerArgs[2], contains(path));
-        expect(rig.runnerArgs[3].last, path);
-        final others = rig.runnerArgs.expand((a) => a).where(
-              (a) => a.startsWith('/data/local/tmp/') && a != path,
-            );
+        expect(rig.runnerArgs[1].last, path);
+        expect(rig.runnerArgs[3], contains(path));
+        expect(rig.runnerArgs[4].last, path);
+        final others = rig.runnerArgs
+            .expand((a) => a)
+            .where((a) => a.startsWith('/data/local/tmp/') && a != path);
         expect(others, isEmpty);
       }
     });
 
     test('D4 never pushes the snapshot files', () async {
       final dir = await bundleDir();
-      final rig = Rig();
+      final rig = await matchingRig();
       await rig.go(<String>['android', 'install', dir.path]);
       final all = rig.runnerArgs.expand((a) => a).join(' ');
       expect(all, isNot(contains('vm_snapshot_data')));
@@ -263,7 +287,7 @@ void main() {
 
     test('D5 missing kernel_blob.bin exits 1 with no adb call', () async {
       final dir = await bundleDir(withKernel: false);
-      final rig = Rig();
+      final rig = await matchingRig();
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.calls, isEmpty);
       expect(rig.err.toString(), isNotEmpty);
@@ -271,7 +295,7 @@ void main() {
 
     test('D5 nonexistent localPath exits 1 with no adb call', () async {
       final dir = await bundleDir();
-      final rig = Rig();
+      final rig = await matchingRig();
       final missing = '${dir.path}/does_not_exist';
       expect(await rig.go(<String>['android', 'install', missing]), 1);
       expect(rig.calls, isEmpty);
@@ -279,17 +303,18 @@ void main() {
 
     test('push failure exits 1 and stops (no further calls)', () async {
       final dir = await bundleDir();
-      final rig = Rig(handler: failOn(pushCall(dir)));
+      final rig = await matchingRig(other: failOn(pushCall(dir)));
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
-      expect(rig.runnerArgs, <List<String>>[pushCall(dir)]);
+      expect(rig.runnerArgs, <List<String>>[dumpsysCall, pushCall(dir)]);
       expect(rig.err.toString(), isNotEmpty);
     });
 
     test('run-as mkdir failure exits 1, skips cp, still cleans up', () async {
       final dir = await bundleDir();
-      final rig = Rig(handler: failOn(mkdirCall));
+      final rig = await matchingRig(other: failOn(mkdirCall));
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall,
         pushCall(dir),
         mkdirCall,
         cleanupCall,
@@ -299,9 +324,10 @@ void main() {
 
     test('run-as cp failure exits 1 and still cleans up', () async {
       final dir = await bundleDir();
-      final rig = Rig(handler: failOn(cpCall));
+      final rig = await matchingRig(other: failOn(cpCall));
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall,
         pushCall(dir),
         mkdirCall,
         cpCall,
@@ -311,25 +337,54 @@ void main() {
 
     test('cleanup failure after success still exits 0', () async {
       final dir = await bundleDir();
-      final rig = Rig(handler: failOn(cleanupCall));
+      final rig = await matchingRig(other: failOn(cleanupCall));
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
-      expect(rig.runnerArgs, hasLength(4));
+      expect(rig.runnerArgs, hasLength(5));
     });
 
     test('cp failure stays exit 1 even if cleanup also fails', () async {
       final dir = await bundleDir();
-      final rig = Rig(
-        handler: (call) {
+      final rig = await matchingRig(
+        other: (call) {
           final joined = call.arguments.join('\u0000');
           return joined == cpCall.join('\u0000') ||
                   joined == cleanupCall.join('\u0000')
-              ? failed()
+              ? sr.failed()
               : null;
         },
       );
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.runnerArgs.last, cleanupCall);
     });
+
+    for (final serial in <String?>['emu-1', null]) {
+      test('D13 install ${serial == null ? 'without' : 'with'} --serial',
+          () async {
+        final dir = await bundleDir();
+        final rig = await matchingRig();
+        final code = await rig.go(<String>[
+          'android',
+          if (serial != null) ...<String>['--serial', serial],
+          'install',
+          dir.path,
+        ]);
+        expect(code, 0);
+
+        expect(rig.calls, hasLength(5));
+        for (final call in rig.calls) {
+          expect(call.executable, 'adb', reason: '$call');
+          if (serial != null) {
+            expect(
+              call.arguments.take(2).toList(),
+              <String>['-s', serial],
+              reason: '$call',
+            );
+          } else {
+            expect(call.arguments.first, isNot('-s'), reason: '$call');
+          }
+        }
+      });
+    }
   });
 
   group('E18 run start sequence', () {
@@ -639,10 +694,6 @@ void main() {
         case 'ping':
           await rig.go(<String>['android', ...serialArgs, 'ping']);
           break;
-        case 'install':
-          final dir = await bundleDir();
-          await rig.go(<String>['android', ...serialArgs, 'install', dir.path]);
-          break;
         case 'uninstall':
           await rig.go(<String>['android', ...serialArgs, 'uninstall']);
           break;
@@ -663,7 +714,6 @@ void main() {
 
     for (final command in <String>[
       'ping',
-      'install',
       'uninstall',
       'run',
       'forward',

@@ -7,6 +7,8 @@ import 'package:args/command_runner.dart' show UsageException;
 
 import 'common.dart';
 import 'logcat.dart';
+import 'shell_build.dart';
+import 'shell_version.dart';
 import 'vm_service.dart';
 
 /// Android package name of the prebuilt Perch shell APK.
@@ -65,7 +67,15 @@ ArgParser buildAndroidParser() {
   return ArgParser()
     ..addOption('serial', help: 'adb serial of the target device.')
     ..addCommand('ping')
-    ..addCommand('install')
+    ..addCommand(
+      'install',
+      ArgParser()
+        ..addFlag(
+          'no-auto-shell',
+          negatable: false,
+          help: 'Fail instead of building/installing a matching shell.',
+        ),
+    )
     ..addCommand('uninstall')
     ..addCommand('run')
     ..addCommand('forward');
@@ -77,7 +87,10 @@ Usage: perch android [--serial <id>] <subcommand>
 
 Subcommands:
   ping                         Exit 0 if a device is ready over adb.
-  install <localPath>          Copy <localPath>/kernel_blob.bin into the shell.
+  install <localPath> [--no-auto-shell]
+                               Make sure the installed shell matches the
+                               project's Flutter SDK (building it if needed),
+                               then copy <localPath>/kernel_blob.bin into it.
   uninstall                    Remove the pushed kernel.
   run                          Restart the shell and print its VM service URL.
   forward <hostPort> <devPort> Forward a port until terminated.
@@ -100,6 +113,7 @@ Future<int> runAndroid(
   required int hostPid,
   required Duration pidPollInterval,
   required Duration pidTimeout,
+  required ShellHost host,
 }) async {
   final usage = androidUsage(parser);
   final command = results.command;
@@ -132,7 +146,15 @@ Future<int> runAndroid(
       return _ping(adb, serial, out, err);
     case 'install':
       expectArgs(1, ' <localPath>');
-      return _install(adb, rest.single, stagingPath(hostPid), out, err);
+      return _install(
+        adb,
+        rest.single,
+        stagingPath(hostPid),
+        out,
+        err,
+        host: host,
+        autoShell: !(command['no-auto-shell'] as bool),
+      );
     case 'uninstall':
       expectArgs(0, '');
       // Non-zero (e.g. shell not installed, so run-as fails) exits 1.
@@ -222,8 +244,10 @@ Future<int> _install(
   String localPath,
   String staging,
   StringSink out,
-  StringSink err,
-) async {
+  StringSink err, {
+  required ShellHost host,
+  required bool autoShell,
+}) async {
   // Only the kernel is pushed: the shell's own snapshots match its engine.
   final base = localPath.replaceFirst(RegExp(r'[/\\]+$'), '');
   final kernel = '$base/$_kernelBlob';
@@ -231,6 +255,13 @@ Future<int> _install(
     err.writeln('No $_kernelBlob found in "$localPath".');
     return exitProblem;
   }
+
+  // The kernel only boots on a shell built from the same engine, so make
+  // sure the installed shell matches the project's Flutter SDK first.
+  if (!await _ensureMatchingShell(adb, host, autoShell: autoShell)) {
+    return exitProblem;
+  }
+
   // adb can't write the app's private dirs, so stage in /data/local/tmp and
   // let `run-as` (which runs as the app, cwd = its data dir) copy it in.
   if (await adb(<String>['push', kernel, staging]) == null) {
@@ -247,6 +278,56 @@ Future<int> _install(
   if (!copied) return exitProblem;
   out.writeln('Installed $kernel to $kShellPackage:$kAppKernelPath');
   return exitOk;
+}
+
+/// Makes sure the installed shell was built for the project SDK's engine,
+/// (re)installing a cached or freshly built one if not. Returns false after
+/// writing a message on failure, or when [autoShell] is off and the shell
+/// doesn't match.
+Future<bool> _ensureMatchingShell(
+  _Adb adb,
+  ShellHost host, {
+  required bool autoShell,
+}) async {
+  final sdk = await resolveFlutterSdk(host);
+  if (sdk == null) return false;
+
+  final dump =
+      await adb(<String>['shell', 'dumpsys', 'package', kShellPackage]);
+  if (dump == null) return false;
+  final versionName = parseShellVersionName('${dump.stdout}');
+  final installed = versionName == null ? null : parseShellBuildId(versionName);
+  // Only the engine matters: the kernel format follows the engine's Dart VM.
+  if (installed != null && installed.engineRev12 == sdk.engineRev12) {
+    return true;
+  }
+
+  final have = versionName == null
+      ? 'The Perch shell is not installed on the device.'
+      : 'The installed Perch shell ($versionName) was not built for this '
+          'project\'s Flutter SDK.';
+  final want = 'It needs a shell for Flutter ${sdk.version} '
+      '(engine ${sdk.engineRev12}).';
+
+  if (!autoShell) {
+    final cacheRoot = host.resolveCacheRoot();
+    if (cacheRoot == null) return false;
+    host.err
+      ..writeln(have)
+      ..writeln(want)
+      ..writeln('To fix it, run `perch shell build`, then '
+          '`adb install -r ${shellApkPath(cacheRoot, sdk.engineRev12)}`.');
+    return false;
+  }
+
+  host.out
+    ..writeln(have)
+    ..writeln(want);
+  final apk = await ensureShellApk(host, sdk);
+  if (apk == null) return false;
+  if (await adb(<String>['install', '-r', apk]) == null) return false;
+  host.out.writeln('Installed the Perch shell from $apk');
+  return true;
 }
 
 String _describe(Duration d) =>

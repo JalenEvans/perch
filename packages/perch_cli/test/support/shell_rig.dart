@@ -1,0 +1,278 @@
+import 'dart:io';
+
+import 'package:perch_cli/perch_cli.dart';
+import 'package:test/test.dart';
+
+/// One real Flutter SDK whose version files and Android templates are
+/// available as fixtures.
+class TestSdk {
+  const TestSdk(this.version, this.rev12, this.gradleName, this.kts);
+
+  final String version;
+  final String rev12;
+
+  /// File name `flutter create` writes under `android/app/`.
+  final String gradleName;
+  final bool kts;
+
+  String get buildName => '$version-perch-$rev12';
+
+  String get gradleFixture => kts
+      ? 'templates/$version/build.gradle.kts.tmpl'
+      : 'templates/$version/build.gradle.tmpl';
+}
+
+const TestSdk sdk3106 = TestSdk(
+  '3.10.6',
+  'cdbeda788a29',
+  'build.gradle',
+  false,
+);
+const TestSdk sdk3500 = TestSdk(
+  '3.50.0',
+  '371f77202a73',
+  'build.gradle.kts',
+  true,
+);
+
+String fixture(String relative) =>
+    File('test/fixtures/$relative').readAsStringSync();
+
+/// Files the (faked) shell template embeds, keyed by project-relative path.
+const Map<String, String> shellTemplate = <String, String>{
+  'lib/main.dart': '// perch shell main\nvoid main() {}\n',
+  'pubspec.yaml': 'name: perch_shell\n# perch shell pubspec\n',
+  'android/app/src/main/kotlin/dev/perch/shell/MainActivity.kt':
+      'package dev.perch.shell\n\nclass MainActivity\n',
+  'android/app/src/main/kotlin/dev/perch/shell/KernelSwap.kt':
+      'package dev.perch.shell\n\nobject KernelSwap\n',
+};
+
+const String generatedMainActivity =
+    'android/app/src/main/kotlin/dev/perch/perch_shell/MainActivity.kt';
+const String generatedProperties =
+    'org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=2G\n'
+    'android.useAndroidX=true\n'
+    'android.enableJetifier=true\n';
+
+class Call {
+  Call(
+    this.executable,
+    this.arguments, {
+    this.workingDirectory,
+    this.environment,
+  });
+
+  final String executable;
+  final List<String> arguments;
+  final String? workingDirectory;
+  final Map<String, String>? environment;
+
+  @override
+  String toString() => '$executable ${arguments.join(' ')}';
+}
+
+ProcessResult ok([String stdout = '']) => ProcessResult(0, 0, stdout, '');
+
+ProcessResult failed([int code = 1, String stderr = 'boom']) =>
+    ProcessResult(0, code, '', stderr);
+
+/// Creates a fake SDK root under [parent] from the real version fixtures.
+String makeSdkRoot(Directory parent, TestSdk sdk) {
+  final root = Directory('${parent.path}/flutter-${sdk.version}')
+    ..createSync(recursive: true);
+  Directory('${root.path}/bin/cache').createSync(recursive: true);
+  Directory('${root.path}/bin/internal').createSync(recursive: true);
+  void copy(String fixturePath, String to) {
+    final source = File('test/fixtures/$fixturePath');
+    if (source.existsSync()) {
+      File('${root.path}/$to').writeAsStringSync(source.readAsStringSync());
+    }
+  }
+
+  copy('sdk/${sdk.version}/version', 'version');
+  copy(
+    'sdk/${sdk.version}/flutter.version.json',
+    'bin/cache/flutter.version.json',
+  );
+  copy('sdk/${sdk.version}/engine.version', 'bin/internal/engine.version');
+  return root.path;
+}
+
+/// A hand-written harness for `perch shell build` and `perch android install`.
+///
+/// `flutter create` and `flutter build apk` go through [buildRunner] (the
+/// seam that carries a working directory and environment); `adb` and
+/// `which` go through the plain runner.
+class ShellRig {
+  ShellRig._(this.tmp, this.sdk, this.sdkRoot, this.handler);
+
+  static Future<ShellRig> create({
+    TestSdk sdk = sdk3500,
+    ProcessResult? Function(Call call)? handler,
+  }) async {
+    final tmp = await Directory.systemTemp.createTemp('perch_shell_test_');
+    addTearDown(() => tmp.delete(recursive: true));
+    return ShellRig._(tmp, sdk, makeSdkRoot(tmp, sdk), handler);
+  }
+
+  final Directory tmp;
+  final TestSdk sdk;
+  final String sdkRoot;
+  final ProcessResult? Function(Call call)? handler;
+
+  // Knobs for the faked flutter tool.
+  int createExit = 0;
+  int buildExit = 0;
+  bool createThrows = false;
+  bool writeApk = true;
+  bool omitGradle = false;
+  String? gradleOverride;
+
+  /// Runner calls (adb, which).
+  final List<Call> calls = <Call>[];
+
+  /// Build-runner calls (flutter create / flutter build).
+  final List<Call> builds = <Call>[];
+
+  /// Files as they were when `flutter build` started (null = missing).
+  final Map<String, String?> atBuild = <String, String?>{};
+  bool? staleExistedAtCreate;
+
+  final StringBuffer out = StringBuffer();
+  final StringBuffer err = StringBuffer();
+
+  String get cacheRoot => '${tmp.path}/cache';
+  String get home => '${tmp.path}/home';
+  String get buildDir => '$cacheRoot/${sdk.rev12}/perch_shell';
+  String get apkPath => '$buildDir/build/app/outputs/flutter-apk/app-debug.apk';
+  String get gradlePath => 'android/app/${sdk.gradleName}';
+  String get manifestPath => 'android/app/src/main/AndroidManifest.xml';
+  String get propertiesPath => 'android/gradle.properties';
+
+  File file(String relative) => File('$buildDir/$relative');
+
+  String? read(String relative) {
+    final f = file(relative);
+    return f.existsSync() ? f.readAsStringSync() : null;
+  }
+
+  void putApk() {
+    File(apkPath)
+      ..createSync(recursive: true)
+      ..writeAsStringSync('apk');
+  }
+
+  Map<String, String> environment({bool withRoot = true}) => <String, String>{
+        'HOME': home,
+        if (withRoot) 'FLUTTER_ROOT': sdkRoot,
+      };
+
+  Future<ProcessResult> _runner(
+      String executable, List<String> arguments) async {
+    final call = Call(executable, arguments);
+    calls.add(call);
+    final h = handler;
+    final custom = h == null ? null : h(call);
+    return custom ?? ok();
+  }
+
+  Future<ProcessResult> _build(
+    String executable,
+    List<String> arguments, {
+    String? workingDirectory,
+    Map<String, String>? environment,
+  }) async {
+    builds.add(
+      Call(
+        executable,
+        arguments,
+        workingDirectory: workingDirectory,
+        environment: environment,
+      ),
+    );
+    if (arguments.first == 'create') {
+      staleExistedAtCreate = File('$buildDir/stale.txt').existsSync();
+      if (createThrows) {
+        throw ProcessException(executable, arguments, 'cannot run', 2);
+      }
+      if (createExit != 0) return failed(createExit);
+      _writeGeneratedProject();
+      return ok();
+    }
+    if (arguments.first == 'build') {
+      for (final path in <String>[
+        ...shellTemplate.keys,
+        generatedMainActivity,
+        gradlePath,
+        manifestPath,
+        propertiesPath,
+      ]) {
+        atBuild[path] = read(path);
+      }
+      if (buildExit != 0) return failed(buildExit);
+      if (writeApk) putApk();
+      return ok();
+    }
+    fail('unexpected flutter command: $executable ${arguments.join(' ')}');
+  }
+
+  void _writeGeneratedProject() {
+    void write(String relative, String content) {
+      file(relative)
+        ..createSync(recursive: true)
+        ..writeAsStringSync(content);
+    }
+
+    if (!omitGradle) {
+      write(
+        gradlePath,
+        gradleOverride ??
+            fixture(sdk.gradleFixture)
+                .replaceAll('{{androidIdentifier}}', 'dev.perch.perch_shell'),
+      );
+    }
+    write(
+      manifestPath,
+      fixture('templates/${sdk.version}/AndroidManifest.xml.tmpl')
+          .replaceAll('{{projectName}}', 'perch_shell'),
+    );
+    write(propertiesPath, generatedProperties);
+    write(
+      generatedMainActivity,
+      'package dev.perch.perch_shell\n\nclass MainActivity\n',
+    );
+    write('lib/main.dart', '// generated main\nvoid main() {}\n');
+    write('pubspec.yaml', 'name: perch_shell\n# generated pubspec\n');
+  }
+
+  Future<int> go(
+    List<String> args, {
+    Map<String, String>? env,
+    bool useCacheRoot = true,
+    int hostPid = 777,
+  }) {
+    final BuildRunner buildRunner = _build;
+    return run(
+      args,
+      runner: _runner,
+      buildRunner: buildRunner,
+      out: out,
+      err: err,
+      operatingSystem: 'macos',
+      environment: env ?? environment(),
+      cacheRoot: useCacheRoot ? cacheRoot : null,
+      shellTemplate: shellTemplate,
+      hostPid: hostPid,
+    ).timeout(const Duration(seconds: 10));
+  }
+
+  List<String> get outLines => out
+      .toString()
+      .split('\n')
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty)
+      .toList();
+
+  List<List<String>> get runnerArgs => calls.map((c) => c.arguments).toList();
+}

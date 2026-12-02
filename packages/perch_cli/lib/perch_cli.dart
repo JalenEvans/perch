@@ -9,7 +9,10 @@ import 'package:args/command_runner.dart' show UsageException;
 import 'src/android.dart';
 import 'src/common.dart';
 import 'src/doctor.dart';
+import 'src/embed.dart';
 import 'src/setup.dart';
+import 'src/shell_build.dart';
+import 'src/shell_template.g.dart';
 
 export 'src/android.dart'
     show
@@ -41,6 +44,7 @@ export 'src/sdk.dart'
         locateFlutterRoot,
         readFlutterSdk;
 export 'src/setup.dart' show perchCustomDeviceJson;
+export 'src/shell_build.dart' show BuildRunner;
 export 'src/vm_service.dart' show parseVmServiceLine;
 
 /// The version of the `perch` CLI.
@@ -66,6 +70,13 @@ const Duration _defaultPidTimeout = Duration(seconds: 10);
 /// 1 if the shell prints no VM service banner within [bannerTimeout] (60
 /// seconds). `android install` stages through a device path keyed by
 /// [hostPid] (this process's pid when null).
+///
+/// `shell build`, and `android install` when the installed shell doesn't
+/// match the project's SDK, run `flutter create`/`flutter build` through
+/// [buildRunner] (default: [Process.run]). They read `FLUTTER_ROOT` and the
+/// home directory from [environment] (default: [Platform.environment]), cache
+/// shells under [cacheRoot] (default: `<home>/.perch/shells`) and overlay
+/// [shellTemplate] (default: the template embedded in perch).
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -78,16 +89,34 @@ Future<int> run(
   int? hostPid,
   Duration? pidPollInterval,
   Duration? pidTimeout,
+  BuildRunner? buildRunner,
+  Map<String, String>? environment,
+  String? cacheRoot,
+  Map<String, String>? shellTemplate,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
+  final shellParser = buildShellParser();
   final parser = ArgParser()
     ..addFlag('help', abbr: 'h', negatable: false, help: 'Show this help.')
     ..addFlag('version', negatable: false, help: 'Print the perch version.')
     ..addCommand('doctor')
     ..addCommand('android', androidParser)
-    ..addCommand('setup', setupParser);
+    ..addCommand('setup', setupParser)
+    ..addCommand('shell', shellParser);
   final usage = _usage(parser);
+
+  final host = ShellHost(
+    runner: runner,
+    buildRunner: buildRunner ?? _processRunBuild,
+    environment: environment ?? Platform.environment,
+    cacheRoot: cacheRoot,
+    operatingSystem: operatingSystem,
+    loadShellTemplate: () =>
+        shellTemplate ?? decodeShellTemplate(kShellTemplate),
+    out: out,
+    err: err,
+  );
 
   try {
     final ArgResults results;
@@ -132,7 +161,10 @@ Future<int> run(
           hostPid: hostPid ?? pid,
           pidPollInterval: pidPollInterval ?? _defaultPidPollInterval,
           pidTimeout: pidTimeout ?? _defaultPidTimeout,
+          host: host,
         );
+      case 'shell':
+        return await runShell(command, parser: shellParser, host: host);
       case 'setup':
         return await runSetup(
           command,
@@ -174,6 +206,20 @@ Commands:
   doctor    Check that the host environment is ready for Perch.
   android   adb-backed commands the Flutter tool runs for the Perch device.
   setup     Register Perch as a Flutter custom device.
+  shell     Build the Perch shell APK for a Flutter SDK.
 
 Options:
 ${parser.usage}''';
+
+Future<ProcessResult> _processRunBuild(
+  String executable,
+  List<String> arguments, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+}) =>
+    Process.run(
+      executable,
+      arguments,
+      workingDirectory: workingDirectory,
+      environment: environment,
+    );

@@ -35,9 +35,23 @@ Future<void> main(List<String> arguments) async {
         args,
         runInShell: _needsShell(executable),
       ),
+      buildRunner: (
+        String executable,
+        List<String> args, {
+        String? workingDirectory,
+        Map<String, String>? environment,
+      }) =>
+          Process.run(
+        executable,
+        args,
+        workingDirectory: workingDirectory,
+        environment: environment,
+        runInShell: _needsShell(executable),
+      ),
       out: stdout,
       err: stderr,
       operatingSystem: Platform.operatingSystem,
+      environment: Platform.environment,
       terminate: terminate?.future,
     );
   } finally {
@@ -50,7 +64,10 @@ Future<void> main(List<String> arguments) async {
   }
 }
 
-/// On Windows `flutter` is `flutter.bat`, which only resolves through the
-/// shell. Other tools (adb.exe) run directly, never via cmd.exe.
+/// On Windows `flutter` is `flutter.bat`, which only runs through the shell
+/// (both bare `flutter` and an SDK's `...\bin\flutter.bat`). Other tools
+/// (adb.exe) run directly, never via cmd.exe.
 bool _needsShell(String executable) =>
-    Platform.isWindows && executable == 'flutter';
+    Platform.isWindows &&
+    (executable == 'flutter' ||
+        executable.toLowerCase().endsWith('flutter.bat'));

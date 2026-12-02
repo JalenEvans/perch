@@ -1,0 +1,377 @@
+import 'dart:io';
+
+import 'package:perch_cli/perch_cli.dart';
+import 'package:test/test.dart';
+
+import 'support/shell_rig.dart';
+
+const int hostPid = 777;
+
+/// `adb shell dumpsys package dev.perch.shell` output for a given versionName,
+/// derived from a real capture of the installed shell.
+String dumpsysFor(String versionName) => fixture('dumpsys/installed.txt')
+    .replaceFirst('versionName=0.1.0', 'versionName=$versionName');
+
+String get missingDump => fixture('dumpsys/missing.txt');
+
+/// The 3.50.0 revision the rig's SDK reports.
+const String currentRev = '371f77202a73';
+final String matching = dumpsysFor('3.50.0-perch-$currentRev');
+final String stale = dumpsysFor('3.50.0-perch-aaaaaaaaaaaa');
+
+Future<Directory> bundleDir({bool withKernel = true}) async {
+  final dir = await Directory.systemTemp.createTemp('perch_cli_install_');
+  addTearDown(() => dir.delete(recursive: true));
+  if (withKernel) {
+    File('${dir.path}/kernel_blob.bin').writeAsStringSync('kernel');
+  }
+  return dir;
+}
+
+List<String> dumpsysCall({String? serial}) => adbArgs(
+      <String>['shell', 'dumpsys', 'package', kShellPackage],
+      serial: serial,
+    );
+
+List<String> installCall(String apk, {String? serial}) =>
+    adbArgs(<String>['install', '-r', apk], serial: serial);
+
+/// The existing kernel push flow, as run after any shell (re)install.
+List<List<String>> kernelFlow(Directory dir, {String? serial}) {
+  final staging = stagingPath(hostPid);
+  return <List<String>>[
+    adbArgs(<String>['push', '${dir.path}/kernel_blob.bin', staging],
+        serial: serial),
+    adbArgs(
+      <String>['shell', 'run-as', kShellPackage, 'mkdir', '-p', 'files/perch'],
+      serial: serial,
+    ),
+    adbArgs(
+      <String>[
+        'shell',
+        'run-as',
+        kShellPackage,
+        'cp',
+        staging,
+        kAppKernelPath,
+      ],
+      serial: serial,
+    ),
+    adbArgs(<String>['shell', 'rm', '-f', staging], serial: serial),
+  ];
+}
+
+/// Answers dumpsys with [dump]; everything else goes to [other] (or succeeds).
+ProcessResult? Function(Call) respond(
+  String dump, {
+  ProcessResult? Function(Call)? other,
+}) {
+  return (call) {
+    if (call.arguments.contains('dumpsys')) return ok(dump);
+    return other == null ? null : other(call);
+  };
+}
+
+void main() {
+  group('E15 install checks the installed shell version', () {
+    test('matching engine revision: only the kernel push flow runs', () async {
+      final rig = await ShellRig.create(handler: respond(matching));
+      final dir = await bundleDir();
+
+      final code = await rig.go(<String>['android', 'install', dir.path]);
+      expect(code, 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        ...kernelFlow(dir),
+      ]);
+      expect(rig.builds, isEmpty);
+    });
+
+    test('only the engine revision matters, not the flutter version', () async {
+      final rig = await ShellRig.create(
+        handler: respond(dumpsysFor('3.99.9-perch-$currentRev')),
+      );
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        ...kernelFlow(dir),
+      ]);
+    });
+
+    test('mismatch with a cached apk: install -r, then the kernel flow',
+        () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        installCall(rig.apkPath),
+        ...kernelFlow(dir),
+      ]);
+      expect(rig.builds, isEmpty, reason: 'cache hit means no build');
+    });
+
+    test('mismatch without a cache: builds the shell, then installs it',
+        () async {
+      late ShellRig rig;
+      int? buildsAtInstall;
+      rig = await ShellRig.create(
+        handler: respond(
+          stale,
+          other: (call) {
+            if (call.arguments.contains('install')) {
+              buildsAtInstall = rig.builds.length;
+            }
+            return null;
+          },
+        ),
+      );
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.builds, hasLength(2));
+      expect(rig.builds[0].arguments.first, 'create');
+      expect(
+          rig.builds[1].arguments.take(2).toList(), <String>['build', 'apk']);
+      expect(buildsAtInstall, 2, reason: 'build finishes before adb install');
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        installCall(rig.apkPath),
+        ...kernelFlow(dir),
+      ]);
+    });
+
+    test('shell not installed behaves like a mismatch', () async {
+      final rig = await ShellRig.create(handler: respond(missingDump));
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        installCall(rig.apkPath),
+        ...kernelFlow(dir),
+      ]);
+    });
+
+    test('a shell without a perch build name (0.1.0) is replaced', () async {
+      final rig = await ShellRig.create(
+        handler: respond(fixture('dumpsys/installed.txt')),
+      );
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs[1], installCall(rig.apkPath));
+    });
+
+    test('the project SDK falls back to `which flutter`', () async {
+      late ShellRig rig;
+      rig = await ShellRig.create(
+        handler: (call) {
+          if (call.executable == 'which') {
+            return ok('${rig.sdkRoot}/bin/flutter\n');
+          }
+          if (call.arguments.contains('dumpsys')) return ok(matching);
+          return null;
+        },
+      );
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', 'install', dir.path],
+        env: rig.environment(withRoot: false),
+      );
+      expect(code, 0);
+      expect(
+        rig.calls.where((c) => c.executable == 'which').single.arguments,
+        <String>['flutter'],
+      );
+      expect(rig.runnerArgs, containsAll(kernelFlow(dir)));
+    });
+
+    test('no flutter found: exit 1 and nothing is pushed or installed',
+        () async {
+      final rig = await ShellRig.create(
+        handler: (call) {
+          if (call.executable == 'which') return failed();
+          if (call.arguments.contains('dumpsys')) return ok(matching);
+          return null;
+        },
+      );
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', 'install', dir.path],
+        env: rig.environment(withRoot: false),
+      );
+      expect(code, 1);
+      expect(rig.err.toString().toLowerCase(), contains('flutter'));
+      final all = rig.runnerArgs.expand((a) => a);
+      expect(all, isNot(contains('push')));
+      expect(all, isNot(contains('install')));
+    });
+
+    test('install has no --flutter-root flag: usage error 64', () async {
+      final rig = await ShellRig.create(handler: respond(matching));
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', 'install', dir.path, '--flutter-root', rig.sdkRoot],
+      );
+      expect(code, 64);
+      expect(rig.calls, isEmpty);
+    });
+
+    test('missing kernel_blob.bin: exit 1 before any adb call', () async {
+      final rig = await ShellRig.create(handler: respond(matching));
+      final dir = await bundleDir(withKernel: false);
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.calls, isEmpty);
+      expect(rig.builds, isEmpty);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('nonexistent localPath: exit 1 before any adb call', () async {
+      final rig = await ShellRig.create(handler: respond(matching));
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', 'install', '${dir.path}/does_not_exist'],
+      );
+      expect(code, 1);
+      expect(rig.calls, isEmpty);
+    });
+  });
+
+  group('E16 install failures and --no-auto-shell', () {
+    test('adb install failure: exit 1, the kernel is not pushed', () async {
+      final rig = await ShellRig.create(
+        handler: respond(
+          stale,
+          other: (call) => call.arguments.contains('install') ? failed() : null,
+        ),
+      );
+      rig.putApk();
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        installCall(rig.apkPath),
+      ]);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('shell build failure: exit 1, no install and no push', () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      rig.buildExit = 1;
+      final dir = await bundleDir();
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs, <List<String>>[dumpsysCall()]);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    final noAuto = <String, String Function()>{
+      'mismatch': () => stale,
+      'not installed': () => missingDump,
+      'shell without a perch build name': () =>
+          fixture('dumpsys/installed.txt'),
+    };
+    noAuto.forEach((name, dump) {
+      test('--no-auto-shell with $name: exit 1 and tells how to fix it',
+          () async {
+        final rig = await ShellRig.create(handler: respond(dump()));
+        final dir = await bundleDir();
+
+        final code = await rig.go(
+          <String>['android', 'install', dir.path, '--no-auto-shell'],
+        );
+        expect(code, 1);
+        final message = rig.err.toString();
+        expect(message, contains('perch shell build'));
+        expect(message, contains('adb install -r'));
+        expect(message, contains(rig.apkPath));
+        expect(rig.runnerArgs, <List<String>>[dumpsysCall()]);
+        expect(rig.builds, isEmpty);
+      });
+    });
+
+    test('--no-auto-shell may come before the path', () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', 'install', '--no-auto-shell', dir.path],
+      );
+      expect(code, 1);
+      expect(rig.err.toString(), contains('perch shell build'));
+      expect(rig.runnerArgs, <List<String>>[dumpsysCall()]);
+    });
+
+    test('--no-auto-shell still errors when an apk is already cached',
+        () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      rig.putApk();
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', 'install', dir.path, '--no-auto-shell'],
+      );
+      expect(code, 1);
+      expect(rig.runnerArgs, <List<String>>[dumpsysCall()]);
+    });
+
+    test('--no-auto-shell with a matching shell installs the kernel as usual',
+        () async {
+      final rig = await ShellRig.create(handler: respond(matching));
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', 'install', dir.path, '--no-auto-shell'],
+      );
+      expect(code, 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        ...kernelFlow(dir),
+      ]);
+    });
+
+    test('--serial applies to dumpsys, install -r and the kernel push',
+        () async {
+      final rig = await ShellRig.create(handler: respond(stale));
+      rig.putApk();
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', '--serial', 'emu-1', 'install', dir.path],
+      );
+      expect(code, 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(serial: 'emu-1'),
+        installCall(rig.apkPath, serial: 'emu-1'),
+        ...kernelFlow(dir, serial: 'emu-1'),
+      ]);
+    });
+
+    test('--serial applies to the matching-shell flow too', () async {
+      final rig = await ShellRig.create(handler: respond(matching));
+      final dir = await bundleDir();
+
+      final code = await rig.go(
+        <String>['android', '--serial', 'emu-1', 'install', dir.path],
+      );
+      expect(code, 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(serial: 'emu-1'),
+        ...kernelFlow(dir, serial: 'emu-1'),
+      ]);
+    });
+  });
+}

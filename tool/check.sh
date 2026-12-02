@@ -73,6 +73,11 @@ for rel in packages/perch_protocol packages/perch_cli apps/perch_shell; do
   step "$rel" "flutter pub get"
   "$FLUTTER" pub get
 
+  if [[ "$rel" == "packages/perch_cli" ]]; then
+    step "$rel" "embedded shell template is up to date"
+    "$DART" run tool/embed_shell.dart --check
+  fi
+
   if (( CHECK_FORMAT )); then
     step "$rel" "dart format"
     "$DART" format --output=none --set-exit-if-changed .
