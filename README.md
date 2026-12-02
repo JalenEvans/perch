@@ -31,7 +31,8 @@ committed.
 
 ## Try it (Android)
 
-Verified on an API 30 emulator.
+Verified on an API 30 emulator and on a physical Galaxy S-series phone (Android
+17) over wireless adb.
 
 1. Get a `perch` binary, either compiled:
 
@@ -44,16 +45,24 @@ Verified on an API 30 emulator.
 2. Register the device:
 
    ```sh
-   perch setup [--serial <adb-serial>] [--perch-command <path-to-perch>]
+   perch setup [--serial <adb-serial>]
    ```
 
    This enables Flutter's custom-devices feature and registers the `perch`
-   device. `--perch-command` takes a single path (spaces are fine).
-   `perch setup --print` shows the JSON. To undo:
+   device, pointing it at the running perch binary (`--perch-command <path>`
+   overrides this). Running it again replaces the device instead of duplicating
+   it. `perch setup --print` shows the JSON. To undo:
    `flutter custom-devices delete -d perch` and
    `flutter config --no-enable-custom-devices`.
 
-3. In your project, run `flutter run -d perch`. Hot reload (`r`) and hot
+3. Check your setup with `perch doctor`. It shows PASS/WARN/FAIL per check, with
+   fix hints.
+
+4. Optional: run `perch prepare` in your project to build the shell up front
+   with live progress. Otherwise the first `flutter run -d perch` may look stuck
+   for 1–2 minutes. Ctrl-C cancels a prepare cleanly.
+
+5. In your project, run `flutter run -d perch`. Hot reload (`r`) and hot
    restart (`R`) work, and app `print()` output and engine logs appear in
    `flutter run` (logcat is scoped to the shell's process). `flutter run` prints
    the DevTools URL, but DevTools isn't verified yet.
@@ -76,7 +85,8 @@ out.
 
 The first `flutter run -d perch` for a new Flutter version may look stuck for
 1–2 minutes while the shell builds (the install hook's output only shows on
-failure). To see progress, build ahead of time:
+failure). Run `perch prepare` first to see progress. To build the generic shell
+for a specific SDK:
 
 ```sh
 perch shell build [--flutter-root <sdk>] [--java-home <jdk>]
@@ -149,12 +159,18 @@ Plugin support:
 Known issue: if the install hook fails, `flutter run` keeps waiting (a Flutter
 tool limitation). Read the error above it and press `q`.
 
+### Physical devices
+
+USB works. For wireless adb, enable Wireless debugging on the phone and pair
+once with `adb pair <ip>:<port> <code>`. The device then shows up as
+`adb-<id>._adb-tls-connect._tcp`; pass that to `perch setup --serial`. Verified
+on a Galaxy S-series phone with Android 17 over wireless adb.
+
 ### Limitations
 
-- adb is required (USB or emulator; wireless adb should work but is unverified).
+- adb is required (USB, wireless or emulator).
 - Switching between projects on different Flutter versions reinstalls the shell
   each time.
-- Running `perch setup` twice adds a duplicate entry.
 - Use one adb device at a time, or pass `--serial` to `perch setup`.
 - iOS isn't supported yet.
 
