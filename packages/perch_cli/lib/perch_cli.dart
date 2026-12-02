@@ -61,6 +61,8 @@ const Duration _defaultPidPollInterval = Duration(milliseconds: 250);
 const Duration _defaultPidTimeout = Duration(seconds: 10);
 const Duration _defaultLockPollInterval = Duration(seconds: 1);
 const Duration _defaultLockTimeout = Duration(minutes: 15);
+const Duration _defaultLockHeartbeatInterval = Duration(seconds: 30);
+const Duration _defaultLockStaleAfter = Duration(minutes: 2);
 
 /// Runs the `perch` CLI with [args] and returns the process exit code.
 ///
@@ -85,9 +87,11 @@ const Duration _defaultLockTimeout = Duration(minutes: 15);
 /// home directory from [environment] (default: [Platform.environment]), cache
 /// shells under [cacheRoot] (default: `<home>/.perch/shells`) and overlay
 /// [shellTemplate] (default: the template embedded in perch). A build holds
-/// `<cacheRoot>/.lock`, polling a held lock every [lockPollInterval] (1
-/// second) for up to [lockTimeout] (15 minutes); [clock] (default:
-/// [DateTime.now]) times the lock.
+/// `<cacheRoot>/.lock`, refreshing its heartbeat every
+/// [lockHeartbeatInterval] (30 seconds); another perch polls a held lock
+/// every [lockPollInterval] (1 second) for up to [lockTimeout] (15 minutes)
+/// and takes it over once its heartbeat is older than [lockStaleAfter] (2
+/// minutes). [clock] (default: [DateTime.now]) times the lock.
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -107,6 +111,8 @@ Future<int> run(
   DateTime Function()? clock,
   Duration? lockPollInterval,
   Duration? lockTimeout,
+  Duration? lockHeartbeatInterval,
+  Duration? lockStaleAfter,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -134,6 +140,9 @@ Future<int> run(
     clock: clock ?? DateTime.now,
     lockPollInterval: lockPollInterval ?? _defaultLockPollInterval,
     lockTimeout: lockTimeout ?? _defaultLockTimeout,
+    lockHeartbeatInterval:
+        lockHeartbeatInterval ?? _defaultLockHeartbeatInterval,
+    lockStaleAfter: lockStaleAfter ?? _defaultLockStaleAfter,
   );
 
   try {

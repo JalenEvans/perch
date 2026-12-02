@@ -207,6 +207,9 @@ void main() {
           '${dir.path}/kernel_blob.bin',
           staging,
         ];
+    // adb push leaves the file readable only by the shell user; the app's
+    // run-as cp needs it world-readable.
+    final chmodCall = <String>['shell', 'chmod', 'a+r', staging];
     final mkdirCall = <String>[
       'shell',
       'run-as',
@@ -263,6 +266,7 @@ void main() {
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall,
         pushCall(dir),
+        chmodCall,
         mkdirCall,
         cpCall,
         cleanupCall,
@@ -279,8 +283,9 @@ void main() {
         await rig.go(<String>['android', 'install', dir.path], hostPid: pid);
         final path = stagingPath(pid);
         expect(rig.runnerArgs[1].last, path);
-        expect(rig.runnerArgs[3], contains(path));
-        expect(rig.runnerArgs[4].last, path);
+        expect(rig.runnerArgs[2].last, path);
+        expect(rig.runnerArgs[4], contains(path));
+        expect(rig.runnerArgs[5].last, path);
         final others = rig.runnerArgs
             .expand((a) => a)
             .where((a) => a.startsWith('/data/local/tmp/') && a != path);
@@ -328,6 +333,7 @@ void main() {
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall,
         pushCall(dir),
+        chmodCall,
         mkdirCall,
         cleanupCall,
       ]);
@@ -341,6 +347,7 @@ void main() {
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall,
         pushCall(dir),
+        chmodCall,
         mkdirCall,
         cpCall,
         cleanupCall,
@@ -351,7 +358,7 @@ void main() {
       final dir = await bundleDir();
       final rig = await matchingRig(other: failOn(cleanupCall));
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
-      expect(rig.runnerArgs, hasLength(6));
+      expect(rig.runnerArgs, hasLength(7));
       expect(rig.runnerArgs.last, stampCall);
     });
 
@@ -368,6 +375,21 @@ void main() {
       );
       expect(await rig.go(<String>['android', 'install', dir.path]), 1);
       expect(rig.runnerArgs.last, cleanupCall);
+    });
+
+    test('a failed chmod exits 1, skips mkdir and cp, still cleans up',
+        () async {
+      final dir = await bundleDir();
+      final rig = await matchingRig(other: failOn(chmodCall));
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall,
+        pushCall(dir),
+        chmodCall,
+        cleanupCall,
+      ]);
+      expect(rig.runnerArgs, isNot(contains(stampCall)));
+      expect(rig.err.toString(), isNotEmpty);
     });
 
     test('a failed cp writes no version stamp', () async {
@@ -389,7 +411,7 @@ void main() {
         ]);
         expect(code, 0);
 
-        expect(rig.calls, hasLength(6));
+        expect(rig.calls, hasLength(7));
         for (final call in rig.calls) {
           expect(call.executable, 'adb', reason: '$call');
           if (serial != null) {

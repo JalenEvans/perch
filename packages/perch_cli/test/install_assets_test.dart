@@ -74,6 +74,7 @@ List<List<String>> kernelFlow(Directory dir, {String? serial}) {
   return <List<String>>[
     adb(<String>['push', '${dir.path}/kernel_blob.bin', staging],
         serial: serial),
+    adb(<String>['shell', 'chmod', 'a+r', staging], serial: serial),
     adb(
       <String>['shell', 'run-as', kShellPackage, 'mkdir', '-p', 'files/perch'],
       serial: serial,
@@ -112,6 +113,13 @@ List<String> pushEntry(Directory dir, String entry,
     adb(<String>['push', '${dir.path}/$entry', '${stagingDir(pid)}/'],
         serial: serial);
 
+/// The asset staging dir must be world-readable (and traversable) before the
+/// app's run-as copy.
+List<String> chmodStaging({int pid = hostPid, String? serial}) => adb(
+      <String>['shell', 'chmod', '-R', 'a+rX', stagingDir(pid)],
+      serial: serial,
+    );
+
 List<String> runAs({int pid = hostPid, String? serial}) => adb(
       <String>[
         'shell',
@@ -138,6 +146,7 @@ List<List<String>> assetFlow(
       mkdirStaging(pid: pid, serial: serial),
       for (final entry in entries)
         pushEntry(dir, entry, pid: pid, serial: serial),
+      chmodStaging(pid: pid, serial: serial),
       runAs(pid: pid, serial: serial),
       cleanupStaging(pid: pid, serial: serial),
     ];
@@ -362,6 +371,39 @@ void main() {
       expect(rig.err.toString(), isNotEmpty);
     });
 
+    test('a failed chmod exits 1, skips the run-as copy, still cleans up',
+        () async {
+      final dir = await bundle(assets: typicalAssets);
+      final rig = await matchingRig(other: failOn(chmodStaging()));
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(rig.runnerArgs.skip(1 + kernelFlow(dir).length), <List<String>>[
+        mkdirStaging(),
+        for (final entry in typicalEntries) pushEntry(dir, entry),
+        chmodStaging(),
+        cleanupStaging(),
+      ]);
+      expect(rig.err.toString(), isNotEmpty);
+    });
+
+    test('no asset call is made when the kernel chmod failed', () async {
+      final dir = await bundle(assets: typicalAssets);
+      final rig = await matchingRig(
+        other: failOn(<String>[
+          'shell',
+          'chmod',
+          'a+r',
+          stagingPath(hostPid),
+        ]),
+      );
+
+      expect(await rig.go(<String>['android', 'install', dir.path]), 1);
+      expect(
+        rig.runnerArgs.expand((a) => a).join(' '),
+        isNot(contains('perch_assets')),
+      );
+    });
+
     test('a failed run-as copy exits 1 and still cleans up', () async {
       final dir = await bundle(assets: typicalAssets);
       final rig = await matchingRig(other: failOn(runAs()));
@@ -464,7 +506,7 @@ void main() {
         final assetCalls = rig.runnerArgs
             .where((a) => a.join(' ').contains('perch_assets'))
             .toList();
-        expect(assetCalls, hasLength(typicalEntries.length + 3));
+        expect(assetCalls, hasLength(typicalEntries.length + 4));
         for (final call in assetCalls) {
           expect(call.join(' '), contains('perch_assets_$pid'));
           if (pid != hostPid) {

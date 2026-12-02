@@ -79,6 +79,7 @@ List<List<String>> kernelFlow(
   return <List<String>>[
     adbArgs(<String>['push', '${dir.path}/kernel_blob.bin', staging],
         serial: serial),
+    adbArgs(<String>['shell', 'chmod', 'a+r', staging], serial: serial),
     adbArgs(
       <String>['shell', 'run-as', kShellPackage, 'mkdir', '-p', 'files/perch'],
       serial: serial,

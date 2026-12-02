@@ -8,13 +8,41 @@ import 'support/shell_rig.dart';
 String gradleUtils(String version) => fixture('gradle_utils/$version.dart');
 
 const String javaHomeCall = '/usr/libexec/java_home';
-const String jdk17 = '/Library/Java/JavaVirtualMachines/jdk-17.jdk/Home';
 
-ProcessResult? Function(Call) detectsJdk([String path = jdk17]) {
-  return (call) => call.executable == javaHomeCall ? ok('$path\n') : null;
+/// A real temp-dir "JDK home" whose `release` file says JDK 17 (set up in
+/// `main`), so detection results validate against the real file system.
+late String jdk17;
+
+/// A `release` reader that calls every home a JDK 17.
+String? validRelease(String path) =>
+    path.endsWith('/release') ? 'JAVA_VERSION="17.0.1"\n' : null;
+
+/// Creates a fake JDK home whose release file holds [releaseContent]
+/// (no file at all when null).
+Directory fakeJdkHome(String? releaseContent) {
+  final dir = Directory.systemTemp.createTempSync('perch_fake_jdk_');
+  addTearDown(() => dir.deleteSync(recursive: true));
+  if (releaseContent != null) {
+    File('${dir.path}/release').writeAsStringSync(releaseContent);
+  }
+  return dir;
+}
+
+ProcessResult? Function(Call) detectsJdk([String? path]) {
+  return (call) =>
+      call.executable == javaHomeCall ? ok('${path ?? jdk17}\n') : null;
 }
 
 void main() {
+  setUpAll(() {
+    final home = Directory.systemTemp.createTempSync('perch_jdk17_');
+    File('${home.path}/release').writeAsStringSync(
+      'IMPLEMENTOR="Eclipse Adoptium"\nJAVA_VERSION="17.0.9"\n',
+    );
+    jdk17 = home.path;
+  });
+  tearDownAll(() => Directory(jdk17).deleteSync(recursive: true));
+
   group('templateNeedsJdk17', () {
     test('real 3.10.6 line (Gradle 7.5) needs JDK 17', () {
       expect(templateNeedsJdk17(gradleUtils('3.10.6')), isTrue);
@@ -119,7 +147,7 @@ void foo() {
       expect(found, jdk17);
       expect(calls, hasLength(1));
       expect(calls.single.executable, javaHomeCall);
-      expect(calls.single.arguments, <String>['-v', '17']);
+      expect(calls.single.arguments, <String>['-F', '-v', '17']);
     });
 
     test('macos ignores the JAVA_HOME_17_* variables', () async {
@@ -160,6 +188,7 @@ void foo() {
       group(os, () {
         Future<String?> find(Map<String, String> env) => findJdk17(
               env: env,
+              read: validRelease,
               runner: runnerReturning(() => fail('runner must not be called')),
               operatingSystem: os,
             );
@@ -212,6 +241,208 @@ void foo() {
         });
       });
     }
+  });
+
+  group('findJdk17 validates the release file', () {
+    // Pinned seam: `findJdk17(..., FileReader? read)`, defaulting to reading
+    // the real file system. The file read is `<home>/release`.
+    const home = '/some/jdk/home';
+    const releasePath = '$home/release';
+
+    Future<String?> viaMacos(FileReader read) => findJdk17(
+          env: <String, String>{},
+          runner: (String executable, List<String> arguments) async =>
+              ok('$home\n'),
+          operatingSystem: 'macos',
+          read: read,
+        );
+
+    Future<String?> viaLinux(FileReader read, {String envHome = home}) =>
+        findJdk17(
+          env: <String, String>{'JAVA_HOME_17_X64': envHome},
+          runner: (String executable, List<String> arguments) async =>
+              fail('runner must not be called'),
+          operatingSystem: 'linux',
+          read: read,
+        );
+
+    FileReader releaseOf(String? content) =>
+        (String path) => path == releasePath ? content : null;
+
+    for (final version in <String>['17', '17.0.9', '17.0.1+12', '17.0.9.1']) {
+      test('accepts JAVA_VERSION="$version"', () async {
+        final read = releaseOf('JAVA_VERSION="$version"\n');
+        expect(await viaMacos(read), home);
+        expect(await viaLinux(read), home);
+      });
+    }
+
+    for (final version in <String>[
+      '21',
+      '21.0.1',
+      '26',
+      '11.0.2',
+      '1.8.0_292',
+      '1.17',
+      '170',
+      '170.1',
+      '17abc',
+      '117',
+      '',
+    ]) {
+      test('rejects JAVA_VERSION="$version"', () async {
+        final read = releaseOf('JAVA_VERSION="$version"\n');
+        expect(await viaMacos(read), isNull);
+        expect(await viaLinux(read), isNull);
+      });
+    }
+
+    test('reads exactly <home>/release', () async {
+      final asked = <String>[];
+      await viaMacos((String path) {
+        asked.add(path);
+        return 'JAVA_VERSION="17.0.1"\n';
+      });
+      expect(asked, <String>[releasePath]);
+    });
+
+    test('a missing release file gives null', () async {
+      expect(await viaMacos(releaseOf(null)), isNull);
+      expect(await viaLinux(releaseOf(null)), isNull);
+    });
+
+    for (final content in <String>[
+      '',
+      '\n',
+      'IMPLEMENTOR="Eclipse Adoptium"\n',
+      'garbage',
+      'JAVA_VERSION=17\n',
+      "JAVA_VERSION='17.0.1'\n",
+      'JAVA_VERSIONS="17.0.1"\n',
+      'XJAVA_VERSION="17.0.1"\n',
+      '# JAVA_VERSION="17.0.1"\n',
+    ]) {
+      test(
+          'rejects a release file without a JAVA_VERSION="17…" line: '
+          '"${content.replaceAll('\n', r'\n')}"', () async {
+        expect(await viaMacos(releaseOf(content)), isNull);
+      });
+    }
+
+    test('finds the line among others and with CRLF endings', () async {
+      final read = releaseOf(
+        'IMPLEMENTOR="Eclipse Adoptium"\r\n'
+        'JAVA_VERSION="17.0.9"\r\n'
+        'OS_NAME="Darwin"\r\n',
+      );
+      expect(await viaMacos(read), home);
+      expect(
+        await viaMacos(
+          releaseOf(
+            'JAVA_RUNTIME_VERSION="21.0.1+12"\n'
+            'JAVA_VERSION="21.0.1"\n',
+          ),
+        ),
+        isNull,
+      );
+    });
+
+    test('the first non-empty env value is the candidate: invalid means null',
+        () async {
+      String? read(String path) => path == '/x64/release'
+          ? 'JAVA_VERSION="21.0.1"\n'
+          : path == '/plain/release'
+              ? 'JAVA_VERSION="17.0.1"\n'
+              : null;
+      final found = await findJdk17(
+        env: <String, String>{
+          'JAVA_HOME_17_X64': '/x64',
+          'JAVA_HOME_17': '/plain',
+        },
+        runner: (String executable, List<String> arguments) async => ok(),
+        operatingSystem: 'linux',
+        read: read,
+      );
+      expect(found, isNull);
+    });
+
+    test('a real temp-dir JDK 17 is accepted with the default reader',
+        () async {
+      final good = fakeJdkHome('JAVA_VERSION="17.0.9"\n');
+      final found = await findJdk17(
+        env: <String, String>{'JAVA_HOME_17': good.path},
+        runner: (String executable, List<String> arguments) async => ok(),
+        operatingSystem: 'linux',
+      );
+      expect(found, good.path);
+    });
+
+    test('real temp-dir JDKs 21 and 26 are rejected, as is a missing file',
+        () async {
+      for (final content in <String?>[
+        'JAVA_VERSION="21.0.1"\n',
+        'JAVA_VERSION="26"\n',
+        null,
+      ]) {
+        final bad = fakeJdkHome(content);
+        final found = await findJdk17(
+          env: <String, String>{},
+          runner: (String executable, List<String> arguments) async =>
+              ok('${bad.path}\n'),
+          operatingSystem: 'macos',
+        );
+        expect(found, isNull, reason: '$content');
+      }
+    });
+
+    test('a nonexistent home gives null, never throws', () async {
+      final found = await findJdk17(
+        env: <String, String>{'JAVA_HOME_17': '/nonexistent/jdk/home'},
+        runner: (String executable, List<String> arguments) async => ok(),
+        operatingSystem: 'linux',
+      );
+      expect(found, isNull);
+    });
+  });
+
+  group('shell build ignores an invalid detected JDK', () {
+    String? javaHomeLine(ShellRig rig) {
+      final props = rig.atBuild[rig.propertiesPath]!;
+      final lines =
+          props.split('\n').where((l) => l.startsWith('org.gradle.java.home'));
+      return lines.isEmpty ? null : lines.single;
+    }
+
+    for (final entry in <String, String?>{
+      'a JDK 21 home': 'JAVA_VERSION="21.0.1"\n',
+      'a JDK 26 home': 'JAVA_VERSION="26"\n',
+      'a home without a release file': null,
+    }.entries) {
+      test('${entry.key} is not used: warns and builds without it', () async {
+        final home = fakeJdkHome(entry.value);
+        final rig = await ShellRig.create(
+          sdk: sdk3106,
+          handler: detectsJdk(home.path),
+        );
+
+        expect(await rig.go(<String>['shell', 'build']), 0);
+        expect(javaHomeLine(rig), isNull);
+        expect(rig.err.toString(), contains('JDK 17'));
+        expect(rig.err.toString(), contains('PERCH_JAVA_HOME'));
+      });
+    }
+
+    test('a valid fake JDK 17 home is used', () async {
+      final home = fakeJdkHome('JAVA_VERSION="17.0.9"\n');
+      final rig = await ShellRig.create(
+        sdk: sdk3106,
+        handler: detectsJdk(home.path),
+      );
+
+      expect(await rig.go(<String>['shell', 'build']), 0);
+      expect(javaHomeLine(rig), 'org.gradle.java.home=${home.path}');
+      expect(rig.err.toString(), isEmpty);
+    });
   });
 
   group('shell build picks a JDK', () {
@@ -277,7 +508,7 @@ void foo() {
 
       expect(javaHomeLine(rig), 'org.gradle.java.home=$jdk17');
       final asked = rig.calls.singleWhere((c) => c.executable == javaHomeCall);
-      expect(asked.arguments, <String>['-v', '17']);
+      expect(asked.arguments, <String>['-F', '-v', '17']);
       expect(rig.err.toString(), isEmpty);
     });
 

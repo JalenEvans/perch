@@ -84,13 +84,16 @@ perch shell build [--flutter-root <sdk>] [--java-home <jdk>]
 
 When the SDK's Android template uses Gradle < 8.4 (Flutter up to 3.24.1), the
 build needs JDK 17 and picks it automatically. Precedence: `--java-home`, then
-`PERCH_JAVA_HOME`, then auto-detect (macOS `/usr/libexec/java_home -v 17`;
-elsewhere `JAVA_HOME_17_X64`, `JAVA_HOME_17_ARM64`, `JAVA_HOME_17`). If none is
-found, perch warns and tries the default JDK.
+`PERCH_JAVA_HOME`, then auto-detect (macOS `/usr/libexec/java_home -F -v 17`;
+elsewhere `JAVA_HOME_17_X64`, `JAVA_HOME_17_ARM64`, `JAVA_HOME_17`). Auto-detect
+only accepts a home whose `release` file reports Java 17. If none is found,
+perch warns and tries the default JDK.
 
-The cache is safe for concurrent builds (lock at `~/.perch/shells/.lock`; a lock
-older than 30 minutes is taken over, and a waiting build gives up after 15) and
-automatically prunes older builds of the same engine. Legacy directories named
+The cache is safe for concurrent builds. The build holding
+`~/.perch/shells/.lock` refreshes a heartbeat every 30 seconds; a lock whose
+heartbeat is more than 2 minutes old (after Ctrl-C or a crash) is taken over,
+and a waiting build gives up after 15 minutes. Older builds of the same engine
+are pruned automatically. Legacy directories named
 only by engine revision aren't pruned; delete them by hand.
 
 Install also writes `files/perch/kernel.shell` on the device. The shell only

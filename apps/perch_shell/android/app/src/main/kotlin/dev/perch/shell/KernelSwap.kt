@@ -43,8 +43,12 @@ object KernelSwap {
      *
      * [intent] is the launch intent; its engine flags (as sent by
      * `flutter run`-style launches) are forwarded to the engine.
+     *
+     * Returns true when the engine will boot the pushed kernel (just swapped
+     * in, or already in place), false when it boots the shell's own app (no
+     * pushed kernel, a stale stamp, a restore, or an error).
      */
-    fun apply(context: Context, intent: Intent?) {
+    fun apply(context: Context, intent: Intent?): Boolean {
         val appContext = context.applicationContext
         val loader = FlutterInjector.instance().flutterLoader()
 
@@ -66,7 +70,7 @@ object KernelSwap {
         if (!target.exists()) {
             // Only debug/JIT builds extract a kernel. Nothing to swap.
             Log.i(TAG, "No extracted kernel at ${target.path}; not swapping")
-            return
+            return false
         }
 
         // The CLI pushes to /data/local/tmp, then `run-as dev.perch.shell cp`s
@@ -74,7 +78,7 @@ object KernelSwap {
         // on API 30. Resolves to /data/user/0/dev.perch.shell/files.
         val pushed = File(appContext.filesDir, "perch/$KERNEL")
 
-        try {
+        return try {
             var usePushed = pushed.isFile
 
             // The CLI writes the shell versionName it pushed the kernel for
@@ -107,6 +111,7 @@ object KernelSwap {
                 // size) is that file. The marker check makes sure the target
                 // is a swapped kernel, not the APK's own; the marker stays.
                 Log.i(TAG, "Kernel unchanged; skipping copy: ${target.path}")
+                true
             } else if (usePushed) {
                 // Marker first: if we die after it but before the swap, the
                 // next launch just does a harmless restore. The other order
@@ -114,6 +119,7 @@ object KernelSwap {
                 marker.createNewFile()
                 replaceAtomically(target) { tmp -> pushed.copyTo(tmp, overwrite = true) }
                 Log.i(TAG, "Swapped kernel: ${pushed.path} -> ${target.path}")
+                true
             } else if (marker.exists()) {
                 // A previous launch swapped the kernel; restore the APK's copy.
                 replaceAtomically(target) { tmp ->
@@ -123,13 +129,17 @@ object KernelSwap {
                 }
                 marker.delete()
                 Log.i(TAG, "No pushed kernel at ${pushed.path}; restored APK kernel at ${target.path}")
+                false
             } else {
                 Log.i(TAG, "No pushed kernel at ${pushed.path}; booting APK kernel at ${target.path}")
+                false
             }
         } catch (e: Exception) {
             // Whatever the copy did, the target is either fully old or fully
-            // new, so we can still boot.
+            // new, so we can still boot. We can't vouch for a pushed kernel
+            // here, so report it as not in use.
             Log.e(TAG, "Kernel swap failed; booting ${target.path} as is", e)
+            false
         }
     }
 

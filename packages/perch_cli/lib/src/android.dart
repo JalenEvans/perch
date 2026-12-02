@@ -291,7 +291,10 @@ Future<int> _install(
     return exitProblem;
   }
   final copied =
-      await adb(_runAs(<String>['mkdir', '-p', _appKernelDir])) != null &&
+      // adb push leaves the file readable only by the shell user; the app's
+      // run-as cp needs it world-readable.
+      await adb(<String>['shell', 'chmod', 'a+r', staging]) != null &&
+          await adb(_runAs(<String>['mkdir', '-p', _appKernelDir])) != null &&
           // Plain cp (no -p) on purpose: KernelSwap's skip-copy check relies
           // on cp NOT preserving mtime, so a re-pushed kernel looks newer.
           await adb(_runAs(<String>['cp', staging, kAppKernelPath])) != null;
@@ -360,6 +363,11 @@ Future<bool> _pushAssets(
     if (!ok) break;
     // A trailing slash pushes files and directories alike into the dir.
     ok = await adb(<String>['push', '$bundleDir/$entry', '$staging/']) != null;
+  }
+  if (ok) {
+    // Make the staged tree readable (and its dirs traversable) for the app's
+    // run-as cp; adb push leaves it private to the shell user.
+    ok = await adb(<String>['shell', 'chmod', '-R', 'a+rX', staging]) != null;
   }
   if (ok) {
     final script = 'rm -rf $_appResDir && mkdir -p $_appResDir/assets && '

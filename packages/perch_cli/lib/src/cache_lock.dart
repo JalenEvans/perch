@@ -1,20 +1,68 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-/// A lock older than this is assumed to belong to a crashed or killed perch.
-/// A real shell build takes minutes, not half an hour.
-const Duration _staleAfter = Duration(minutes: 30);
-
 /// A held `<cacheRoot>/.lock`. Call [release] when done.
+///
+/// While held, a heartbeat rewrites the lock's `heartbeatAt` every
+/// heartbeat interval, so waiters can tell a live (if slow) build from a
+/// crashed one.
 class CacheLock {
-  CacheLock._(this._file, this._content);
+  CacheLock._(
+    this._file, {
+    required this.pid,
+    required this.startedAt,
+    required DateTime Function() clock,
+    required Duration heartbeatInterval,
+  }) : _clock = clock {
+    _content = _encode(startedAt);
+    _file.writeAsStringSync(_content, flush: true);
+    _heartbeat = Timer.periodic(heartbeatInterval, (_) => _beat());
+  }
 
   final File _file;
-  final String _content;
 
-  /// Removes the lock, but only if it is still ours (it may have been taken
-  /// over as stale meanwhile). Never throws.
+  /// This perch's pid, as recorded in the lock.
+  final int pid;
+
+  /// When this perch took the lock; it never changes.
+  final DateTime startedAt;
+
+  final DateTime Function() _clock;
+  late String _content;
+  Timer? _heartbeat;
+
+  String _encode(DateTime heartbeatAt) => jsonEncode(<String, Object?>{
+        'pid': pid,
+        'startedAt': startedAt.toUtc().toIso8601String(),
+        'heartbeatAt': heartbeatAt.toUtc().toIso8601String(),
+      });
+
+  /// Rewrites `heartbeatAt`, unless the lock is no longer ours (taken over
+  /// or deleted), in which case the heartbeat stops rather than overwrite it.
+  void _beat() {
+    try {
+      if (_file.readAsStringSync() != _content) {
+        _stop();
+        return;
+      }
+      final next = _encode(_clock());
+      _file.writeAsStringSync(next, flush: true);
+      _content = next;
+    } on FileSystemException {
+      _stop();
+    }
+  }
+
+  void _stop() {
+    _heartbeat?.cancel();
+    _heartbeat = null;
+  }
+
+  /// Stops the heartbeat, then removes the lock if it is still ours (it may
+  /// have been taken over meanwhile). Never throws.
   void release() {
+    _stop();
     try {
       if (_file.existsSync() && _file.readAsStringSync() == _content) {
         _file.deleteSync();
@@ -27,22 +75,29 @@ class CacheLock {
 
 /// Who holds a lock, read back from its file.
 class _Holder {
-  const _Holder(this.pid, this.startedAt);
+  const _Holder(this.pid, this.startedAt, this.heartbeatAt);
 
   final int pid;
   final DateTime startedAt;
+  final DateTime heartbeatAt;
 }
 
-/// Parses a lock file; null if it isn't `{"pid": int, "startedAt": iso}`.
+/// Parses a lock file; null unless it is
+/// `{"pid": int, "startedAt": iso, "heartbeatAt": iso}`.
 _Holder? _parse(String text) {
   try {
     final json = jsonDecode(text);
     if (json is! Map) return null;
     final pid = json['pid'];
     final startedAt = json['startedAt'];
-    if (pid is! int || startedAt is! String) return null;
-    final time = DateTime.tryParse(startedAt);
-    return time == null ? null : _Holder(pid, time);
+    final heartbeatAt = json['heartbeatAt'];
+    if (pid is! int || startedAt is! String || heartbeatAt is! String) {
+      return null;
+    }
+    final started = DateTime.tryParse(startedAt);
+    final beat = DateTime.tryParse(heartbeatAt);
+    if (started == null || beat == null) return null;
+    return _Holder(pid, started, beat);
   } on FormatException {
     return null;
   }
@@ -51,17 +106,23 @@ _Holder? _parse(String text) {
 /// Takes the shell cache's lock at `<cacheRoot>/.lock`, so two perch
 /// processes never build into the same cache at once.
 ///
-/// The lock file is created exclusively and holds `{pid, startedAt}`. While
-/// another perch holds a fresh lock, waits [pollInterval] between attempts.
-/// A lock that is older than 30 minutes or unreadable is taken over. All
-/// times come from [clock]. Returns null after writing a message to [err]
-/// if the lock is still held after [timeout].
+/// The lock file is created exclusively and holds `{pid, startedAt,
+/// heartbeatAt}`; the holder refreshes `heartbeatAt` every
+/// [heartbeatInterval]. While someone else holds a live lock, waits
+/// [pollInterval] between attempts. A lock is stale, and taken over, when
+/// its `heartbeatAt` is more than [staleAfter] old; an unparseable lock
+/// (e.g. one being written right now) only when the file itself hasn't
+/// been modified for [staleAfter]. All times come from [clock]. Returns
+/// null after writing a message to [err] if the lock is still held after
+/// [timeout].
 Future<CacheLock?> acquireCacheLock({
   required String cacheRoot,
   required int pid,
   required DateTime Function() clock,
   required Duration pollInterval,
   required Duration timeout,
+  required Duration heartbeatInterval,
+  required Duration staleAfter,
   required StringSink err,
 }) async {
   final file = File('$cacheRoot/.lock');
@@ -72,16 +133,30 @@ Future<CacheLock?> acquireCacheLock({
   var unexplained = 0;
 
   while (true) {
+    var created = false;
     try {
       Directory(cacheRoot).createSync(recursive: true);
       file.createSync(exclusive: true);
-      final content = jsonEncode(<String, Object?>{
-        'pid': pid,
-        'startedAt': clock().toUtc().toIso8601String(),
-      });
-      file.writeAsStringSync(content, flush: true);
-      return CacheLock._(file, content);
+      created = true;
+      return CacheLock._(
+        file,
+        pid: pid,
+        startedAt: clock(),
+        clock: clock,
+        heartbeatInterval: heartbeatInterval,
+      );
     } on FileSystemException catch (e) {
+      if (created) {
+        // We made the file but couldn't write it: don't leave it behind.
+        try {
+          file.deleteSync();
+        } on FileSystemException {
+          // It goes stale by mtime.
+        }
+        err.writeln('Could not write the cache lock ${file.path}: '
+            '${e.osError?.message ?? e.message}.');
+        return null;
+      }
       if (!file.existsSync() && ++unexplained >= 2) {
         err.writeln('Could not create the cache lock ${file.path}: '
             '${e.osError?.message ?? e.message}.');
@@ -92,15 +167,20 @@ Future<CacheLock?> acquireCacheLock({
 
     final now = clock();
     String? text;
+    DateTime? modified;
     try {
       text = file.readAsStringSync();
+      modified = file.lastModifiedSync();
     } on FileSystemException {
       text = null; // Released between our attempt and this read: retry.
     }
-    if (text != null) {
+    if (text != null && modified != null) {
       unexplained = 0;
       final holder = _parse(text);
-      if (holder == null || now.difference(holder.startedAt) > _staleAfter) {
+      final stale = holder == null
+          ? now.difference(modified) > staleAfter
+          : now.difference(holder.heartbeatAt) > staleAfter;
+      if (stale) {
         // Crashed or killed holder: take over. Only delete the exact lock we
         // judged stale, in case it was replaced meanwhile; if we couldn't
         // delete it, wait like for any other lock.
@@ -114,7 +194,7 @@ Future<CacheLock?> acquireCacheLock({
           // Gone already or not deletable.
         }
         if (removed) continue;
-      } else {
+      } else if (holder != null) {
         lastHolder = holder;
       }
     }
@@ -122,7 +202,7 @@ Future<CacheLock?> acquireCacheLock({
     if (now.difference(waitStarted) >= timeout) {
       final who = lastHolder == null
           ? ''
-          : ' (pid ${lastHolder.pid}, started '
+          : ' (pid ${lastHolder.pid}, building since '
               '${lastHolder.startedAt.toUtc().toIso8601String()})';
       err
         ..writeln(

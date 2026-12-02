@@ -2,6 +2,7 @@ package dev.perch.shell
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import io.flutter.embedding.android.FlutterActivity
 
 class MainActivity : FlutterActivity() {
@@ -9,8 +10,14 @@ class MainActivity : FlutterActivity() {
         // super.onCreate creates the engine and runs Dart, so the pushed kernel
         // and asset overlay (if any) must already be in place before it is
         // called.
-        KernelSwap.apply(this, intent)
-        AssetOverlay.apply(resources, filesDir)
+        // Project assets only make sense with the project's kernel: a shell
+        // running its own app must never see a project's AssetManifest or
+        // shaders.
+        if (KernelSwap.apply(this, intent)) {
+            AssetOverlay.apply(resources, filesDir)
+        } else {
+            Log.i("Perch", "No asset overlay (pushed kernel not in use)")
+        }
         super.onCreate(savedInstanceState)
     }
 

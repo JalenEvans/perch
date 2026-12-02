@@ -8,6 +8,7 @@ import 'common.dart';
 import 'jdk.dart';
 import 'patch.dart';
 import 'sdk.dart';
+import 'shell_version.dart';
 import 'template_hash.dart';
 
 /// Runs a build tool (`flutter create`, `flutter build`) to completion.
@@ -40,7 +41,16 @@ class ShellHost {
     required this.clock,
     required this.lockPollInterval,
     required this.lockTimeout,
+    required this.lockHeartbeatInterval,
+    required this.lockStaleAfter,
   }) : _loadShellTemplate = loadShellTemplate;
+
+  /// How often a held cache lock's `heartbeatAt` is refreshed.
+  final Duration lockHeartbeatInterval;
+
+  /// How old a lock's heartbeat (or an unparseable lock file) must be before
+  /// it is taken over.
+  final Duration lockStaleAfter;
 
   /// This perch's pid, recorded in the cache lock.
   final int hostPid;
@@ -193,16 +203,37 @@ Future<FlutterSdkInfo?> resolveFlutterSdk(
     );
     return null;
   }
+  final FlutterSdkInfo sdk;
   try {
-    final sdk = readFlutterSdk(root);
-    sdk.engineRev12; // validates the revision length
-    return sdk;
+    sdk = readFlutterSdk(root);
+    sdk.engineRev12; // validates the revision
   } on SdkDetectionException catch (e) {
     host.err.writeln(
       'Could not read the Flutter SDK at $root: ${e.file} ${e.message}.',
     );
     return null;
   }
+  if (!isUsableFlutterVersion(sdk.version)) {
+    host.err.writeln(
+      'The Flutter SDK at $root reports version "${sdk.version}", which perch '
+      'cannot use: it becomes part of the shell\'s version name, so it must '
+      'look like 3.50.0 or 3.32.0-0.1.pre (letters, digits and dots after '
+      'one dash).',
+    );
+    return null;
+  }
+  return sdk;
+}
+
+final RegExp _flutterVersion = RegExp(r'^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$');
+
+/// Whether [version] can go into a shell's versionName: it must look like
+/// `1.2.3` or `1.2.3-pre.1`, and parse back out of the full build name, so a
+/// shell built for it is recognized as matching.
+bool isUsableFlutterVersion(String version) {
+  if (!_flutterVersion.hasMatch(version)) return false;
+  final roundTrip = parseShellBuildId('$version-perch-000000000000-t00000000');
+  return roundTrip?.flutterVersion == version;
 }
 
 /// Returns the cached shell APK for [sdk], building it first if needed.
@@ -255,6 +286,8 @@ Future<String?> ensureShellApk(
     clock: host.clock,
     pollInterval: host.lockPollInterval,
     timeout: host.lockTimeout,
+    heartbeatInterval: host.lockHeartbeatInterval,
+    staleAfter: host.lockStaleAfter,
     err: host.err,
   );
   if (lock == null) return null;

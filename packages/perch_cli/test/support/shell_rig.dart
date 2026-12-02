@@ -195,6 +195,11 @@ class ShellRig {
   /// The cache-root lock file as it was when `flutter create`/`build` ran.
   String? lockAtCreate;
   String? lockAtBuildStart;
+  String? lockAtBuildEnd;
+
+  /// Runs inside the faked `flutter build`, to simulate a long build (advance
+  /// an injected clock, await real time, ...). Awaited before the build ends.
+  Future<void> Function()? whileBuilding;
 
   String? _readLock() {
     final f = File(lockPath);
@@ -271,6 +276,9 @@ class ShellRig {
       ]) {
         atBuild[path] = read(path);
       }
+      final hook = whileBuilding;
+      if (hook != null) await hook();
+      lockAtBuildEnd = _readLock();
       if (buildExit != 0) return failed(buildExit);
       if (writeApk) putApk();
       return ok();
