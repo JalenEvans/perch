@@ -42,6 +42,8 @@ extension ShellRigLocking on ShellRig {
       lockTimeout: lockTimeout,
       lockHeartbeatInterval: lockHeartbeatInterval,
       lockStaleAfter: lockStaleAfter,
+      listDir: noDirectories,
+      fileExists: noFiles,
     ).timeout(const Duration(seconds: 10));
   }
 }

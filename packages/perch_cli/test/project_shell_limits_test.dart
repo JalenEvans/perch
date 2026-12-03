@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:perch_cli/perch_cli.dart';
 import 'package:test/test.dart';
 
+import 'support/platform.dart';
 import 'support/project_rig.dart';
 import 'support/shell_rig.dart';
 
@@ -427,7 +428,7 @@ void main() {
       expect(await buildProject(rig, project), 0);
       expectSameTree(before, snapshotTree(project));
     });
-  });
+  }, skip: symlinkSkip);
 
   group('project copy: the cache inside the project', () {
     test('a cache root inside the project is not copied into itself', () async {

@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import 'support/platform.dart';
 import 'support/shell_rig.dart';
 
 /// Creates [name] under the cache root as a directory holding a file.
@@ -139,7 +140,7 @@ void main() {
       expect(removable.existsSync(), isFalse,
           reason: 'one failure must not stop the rest');
       expect(stuck.existsSync(), isTrue);
-    }, skip: Platform.isWindows ? 'chmod semantics' : false);
+    }, skip: chmodSkip);
 
     test('also prunes after an install-triggered build', () async {
       final stale = fixture('dumpsys/installed.txt').replaceFirst(

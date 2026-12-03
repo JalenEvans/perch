@@ -136,6 +136,15 @@ String makeSdkRoot(Directory parent, TestSdk sdk) {
 /// `flutter create` and `flutter build apk` go through [buildRunner] (the
 /// seam that carries a working directory and environment); `adb` and
 /// `which` go through the plain runner.
+/// Hermetic defaults for the `listDir` and `fileExists` seams of `run()`: no
+/// directories and no files, so nothing of the machine the tests run on
+/// (`/usr/lib/jvm`, a JDK under Program Files, Android Studio, an Android SDK
+/// with its adb) can show up in a test. Every rig passes them.
+List<String> noDirectories(String directory) => const <String>[];
+
+/// A file system with no files, for the `fileExists` seam.
+bool noFiles(String path) => false;
+
 class ShellRig {
   ShellRig._(this.tmp, this.sdk, this.sdkRoot, this.handler);
 
@@ -274,8 +283,28 @@ class ShellRig {
     calls.add(call);
     final h = handler;
     final custom = h == null ? null : h(call);
-    return custom ?? ok();
+    if (custom != null) return custom;
+    // `perch setup` deletes old entries until Flutter says there are none.
+    if (arguments.length > 1 &&
+        arguments[0] == 'custom-devices' &&
+        arguments[1] == 'delete') {
+      return ProcessResult(
+        0,
+        1,
+        '',
+        'Couldn\'t find device with id "perch" in config at '
+            '"/home/dev/.config/custom_devices.json"',
+      );
+    }
+    return ok();
   }
+
+  /// Run inside the faked `flutter create` / `pub get` once they succeed, so a
+  /// test can request termination "between steps".
+  void Function()? onCreateStart;
+  void Function()? onPubGetStart;
+  void Function()? afterCreate;
+  void Function()? afterPubGet;
 
   Future<ProcessResult> _build(
     String executable,
@@ -292,6 +321,7 @@ class ShellRig {
       ),
     );
     if (arguments.first == 'create') {
+      onCreateStart?.call();
       staleExistedAtCreate = File('$buildDir/stale.txt').existsSync();
       lockAtCreate = _readLock();
       if (createThrows) {
@@ -299,9 +329,11 @@ class ShellRig {
       }
       if (createExit != 0) return failed(createExit);
       _writeGeneratedProject();
+      afterCreate?.call();
       return ok();
     }
     if (arguments.first == 'pub') {
+      onPubGetStart?.call();
       if (pubGetThrows) {
         throw ProcessException(executable, arguments, 'cannot run', 2);
       }
@@ -311,6 +343,7 @@ class ShellRig {
         atPubGet[path] = f.existsSync() ? f.readAsStringSync() : null;
       }
       if (pubGetExit != 0) return failed(pubGetExit);
+      afterPubGet?.call();
       return ok();
     }
     if (arguments.first == 'build') {
@@ -393,6 +426,8 @@ class ShellRig {
       out: out,
       err: err,
       operatingSystem: 'macos',
+      listDir: noDirectories,
+      fileExists: noFiles,
       environment: env ?? environment(),
       cacheRoot: useCacheRoot ? cacheRoot : null,
       shellTemplate: shellTemplate,

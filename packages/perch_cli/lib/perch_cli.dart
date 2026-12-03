@@ -6,11 +6,14 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
 
+import 'src/adb_path.dart' show resolveAdbExecutable;
 import 'src/android.dart';
 import 'src/common.dart';
 import 'src/doctor.dart';
 import 'src/embed.dart';
 import 'src/loader_template.g.dart';
+import 'src/process_launch.dart' show startProcess;
+import 'src/sdk.dart' show FileReader;
 import 'src/setup.dart';
 import 'src/shell_build.dart';
 import 'src/shell_template.g.dart';
@@ -25,8 +28,12 @@ export 'src/android.dart'
         assetEntriesToPush,
         isLongRunningCommand,
         stagingPath;
+export 'src/adb_parse.dart'
+    show AdbDevice, AdbVersionInfo, parseAdbDevices, parseAdbVersion;
 export 'src/android_ids.dart'
     show resolveApplicationId, resolveLauncherActivity;
+export 'src/doctor.dart'
+    show CheckStatus, DoctorCheck, checkAdbDevices, customDevicesConfigPath;
 export 'src/common.dart' show ProcessRunner, ProcessStarter;
 export 'src/jdk.dart'
     show
@@ -101,9 +108,9 @@ export 'src/sdk.dart'
         SdkDetectionException,
         locateFlutterRoot,
         readFlutterSdk;
-export 'src/setup.dart' show perchCustomDeviceJson;
+export 'src/setup.dart' show defaultPerchCommand, perchCustomDeviceJson;
 // isStrictlyInside is exported for tests only; it isn't supported API.
-export 'src/shell_build.dart' show BuildRunner, isStrictlyInside;
+export 'src/shell_build.dart' show BuildRunner, BuildStarter, isStrictlyInside;
 export 'src/template_hash.dart'
     show kShellRecipeVersion, shellBuildKey, shellTemplateHash;
 export 'src/vm_service.dart' show parseVmServiceLine;
@@ -118,6 +125,9 @@ const Duration _defaultLockPollInterval = Duration(seconds: 1);
 const Duration _defaultLockTimeout = Duration(minutes: 15);
 const Duration _defaultLockHeartbeatInterval = Duration(seconds: 30);
 const Duration _defaultLockStaleAfter = Duration(minutes: 2);
+const Duration _defaultCancelGracePeriod = Duration(seconds: 10);
+const Duration _defaultOutputDrainTimeout = Duration(seconds: 2);
+const Duration _defaultDoctorTimeout = Duration(seconds: 30);
 
 /// Runs the `perch` CLI with [args] and returns the process exit code.
 ///
@@ -153,6 +163,27 @@ const Duration _defaultLockStaleAfter = Duration(minutes: 2);
 /// `shell build --project` overrides it. A project shell build injects
 /// [loaderTemplate] (Java file name -> source; default: the embedded
 /// [kLoaderTemplate]) into the copy of the project it builds.
+///
+/// `prepare` starts its `flutter build apk` with [buildStarter] (default:
+/// [Process.start]) to stream the output live. [terminate] cancels a build
+/// (exit 130): while waiting on the cache lock, between steps, or by
+/// sending the streamed build SIGINT and, after [cancelGracePeriod] (10
+/// seconds), SIGKILL; its output is then forwarded for at most
+/// [outputDrainTimeout] (2 seconds). A captured step (`flutter create`,
+/// `pub get`) that fails after termination was requested counts as
+/// cancelled, not failed. `doctor` gives each command [doctorTimeout] (30
+/// seconds) before reporting it as hanging. `setup` derives the default
+/// perch command from
+/// [resolvedExecutable] (default: [Platform.resolvedExecutable]).
+///
+/// The host's file system goes through [readFile], [fileExists] and
+/// [listDir] (entry names of a directory) where perch looks around: the
+/// doctor, the JDK 17 search and finding adb (`resolveAdbExecutable`,
+/// resolved once; every adb call, runner or starter, runs it). A project
+/// copy makes its symbolic links with [linkCreator] (when that fails, it
+/// copies what the link points to), and the cache lock's heartbeat writes
+/// with [lockWriter] (retried up to 3 times). All default to the real file
+/// system.
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -176,23 +207,62 @@ Future<int> run(
   Duration? lockStaleAfter,
   String? projectDir,
   Map<String, String>? loaderTemplate,
+  BuildStarter? buildStarter,
+  String? resolvedExecutable,
+  FileReader? readFile,
+  bool Function(String path)? fileExists,
+  Duration? cancelGracePeriod,
+  Duration? doctorTimeout,
+  Duration? outputDrainTimeout,
+  List<String> Function(String directory)? listDir,
+  void Function(String path, String target)? linkCreator,
+  void Function(String path, String content)? lockWriter,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
   final shellParser = buildShellParser();
+  final prepareParser = buildShellBuildParser();
   final parser = ArgParser()
     ..addFlag('help', abbr: 'h', negatable: false, help: 'Show this help.')
     ..addFlag('version', negatable: false, help: 'Print the perch version.')
     ..addCommand('doctor')
     ..addCommand('android', androidParser)
     ..addCommand('setup', setupParser)
-    ..addCommand('shell', shellParser);
+    ..addCommand('shell', shellParser)
+    ..addCommand('prepare', prepareParser);
   final usage = _usage(parser);
 
+  final env = environment ?? Platform.environment;
+  final exists = fileExists ?? _fileExists;
+  final reader = readFile ?? _readFile;
+
+  // adb is resolved once, and every adb call (the runner's and the
+  // starter's, whichever command makes it) runs that one.
+  final adb = resolveAdbExecutable(
+    environment: env,
+    operatingSystem: operatingSystem,
+    fileExists: exists,
+  );
+  Future<ProcessResult> adbRunner(String executable, List<String> args) =>
+      runner(executable == 'adb' ? adb : executable, args);
+  final baseStarter = starter ?? Process.start;
+  Future<Process> adbStarter(String executable, List<String> args) =>
+      baseStarter(executable == 'adb' ? adb : executable, args);
+
   final host = ShellHost(
-    runner: runner,
+    buildStarter: buildStarter ?? startProcess,
+    terminate: terminate,
+    cancelGracePeriod: cancelGracePeriod ?? _defaultCancelGracePeriod,
+    outputDrainTimeout: outputDrainTimeout ?? _defaultOutputDrainTimeout,
+    adb: adb,
+    readFile: readFile,
+    fileExists: fileExists,
+    listDir: listDir,
+    linkCreator: linkCreator,
+    lockWriter: lockWriter,
+    runner: adbRunner,
     buildRunner: buildRunner ?? _processRunBuild,
-    environment: environment ?? Platform.environment,
+    environment: env,
     cacheRoot: cacheRoot,
     operatingSystem: operatingSystem,
     loadShellTemplate: () =>
@@ -244,8 +314,8 @@ Future<int> run(
         return await runAndroid(
           command,
           parser: androidParser,
-          runner: runner,
-          starter: starter ?? Process.start,
+          runner: adbRunner,
+          starter: adbStarter,
           out: out,
           err: err,
           terminate: terminate,
@@ -257,6 +327,8 @@ Future<int> run(
         );
       case 'shell':
         return await runShell(command, parser: shellParser, host: host);
+      case 'prepare':
+        return await runPrepare(command, parser: prepareParser, host: host);
       case 'setup':
         return await runSetup(
           command,
@@ -264,6 +336,8 @@ Future<int> run(
           runner: runner,
           out: out,
           err: err,
+          resolvedExecutable: resolvedExecutable ?? Platform.resolvedExecutable,
+          os: operatingSystem,
         );
       default: // doctor
         if (command.rest.isNotEmpty) {
@@ -274,10 +348,17 @@ Future<int> run(
           );
         }
         return await runDoctor(
-          runner: runner,
+          runner: adbRunner,
           out: out,
           err: err,
           os: operatingSystem,
+          environment: env,
+          projectDir: host.projectDir,
+          readFile: reader,
+          fileExists: exists,
+          listDir: listDir,
+          adb: adb,
+          timeout: doctorTimeout ?? _defaultDoctorTimeout,
         );
     }
   } on UsageException catch (e) {
@@ -299,9 +380,23 @@ Commands:
   android   adb-backed commands the Flutter tool runs for the Perch device.
   setup     Register Perch as a Flutter custom device.
   shell     Build the Perch shell APK for a Flutter SDK.
+  prepare   Build the shell for the project ahead of `flutter run`, with
+            live build output.
 
 Options:
 ${parser.usage}''';
+
+String? _readFile(String path) {
+  try {
+    final file = File(path);
+    return file.existsSync() ? file.readAsStringSync() : null;
+  } on FileSystemException {
+    return null;
+  }
+}
+
+bool _fileExists(String path) =>
+    FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
 
 Future<ProcessResult> _processRunBuild(
   String executable,

@@ -49,6 +49,8 @@ extension ProjectRigGo on ShellRig {
       projectDir: projectDir,
       loaderTemplate: loaderTemplate,
       lockHeartbeatInterval: lockHeartbeatInterval,
+      listDir: noDirectories,
+      fileExists: noFiles,
       lockPollInterval: Duration.zero,
       starter: starter,
       terminate: terminate,
@@ -248,7 +250,9 @@ Map<String, Object> snapshotTree(Directory dir) {
   final out = <String, Object>{};
   final root = dir.path;
   for (final entity in dir.listSync(recursive: true, followLinks: false)) {
-    final relative = entity.path.substring(root.length + 1);
+    // `/` keys on every host: tests look files up as `lib/main.dart`.
+    final relative =
+        entity.path.substring(root.length + 1).replaceAll(r'\', '/');
     if (entity is File) {
       out[relative] = entity.readAsBytesSync();
     } else if (entity is Directory) {

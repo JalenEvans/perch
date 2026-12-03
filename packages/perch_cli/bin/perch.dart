@@ -2,17 +2,26 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:perch_cli/perch_cli.dart';
+import 'package:perch_cli/src/process_launch.dart';
 
 Future<void> main(List<String> arguments) async {
   // Only the long-running commands handle SIGINT/SIGTERM themselves (to kill
-  // logcat or remove the forward). Everything else keeps the default signal
-  // behavior, so Ctrl-C and the Flutter tool's SIGTERM still kill it.
+  // logcat or the streamed build, or remove the forward). Everything else
+  // keeps the default signal behavior, so Ctrl-C and the Flutter tool's
+  // SIGTERM still kill it.
   final signals = <StreamSubscription<ProcessSignal>>[];
   Completer<void>? terminate;
   if (isLongRunningCommand(arguments)) {
     final completer = terminate = Completer<void>();
     void onSignal(ProcessSignal _) {
-      if (!completer.isCompleted) completer.complete();
+      if (!completer.isCompleted) {
+        // The first signal asks for a clean stop (the lock released, the
+        // build stopped).
+        completer.complete();
+      } else {
+        // A second one means "now": don't wait for the cleanup.
+        exit(130);
+      }
     }
 
     signals.add(ProcessSignal.sigint.watch().listen(onSignal));
@@ -28,13 +37,10 @@ Future<void> main(List<String> arguments) async {
       runner: (String executable, List<String> args) => Process.run(
         executable,
         args,
-        runInShell: _needsShell(executable),
+        runInShell: needsShell(executable, Platform.operatingSystem),
       ),
-      starter: (String executable, List<String> args) => Process.start(
-        executable,
-        args,
-        runInShell: _needsShell(executable),
-      ),
+      starter: (String executable, List<String> args) =>
+          startProcess(executable, args),
       buildRunner: (
         String executable,
         List<String> args, {
@@ -46,13 +52,26 @@ Future<void> main(List<String> arguments) async {
         args,
         workingDirectory: workingDirectory,
         environment: environment,
-        runInShell: _needsShell(executable),
+        runInShell: needsShell(executable, Platform.operatingSystem),
       ),
+      // `perch prepare` streams its Gradle build live.
+      buildStarter: startProcess,
       out: stdout,
       err: stderr,
       operatingSystem: Platform.operatingSystem,
       environment: Platform.environment,
       terminate: terminate?.future,
+      resolvedExecutable: Platform.resolvedExecutable,
+      readFile: (String path) {
+        try {
+          final file = File(path);
+          return file.existsSync() ? file.readAsStringSync() : null;
+        } on FileSystemException {
+          return null;
+        }
+      },
+      fileExists: (String path) =>
+          FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound,
     );
   } finally {
     // Stop watching signals so the VM can exit, and flush buffered output.
@@ -62,12 +81,8 @@ Future<void> main(List<String> arguments) async {
     await stdout.flush();
     await stderr.flush();
   }
+  // Exit now rather than when the event loop drains: a child that outlived
+  // its use (e.g. a `perch doctor` command that timed out) or any other
+  // lingering process handle must not keep perch running.
+  exit(exitCode);
 }
-
-/// On Windows `flutter` is `flutter.bat`, which only runs through the shell
-/// (both bare `flutter` and an SDK's `...\bin\flutter.bat`). Other tools
-/// (adb.exe) run directly, never via cmd.exe.
-bool _needsShell(String executable) =>
-    Platform.isWindows &&
-    (executable == 'flutter' ||
-        executable.toLowerCase().endsWith('flutter.bat'));

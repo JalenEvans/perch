@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import 'support/platform.dart';
 import 'support/shell_rig.dart';
 
 /// Keep-3 pruning and the cache-hit touch.
@@ -285,7 +286,7 @@ void main() {
       expect(stuck.existsSync(), isTrue);
       expect(keepA.existsSync(), isTrue);
       expect(keepB.existsSync(), isTrue);
-    }, skip: Platform.isWindows ? 'chmod semantics' : false);
+    }, skip: chmodSkip);
 
     test('also applies after an install-triggered build', () async {
       final stale = fixture('dumpsys/installed.txt').replaceFirst(
@@ -429,7 +430,8 @@ void main() {
 
 /// The failed-touch test needs a file the current user cannot touch.
 String? _cannotProveTouchFailure() {
-  if (Platform.isWindows) return 'needs POSIX ownership rules';
+  final skip = ownershipSkip;
+  if (skip is String) return skip;
   if (!File('/etc/hosts').existsSync()) return 'no /etc/hosts';
   final uid = Process.runSync('id', <String>['-u']).stdout.toString().trim();
   if (uid == '0') return 'root can touch /etc/hosts';

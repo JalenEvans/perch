@@ -1,0 +1,6 @@
+List of devices attached
+5ME0000000000001	device
+adb-R5CY0000000-AbCdEf._adb-tls-connect._tcp	device
+emulator-5554	device
+emulator-5556	device
+

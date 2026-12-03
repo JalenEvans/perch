@@ -3,11 +3,30 @@ import 'dart:io';
 import 'package:perch_cli/perch_cli.dart';
 import 'package:test/test.dart';
 
+import 'support/platform.dart';
 import 'support/shell_rig.dart';
 
 String gradleUtils(String version) => fixture('gradle_utils/$version.dart');
 
 const String javaHomeCall = '/usr/libexec/java_home';
+
+/// `findJdk17` that cannot see the machine it runs on: no directories to
+/// scan and no files (so no `/usr/lib/jvm`, Program Files or Android Studio
+/// JDK can leak in), unless a test says otherwise.
+Future<String?> hermeticFindJdk17({
+  required Map<String, String> env,
+  required ProcessRunner runner,
+  required String operatingSystem,
+  FileReader? read,
+}) =>
+    findJdk17(
+      env: env,
+      runner: runner,
+      operatingSystem: operatingSystem,
+      read: read,
+      listDir: noDirectories,
+      fileExists: noFiles,
+    );
 
 /// A real temp-dir "JDK home" whose `release` file says JDK 17 (set up in
 /// `main`), so detection results validate against the real file system.
@@ -139,7 +158,7 @@ void foo() {
 
     test('macos asks /usr/libexec/java_home -v 17 and trims the output',
         () async {
-      final found = await findJdk17(
+      final found = await hermeticFindJdk17(
         env: <String, String>{},
         runner: runnerReturning(() => ok('$jdk17\n')),
         operatingSystem: 'macos',
@@ -150,8 +169,8 @@ void foo() {
       expect(calls.single.arguments, <String>['-F', '-v', '17']);
     });
 
-    test('macos ignores the JAVA_HOME_17_* variables', () async {
-      final found = await findJdk17(
+    test('macos: a set-but-invalid JAVA_HOME_17_* gives null', () async {
+      final found = await hermeticFindJdk17(
         env: <String, String>{'JAVA_HOME_17_X64': '/from/env'},
         runner: runnerReturning(() => ok('')),
         operatingSystem: 'macos',
@@ -165,7 +184,7 @@ void foo() {
       'blank output': () => ok(' \n'),
     }.entries) {
       test('macos with ${entry.key} gives null', () async {
-        final found = await findJdk17(
+        final found = await hermeticFindJdk17(
           env: <String, String>{},
           runner: runnerReturning(entry.value),
           operatingSystem: 'macos',
@@ -175,7 +194,7 @@ void foo() {
     }
 
     test('macos ProcessException gives null without throwing', () async {
-      final found = await findJdk17(
+      final found = await hermeticFindJdk17(
         env: <String, String>{},
         runner: (String executable, List<String> arguments) async =>
             throw ProcessException(executable, arguments, 'nope', 2),
@@ -186,7 +205,7 @@ void foo() {
 
     for (final os in <String>['linux', 'windows']) {
       group(os, () {
-        Future<String?> find(Map<String, String> env) => findJdk17(
+        Future<String?> find(Map<String, String> env) => hermeticFindJdk17(
               env: env,
               read: validRelease,
               runner: runnerReturning(() => fail('runner must not be called')),
@@ -249,7 +268,7 @@ void foo() {
     const home = '/some/jdk/home';
     const releasePath = '$home/release';
 
-    Future<String?> viaMacos(FileReader read) => findJdk17(
+    Future<String?> viaMacos(FileReader read) => hermeticFindJdk17(
           env: <String, String>{},
           runner: (String executable, List<String> arguments) async =>
               ok('$home\n'),
@@ -258,7 +277,7 @@ void foo() {
         );
 
     Future<String?> viaLinux(FileReader read, {String envHome = home}) =>
-        findJdk17(
+        hermeticFindJdk17(
           env: <String, String>{'JAVA_HOME_17_X64': envHome},
           runner: (String executable, List<String> arguments) async =>
               fail('runner must not be called'),
@@ -354,7 +373,7 @@ void foo() {
           : path == '/plain/release'
               ? 'JAVA_VERSION="17.0.1"\n'
               : null;
-      final found = await findJdk17(
+      final found = await hermeticFindJdk17(
         env: <String, String>{
           'JAVA_HOME_17_X64': '/x64',
           'JAVA_HOME_17': '/plain',
@@ -369,7 +388,7 @@ void foo() {
     test('a real temp-dir JDK 17 is accepted with the default reader',
         () async {
       final good = fakeJdkHome('JAVA_VERSION="17.0.9"\n');
-      final found = await findJdk17(
+      final found = await hermeticFindJdk17(
         env: <String, String>{'JAVA_HOME_17': good.path},
         runner: (String executable, List<String> arguments) async => ok(),
         operatingSystem: 'linux',
@@ -385,7 +404,7 @@ void foo() {
         null,
       ]) {
         final bad = fakeJdkHome(content);
-        final found = await findJdk17(
+        final found = await hermeticFindJdk17(
           env: <String, String>{},
           runner: (String executable, List<String> arguments) async =>
               ok('${bad.path}\n'),
@@ -396,7 +415,7 @@ void foo() {
     });
 
     test('a nonexistent home gives null, never throws', () async {
-      final found = await findJdk17(
+      final found = await hermeticFindJdk17(
         env: <String, String>{'JAVA_HOME_17': '/nonexistent/jdk/home'},
         runner: (String executable, List<String> arguments) async => ok(),
         operatingSystem: 'linux',
@@ -440,7 +459,7 @@ void foo() {
       );
 
       expect(await rig.go(<String>['shell', 'build']), 0);
-      expect(javaHomeLine(rig), 'org.gradle.java.home=${home.path}');
+      expect(javaHomeLine(rig), 'org.gradle.java.home=${posix(home.path)}');
       expect(rig.err.toString(), isEmpty);
     });
   });
@@ -499,14 +518,14 @@ void foo() {
         <String>['shell', 'build'],
         env: envWith(rig, <String, String>{'PERCH_JAVA_HOME': ''}),
       );
-      expect(javaHomeLine(rig), 'org.gradle.java.home=$jdk17');
+      expect(javaHomeLine(rig), 'org.gradle.java.home=${posix(jdk17)}');
     });
 
     test('Gradle 7.5 (3.10.6): detects JDK 17 and passes it on', () async {
       final rig = await ShellRig.create(sdk: sdk3106, handler: detectsJdk());
       expect(await rig.go(<String>['shell', 'build']), 0);
 
-      expect(javaHomeLine(rig), 'org.gradle.java.home=$jdk17');
+      expect(javaHomeLine(rig), 'org.gradle.java.home=${posix(jdk17)}');
       final asked = rig.calls.singleWhere((c) => c.executable == javaHomeCall);
       expect(asked.arguments, <String>['-F', '-v', '17']);
       expect(rig.err.toString(), isEmpty);
@@ -550,7 +569,7 @@ void foo() {
 
       expect(await rig.go(<String>['shell', 'build']), 0);
       expect(askedJavaHome(rig), isTrue);
-      expect(javaHomeLine(rig), 'org.gradle.java.home=$jdk17');
+      expect(javaHomeLine(rig), 'org.gradle.java.home=${posix(jdk17)}');
     });
 
     test('unreadable gradle_utils.dart and no JDK: warns, still builds',
@@ -572,7 +591,7 @@ void foo() {
 
       expect(await rig.go(<String>['shell', 'build']), 0);
       expect(askedJavaHome(rig), isTrue);
-      expect(javaHomeLine(rig), 'org.gradle.java.home=$jdk17');
+      expect(javaHomeLine(rig), 'org.gradle.java.home=${posix(jdk17)}');
     });
 
     test('a cache hit does no JDK detection at all', () async {
@@ -623,7 +642,7 @@ void foo() {
 
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
       expect(rig.builds, hasLength(2));
-      expect(javaHomeLine(rig), 'org.gradle.java.home=$jdk17');
+      expect(javaHomeLine(rig), 'org.gradle.java.home=${posix(jdk17)}');
     });
 
     test('PERCH_JAVA_HOME applies to the auto-build too', () async {

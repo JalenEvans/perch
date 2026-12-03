@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
@@ -7,10 +9,13 @@ import 'cache_lock.dart';
 import 'common.dart';
 import 'jdk.dart';
 import 'manifest.dart';
+import 'host_env.dart';
 import 'patch.dart';
+import 'paths.dart';
 import 'plugins.dart';
 import 'project_build.dart';
 import 'project_inputs.dart';
+import 'process_launch.dart';
 import 'pubspec_paths.dart';
 import 'sdk.dart';
 import 'shell_choice.dart';
@@ -29,13 +34,24 @@ typedef BuildRunner = Future<ProcessResult> Function(
   Map<String, String>? environment,
 });
 
+/// Starts a build tool (`flutter build apk`) whose output is streamed live,
+/// for `perch prepare`. Injected into `run` so tests can fake it.
+typedef BuildStarter = Future<Process> Function(
+  String executable,
+  List<String> arguments, {
+  String? workingDirectory,
+  Map<String, String>? environment,
+});
+
 /// Everything the shell build and the install version check need from the
 /// host. Internal; built once per `run`.
 class ShellHost {
   /// Creates the host context.
   ///
   /// [loadShellTemplate] is only called when a shell is actually built.
-  const ShellHost({
+  ShellHost({
+    this.buildStarter,
+    this.terminate,
     required this.runner,
     required this.buildRunner,
     required this.environment,
@@ -52,8 +68,80 @@ class ShellHost {
     required this.lockStaleAfter,
     required this.projectDir,
     required Map<String, String> Function() loadLoaderTemplate,
+    this.adb = 'adb',
+    this.readFile,
+    this.fileExists,
+    this.listDir,
+    this.linkCreator,
+    this.lockWriter,
+    this.cancelGracePeriod = const Duration(seconds: 10),
+    this.outputDrainTimeout = const Duration(seconds: 2),
   })  : _loadShellTemplate = loadShellTemplate,
-        _loadLoaderTemplate = loadLoaderTemplate;
+        _loadLoaderTemplate = loadLoaderTemplate {
+    final stop = terminate;
+    if (stop != null) unawaited(stop.then((_) => _terminated = true));
+  }
+
+  /// Starts the streamed `flutter build apk` of `perch prepare`.
+  final BuildStarter? buildStarter;
+
+  /// Completes when perch is asked to stop (SIGINT/SIGTERM).
+  final Future<void>? terminate;
+
+  /// Whether `flutter build apk` streams its output live through
+  /// [buildStarter] (and can be cancelled via [terminate]), as for
+  /// `perch prepare`; otherwise it runs through [buildRunner].
+  bool streamBuilds = false;
+
+  /// Set when a build was cancelled by [terminate] (the command exits 130).
+  bool cancelled = false;
+
+  /// The adb every adb call runs (`resolveAdbExecutable`, resolved once).
+  final String adb;
+
+  /// Reads a file (null when missing); null means the real file system.
+  /// Used to look for a JDK 17.
+  final FileReader? readFile;
+
+  /// Whether a path exists; null means the real file system. Used to look
+  /// for a JDK 17.
+  final bool Function(String path)? fileExists;
+
+  /// The entry names of a directory; null means the real file system. Used
+  /// to look for a JDK 17.
+  final List<String> Function(String directory)? listDir;
+
+  /// Creates a symbolic link in a project copy; null means
+  /// `Link(path).createSync(target)`.
+  final void Function(String path, String target)? linkCreator;
+
+  /// Rewrites the cache lock for a heartbeat; null means a flushed write.
+  final void Function(String path, String content)? lockWriter;
+
+  /// How long a streamed build gets to stop after SIGINT before SIGKILL.
+  final Duration cancelGracePeriod;
+
+  /// How long a cancelled streamed build's output is still forwarded after
+  /// it was stopped, before perch stops listening (the pipes may be held
+  /// open by its children).
+  final Duration outputDrainTimeout;
+
+  bool _terminated = false;
+
+  /// Whether [terminate] has completed.
+  bool get terminated => _terminated;
+
+  /// A cancellation point between build steps: when [terminate] has
+  /// completed, marks the build [cancelled] (saying so once) and returns
+  /// true, so the caller stops before running anything else.
+  bool stopIfTerminated() {
+    if (!_terminated) return false;
+    if (!cancelled) {
+      cancelled = true;
+      err.writeln('Cancelled.');
+    }
+    return true;
+  }
 
   /// The Flutter project perch works for (plugins, manifest, sources);
   /// `shell build --project` overrides it.
@@ -120,8 +208,12 @@ class ShellHost {
   String? resolveCacheRoot() {
     final explicit = cacheRoot;
     if (explicit != null) return explicit;
-    final home = environment[_windows ? 'USERPROFILE' : 'HOME'];
-    if (home == null || home.isEmpty) {
+    final home = envValue(
+      environment,
+      _windows ? 'USERPROFILE' : 'HOME',
+      operatingSystem: operatingSystem,
+    );
+    if (home == null) {
       err.writeln(
         'Could not find your home directory '
         '(${_windows ? 'USERPROFILE' : 'HOME'} is not set) to cache the '
@@ -201,7 +293,12 @@ class GenericShellPlan {
     required this.projectDir,
     this.projectManifest,
     this.projectLock,
+    this.skippedManifestEntries = const <String>[],
   });
+
+  /// The project's manifest entries left out of the shell's manifest
+  /// (`projectOnlyManifestEntries`), warned about when a build runs.
+  final List<String> skippedManifestEntries;
 
   /// The shell template.
   final ShellTemplate template;
@@ -247,15 +344,11 @@ GenericShellPlan? planGenericShell(
   );
   if (additions == null) return null;
   // Entries only the project's own app can resolve are left out of the
-  // shell's manifest; say which.
+  // shell's manifest; a build says which.
   final manifestText = manifest.text;
-  if (manifestText != null) {
-    for (final entry in projectOnlyManifestEntries(manifestText)) {
-      host.err.writeln(
-        'Skipping $entry: references a project resource/placeholder',
-      );
-    }
-  }
+  final skipped = manifestText == null
+      ? const <String>[]
+      : projectOnlyManifestEntries(manifestText);
 
   String? lock;
   final projectLock = plugins.lock;
@@ -280,22 +373,24 @@ GenericShellPlan? planGenericShell(
     projectDir: projectDir,
     projectManifest: manifest.text,
     projectLock: lock,
+    skippedManifestEntries: skipped,
   );
 }
 
-/// Whether [child] is strictly inside [parent] once both are made absolute
-/// and `.`/`..` segments are resolved. [parent] itself, siblings that merely
-/// share a name prefix (`cache2` vs `cache`) and paths that `..` out of it
-/// are not inside.
+/// Whether [child] is strictly inside [parent], lexically (see
+/// [relativePathInside]: `\` and `/` alike, drive-letter case ignored,
+/// `.`/`..` resolved), relative paths made absolute against the cwd first.
+/// [parent] itself, siblings that merely share a name prefix (`cache2` vs
+/// `cache`) and paths that `..` out of it are not inside.
 ///
 /// Guards deletes in the shell cache. Exported for tests only; not part of
 /// the supported API.
 bool isStrictlyInside(String child, String parent) {
-  String normalized(String path) =>
-      Uri.directory(Directory(path).absolute.path).normalizePath().path;
-  final c = normalized(child);
-  final p = normalized(parent);
-  return c != p && c.startsWith(p);
+  // Absolute paths (POSIX or Windows-style, whatever the host) are compared
+  // lexically; relative ones are made absolute against the cwd first.
+  String absolute(String path) =>
+      isAbsolutePath(path) ? path : Directory(path).absolute.path;
+  return relativePathInside(absolute(child), absolute(parent)) != null;
 }
 
 /// Finds and reads the Flutter SDK: [flutterRoot] if given, else
@@ -404,11 +499,14 @@ Future<String?> ensureShellApk(
     heartbeatInterval: host.lockHeartbeatInterval,
     staleAfter: host.lockStaleAfter,
     err: host.err,
+    cancelled: host.stopIfTerminated,
+    writer: host.lockWriter,
   );
   if (lock == null) return null;
   try {
     // The build we may have waited for could have produced this very shell.
     if (cached()) return _touched(stamp, apk);
+    if (host.stopIfTerminated()) return null;
     final built = await _buildShell(
       host,
       sdk,
@@ -483,8 +581,12 @@ Future<String?> _resolveJavaHome(
   required String what,
 }) async {
   if (flag != null) return flag;
-  final fromEnv = host.environment['PERCH_JAVA_HOME'];
-  if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
+  final fromEnv = envValue(
+    host.environment,
+    'PERCH_JAVA_HOME',
+    operatingSystem: host.operatingSystem,
+  );
+  if (fromEnv != null) return fromEnv;
 
   final needs = needsJdk17;
   if (needs == false) return null;
@@ -493,6 +595,9 @@ Future<String?> _resolveJavaHome(
     env: host.environment,
     runner: host.runner,
     operatingSystem: host.operatingSystem,
+    read: host.readFile,
+    listDir: host.listDir,
+    fileExists: host.fileExists,
   );
   if (found != null) return found;
 
@@ -534,7 +639,8 @@ void _pruneOldBuilds(String cacheRoot, String rev12, {required String keep}) {
     if (entry is! Directory) continue;
     final name = entry.path.split(RegExp(r'[/\\]')).last;
     if (!sibling.hasMatch(name)) continue;
-    if (entry.path == keepDir || !isStrictlyInside(entry.path, cacheRoot)) {
+    if (samePath(entry.path, keepDir) ||
+        !isStrictlyInside(entry.path, cacheRoot)) {
       continue;
     }
     final stamp = File('${entry.path}/perch_shell/$_completeStamp');
@@ -596,6 +702,11 @@ Future<String?> _buildShell(
     'Building the Perch shell for Flutter ${sdk.version} (engine $rev12). '
     'This takes a few minutes the first time...',
   );
+  for (final entry in plan.skippedManifestEntries) {
+    host.err.writeln(
+      'Skipping $entry: references a project resource/placeholder',
+    );
+  }
 
   if (!await _flutter(
     host,
@@ -613,6 +724,7 @@ Future<String?> _buildShell(
   )) {
     return null;
   }
+  if (host.stopIfTerminated()) return null;
 
   final problem = _prepareProject(dir, plan, javaHome);
   if (problem != null) {
@@ -632,11 +744,12 @@ Future<String?> _buildShell(
       )) {
     return null;
   }
+  if (host.stopIfTerminated()) return null;
 
   final buildName = shellBuildName(sdk, plan.key);
-  if (!await _flutter(
+  if (!await runBuildApk(
     host,
-    flutter,
+    sdk.root,
     <String>['build', 'apk', '--debug', '--build-name=$buildName'],
     workingDirectory: dir,
     environment: env,
@@ -671,23 +784,137 @@ Future<String?> _buildShell(
   return apk;
 }
 
-/// Runs one flutter command through the host's build runner. Returns false
-/// after writing a message (with the tool's output) when it can't run or
-/// exits non-zero.
-Future<bool> runFlutterStep(
+/// Runs `flutter build apk <arguments...>` (the [arguments] include `build
+/// apk`) for the SDK at [sdkRoot]: streamed live when the host
+/// [ShellHost.streamBuilds], else captured through the build runner.
+/// Returns false after a message on failure (or cancellation).
+Future<bool> runBuildApk(
   ShellHost host,
-  String flutter,
+  String sdkRoot,
   List<String> arguments, {
-  String? workingDirectory,
+  required String workingDirectory,
   required Map<String, String> environment,
-}) =>
-    _flutter(
+}) {
+  final starter = host.buildStarter;
+  if (host.streamBuilds && starter != null) {
+    return _streamFlutter(
       host,
+      starter,
+      sdkRoot,
+      arguments,
+      workingDirectory: workingDirectory,
+      environment: environment,
+    );
+  }
+  return _flutter(
+    host,
+    host.flutterExecutable(sdkRoot),
+    arguments,
+    workingDirectory: workingDirectory,
+    environment: environment,
+  );
+}
+
+/// Starts [sdkRoot]'s own `flutter` (`bin/flutter`, `bin\flutter.bat` on
+/// Windows, as the captured build uses) with [arguments] through [starter],
+/// forwarding its stdout to `out` and its stderr to `err` line by line
+/// while it runs.
+///
+/// When [ShellHost.terminate] completes first, the build is stopped: on
+/// Windows its whole process tree at once ([killProcessTree]); elsewhere
+/// with SIGINT, then SIGKILL if it is still running after
+/// [ShellHost.cancelGracePeriod]. The host is marked [ShellHost.cancelled]
+/// and false is returned.
+Future<bool> _streamFlutter(
+  ShellHost host,
+  BuildStarter starter,
+  String sdkRoot,
+  List<String> arguments, {
+  required String workingDirectory,
+  required Map<String, String> environment,
+}) async {
+  final flutter = host.flutterExecutable(sdkRoot);
+  final command = 'flutter ${arguments.take(2).join(' ')}';
+
+  final Process process;
+  try {
+    process = await starter(
       flutter,
       arguments,
       workingDirectory: workingDirectory,
       environment: environment,
     );
+  } on ProcessException catch (e) {
+    host.err.writeln('Could not run $flutter: ${e.message}.');
+    return false;
+  }
+
+  final subscriptions = <StreamSubscription<String>>[];
+  Future<void> forward(Stream<List<int>> stream, StringSink sink) {
+    final subscription = stream
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .transform(const LineSplitter())
+        .listen(sink.writeln);
+    subscriptions.add(subscription);
+    return subscription.asFuture<void>().catchError((Object _) {});
+  }
+
+  final forwarded = Future.wait<void>(<Future<void>>[
+    forward(process.stdout, host.out),
+    forward(process.stderr, host.err),
+  ]);
+
+  final stop = host.terminate;
+  final code = await Future.any<int?>(<Future<int?>>[
+    process.exitCode.then<int?>((c) => c),
+    if (stop != null) stop.then<int?>((_) => null),
+  ]);
+  if (code == null) {
+    host.cancelled = true;
+    if (host.operatingSystem == 'windows') {
+      // No SIGINT on Windows, and killing flutter.bat's cmd.exe alone would
+      // leave Gradle running: take the whole tree down at once.
+      await killProcessTree(
+        process,
+        operatingSystem: host.operatingSystem,
+        runner: host.runner,
+      );
+      await process.exitCode;
+    } else {
+      // Like Ctrl-C in a terminal first, so Gradle can stop cleanly; then
+      // SIGKILL if it hasn't exited within the grace period.
+      process.kill(ProcessSignal.sigint);
+      var exited = false;
+      await Future.any<void>(<Future<void>>[
+        process.exitCode.then((_) => exited = true),
+        Future<void>.delayed(host.cancelGracePeriod),
+      ]);
+      if (!exited) {
+        process.kill(ProcessSignal.sigkill);
+        await process.exitCode;
+      }
+    }
+    // A grandchild (a Gradle daemon, say) can keep the pipes open after the
+    // kill: forward what arrives for a little while, then stop listening.
+    await forwarded.timeout(
+      host.outputDrainTimeout,
+      onTimeout: () async {
+        for (final subscription in subscriptions) {
+          await subscription.cancel();
+        }
+        return <void>[];
+      },
+    );
+    host.err.writeln('Cancelled: `$command` was stopped.');
+    return false;
+  }
+  await forwarded;
+  if (code != 0) {
+    host.err.writeln('`$command` failed with exit code $code.');
+    return false;
+  }
+  return true;
+}
 
 Future<bool> _flutter(
   ShellHost host,
@@ -706,10 +933,14 @@ Future<bool> _flutter(
       environment: environment,
     );
   } on ProcessException catch (e) {
+    // Stopped on purpose (Ctrl-C reaches the whole process group): report
+    // the cancellation, not a failure.
+    if (host.stopIfTerminated()) return false;
     host.err.writeln('Could not run $flutter: ${e.message}.');
     return false;
   }
   if (result.exitCode != 0) {
+    if (host.stopIfTerminated()) return false;
     host.err.writeln('`$command` failed with exit code ${result.exitCode}.');
     for (final stream in <Object?>[result.stdout, result.stderr]) {
       final text = '$stream'.trim();
@@ -813,7 +1044,11 @@ String? _prepareProject(
 }
 
 /// Builds the parser for `perch shell ...`.
-ArgParser buildShellParser() {
+ArgParser buildShellParser() =>
+    ArgParser()..addCommand('build', buildShellBuildParser());
+
+/// The options of `perch shell build` (and `perch prepare`).
+ArgParser buildShellBuildParser() {
   final build = ArgParser()
     ..addOption(
       'flutter-root',
@@ -829,7 +1064,39 @@ ArgParser buildShellParser() {
           'current directory).',
     );
   addShellOptions(build);
-  return ArgParser()..addCommand('build', build);
+  return build;
+}
+
+/// Usage text for `perch prepare`.
+String prepareUsage(ArgParser parser) => '''
+Usage: perch prepare [--flutter-root <dir>] [--java-home <dir>]
+                     [--project <dir>] [--shell generic|project|auto]
+                     [--flavor <name>]
+
+Like `perch shell build`, with the Gradle build's output shown live: builds
+(or reuses) the shell APK for the project ahead of `flutter run`, and prints
+its path last. Ctrl-C stops the build (exit 130).
+
+Options:
+${parser.usage}''';
+
+/// Runs `perch prepare` with already-parsed [results].
+///
+/// Throws [UsageException] for bad usage before doing anything.
+Future<int> runPrepare(
+  ArgResults results, {
+  required ArgParser parser,
+  required ShellHost host,
+}) async {
+  final usage = prepareUsage(parser);
+  if (results.rest.isNotEmpty) {
+    throw UsageException(
+      'prepare takes no arguments, got "${results.rest.join(' ')}".',
+      usage,
+    );
+  }
+  host.streamBuilds = true;
+  return _buildForProject(results, usage: usage, host: host);
 }
 
 /// Usage text for `perch shell`.
@@ -869,7 +1136,19 @@ Future<int> runShell(
       usage,
     );
   }
+  // A cancellable build (one that is told when to stop) is streamed, so it
+  // can be stopped mid-build like `prepare`'s.
+  host.streamBuilds = host.terminate != null;
+  return _buildForProject(command, usage: usage, host: host);
+}
 
+/// The shared body of `shell build` and `prepare`: picks the shell for the
+/// project and builds (or reuses) it, printing the APK path last.
+Future<int> _buildForProject(
+  ArgResults command, {
+  required String usage,
+  required ShellHost host,
+}) async {
   final flavor = flavorOption(command, usage);
   final preference = shellOption(command);
   final projectDir = trimTrailingSeparators(
@@ -911,7 +1190,7 @@ Future<int> runShell(
     if (plan == null) return exitProblem;
     apk = await ensureShellApk(host, sdk, plan, javaHome: javaHome);
   }
-  if (apk == null) return exitProblem;
+  if (apk == null) return host.cancelled ? exitCancelled : exitProblem;
   host.out.writeln(apk);
   return exitOk;
 }

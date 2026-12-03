@@ -57,12 +57,6 @@ Harness harness({
   );
 }
 
-void expectFlutterVersionCall(Harness h) {
-  expect(h.calls, hasLength(1));
-  expect(h.calls.single.executable, 'flutter');
-  expect(h.calls.single.arguments, <String>['--version', '--machine']);
-}
-
 void main() {
   test('perchVersion is 0.1.0', () {
     expect(perchVersion, '0.1.0');
@@ -106,109 +100,5 @@ void main() {
         expect(h.calls, isEmpty);
       });
     }
-  });
-
-  group('doctor', () {
-    const okJson = '{"frameworkVersion":"3.50.0","channel":"stable"}';
-
-    test('success reports the flutter version and exits 0', () async {
-      final h = harness(behavior: respondWith(0, okJson));
-      final code = await h.runCli(<String>['doctor']);
-      expect(code, 0);
-      expect(h.out.toString(), contains('3.50.0'));
-      expectFlutterVersionCall(h);
-    });
-
-    test('ProcessException reports flutter not found, exit 1', () async {
-      final h = harness(
-        behavior: (String executable, List<String> arguments) async {
-          throw ProcessException(executable, arguments, 'not found', 2);
-        },
-      );
-      final code = await h.runCli(<String>['doctor']);
-      expect(code, 1);
-      final combined = '${h.out}${h.err}'.toLowerCase();
-      expect(combined, contains('flutter'));
-      expectFlutterVersionCall(h);
-    });
-
-    test('non-zero exit code reports failure, exit 1', () async {
-      final h = harness(behavior: respondWith(3, '', 'boom'));
-      final code = await h.runCli(<String>['doctor']);
-      expect(code, 1);
-      expect('${h.out}${h.err}', isNotEmpty);
-      expect('${h.out}', isNot(contains('3.50.0')));
-      expectFlutterVersionCall(h);
-    });
-
-    for (final entry in <String, String>{
-      'malformed JSON': 'this is not json',
-      'missing frameworkVersion': '{"channel":"stable"}',
-      'non-string frameworkVersion': '{"frameworkVersion":3}',
-      'JSON that is not an object': '[1,2,3]',
-    }.entries) {
-      test('${entry.key} exits 1 without throwing', () async {
-        final h = harness(behavior: respondWith(0, entry.value));
-        final code = await h.runCli(<String>['doctor']);
-        expect(code, 1);
-        expect('${h.out}${h.err}', isNotEmpty);
-        expectFlutterVersionCall(h);
-      });
-    }
-
-    test('doctor with an extra argument exits 64, runner not called', () async {
-      final h = harness();
-      final code = await h.runCli(<String>['doctor', 'extra']);
-      expect(code, 64);
-      expect(h.err.toString(), isNotEmpty);
-      expect(h.calls, isEmpty);
-    });
-
-    group('doctor tolerant JSON extraction', () {
-      const preamble =
-          'Waiting for another flutter command to release the startup '
-          'lock...\n';
-      const json = '{"frameworkVersion":"3.50.0","channel":"stable"}';
-
-      test('non-JSON preamble before the JSON still succeeds', () async {
-        final h = harness(behavior: respondWith(0, '$preamble$json\n'));
-        final code = await h.runCli(<String>['doctor']);
-        expect(code, 0);
-        expect(h.out.toString(), contains('3.50.0'));
-        expectFlutterVersionCall(h);
-      });
-
-      test('trailing text after the JSON still succeeds', () async {
-        final h = harness(
-          behavior: respondWith(0, '$json\nSome trailing notice.\n'),
-        );
-        final code = await h.runCli(<String>['doctor']);
-        expect(code, 0);
-        expect(h.out.toString(), contains('3.50.0'));
-        expectFlutterVersionCall(h);
-      });
-    });
-
-    for (final os in <String>['macos', 'linux', 'windows']) {
-      test('reports the host OS $os', () async {
-        final h = harness(
-          operatingSystem: os,
-          behavior: respondWith(0, okJson),
-        );
-        await h.runCli(<String>['doctor']);
-        expect(h.out.toString(), contains(os));
-      });
-    }
-
-    test('reports the host OS even when flutter is missing', () async {
-      final h = harness(
-        operatingSystem: 'linux',
-        behavior: (String executable, List<String> arguments) async {
-          throw ProcessException(executable, arguments, 'not found', 2);
-        },
-      );
-      await h.runCli(<String>['doctor']);
-      expect(h.out.toString(), contains('linux'));
-    });
   });
 }

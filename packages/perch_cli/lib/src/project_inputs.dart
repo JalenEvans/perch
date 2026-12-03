@@ -193,7 +193,10 @@ String stockShellManifest(FlutterSdkInfo sdk) {
 
 /// The manifest entries the project at [projectDir] adds to the generic
 /// shell ([shellManifest]): `manifestAdditions` of its main manifest, or
-/// `''` when merging it into the shell changes nothing (or it has none).
+/// `''` when merging it into the shell changes nothing and none of its
+/// entries were skipped (`projectOnlyManifestEntries`), or it has none.
+/// A project with skipped entries keeps its own key, so its shell (built
+/// with the skip warnings) isn't shared with a stock project's.
 ///
 /// Returns null after a message naming the manifest when it is malformed.
 String? projectManifestAdditions(
@@ -208,7 +211,9 @@ String? projectManifestAdditions(
       shellManifest: shellManifest,
       projectManifest: projectManifest,
     );
-    return merged == shellManifest ? '' : manifestAdditions(projectManifest);
+    final stock = merged == shellManifest &&
+        projectOnlyManifestEntries(projectManifest).isEmpty;
+    return stock ? '' : manifestAdditions(projectManifest);
   } on ManifestException catch (e) {
     err.writeln(
       'Could not read $projectDir/$kMainManifest: ${e.message}.',

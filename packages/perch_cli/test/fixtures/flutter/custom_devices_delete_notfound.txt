@@ -1,0 +1,1 @@
+Couldn't find device with id "nonexistent_perch_x" in config at "/home/user/.config/custom_devices.json"

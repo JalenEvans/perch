@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
@@ -51,6 +52,64 @@ Map<String, Object?> perchCustomDeviceJson({
   };
 }
 
+const Set<String> _dartVmNames = <String>{
+  'dart',
+  'dart.exe',
+  'dartaotruntime',
+  'dartaotruntime.exe',
+};
+
+/// The command the custom device should run perch with, given the running
+/// binary [resolvedExecutable]: `perch` when it is the Dart VM (`dart run`,
+/// `dart pub global run`, ...; basename `dart`/`dartaotruntime`, `.exe` on
+/// Windows, any case), otherwise the binary's own absolute path, so the
+/// device keeps working without perch on the Flutter tool's PATH.
+String defaultPerchCommand(
+  String resolvedExecutable, {
+  required String operatingSystem,
+}) {
+  final base = resolvedExecutable.split(RegExp(r'[/\\]')).last.toLowerCase();
+  return _dartVmNames.contains(base) ? 'perch' : resolvedExecutable;
+}
+
+/// How many `perch` entries setup deletes before giving up (the config can
+/// hold duplicates, and each delete removes one).
+const int _maxDeletes = 10;
+
+/// Deletes every earlier `perch` custom device: deletes until Flutter says
+/// "Couldn't find device with id" (at most [_maxDeletes] times). Returns how
+/// many were deleted, or null after a message on any other failure.
+Future<int?> _deleteOldEntries(ProcessRunner runner, StringSink err) async {
+  const args = <String>['custom-devices', 'delete', '-d', 'perch'];
+  for (var deleted = 0; deleted < _maxDeletes; deleted++) {
+    final ProcessResult result;
+    try {
+      result = await runner('flutter', args);
+    } on ProcessException catch (e) {
+      err.writeln(
+        'Could not run flutter: ${e.message}. '
+        'Make sure flutter is installed and on your PATH.',
+      );
+      return null;
+    }
+    final output = '${result.stdout}\n${result.stderr}';
+    if (output.contains("Couldn't find device with id")) return deleted;
+    if (result.exitCode == 0) continue;
+    err.writeln(
+      '`flutter ${args.join(' ')}` failed with exit code ${result.exitCode}.',
+    );
+    final text = output.trim();
+    if (text.isNotEmpty) err.writeln(text);
+    return null;
+  }
+  err.writeln(
+    'Still found a "perch" custom device after deleting $_maxDeletes; '
+    'remove the "perch" entries from the Flutter custom devices config by '
+    'hand, then run `perch setup` again.',
+  );
+  return null;
+}
+
 /// Builds the parser for `perch setup`.
 ArgParser buildSetupParser() {
   final parser = ArgParser()
@@ -63,8 +122,8 @@ ArgParser buildSetupParser() {
     ..addOption(
       'perch-command',
       help: 'The perch executable the Flutter tool should run (one path; '
-          'not split on spaces).',
-      defaultsTo: 'perch',
+          'not split on spaces). Default: this perch binary, or `perch` '
+          'when running under the Dart VM.',
     );
   addShellOptions(parser);
   return parser;
@@ -89,6 +148,8 @@ Future<int> runSetup(
   required ProcessRunner runner,
   required StringSink out,
   required StringSink err,
+  required String resolvedExecutable,
+  required String os,
 }) async {
   if (results.rest.isNotEmpty) {
     throw UsageException(
@@ -97,7 +158,11 @@ Future<int> runSetup(
     );
   }
   // One element, never split: it is usually a path, which may hold spaces.
-  final perchCommand = <String>[(results['perch-command'] as String).trim()];
+  final explicit = results['perch-command'] as String?;
+  final perchCommand = <String>[
+    explicit?.trim() ??
+        defaultPerchCommand(resolvedExecutable, operatingSystem: os),
+  ];
   if (perchCommand.single.isEmpty) {
     throw UsageException(
       '--perch-command must not be empty.',
@@ -127,6 +192,9 @@ Future<int> runSetup(
       null) {
     return exitProblem;
   }
+  // `add` appends, so remove every earlier entry first.
+  final deleted = await _deleteOldEntries(runner, err);
+  if (deleted == null) return exitProblem;
   if (await runChecked(
         runner,
         err,
@@ -134,6 +202,12 @@ Future<int> runSetup(
         <String>['custom-devices', 'add', '--json', jsonEncode(json)],
       ) ==
       null) {
+    if (deleted > 0) {
+      err.writeln(
+        'The previous perch device was removed; fix the error above and run '
+        '`perch setup` again.',
+      );
+    }
     return exitProblem;
   }
   out.writeln(

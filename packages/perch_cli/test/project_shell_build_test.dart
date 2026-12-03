@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:perch_cli/perch_cli.dart';
 import 'package:test/test.dart';
 
+import 'support/platform.dart';
 import 'support/project_rig.dart';
 import 'support/shell_rig.dart';
 
@@ -557,7 +558,7 @@ void main() {
       );
 
       expect(await build(r, project), 0);
-      expect(javaHomeLine(r), 'org.gradle.java.home=${jdk.path}');
+      expect(javaHomeLine(r), 'org.gradle.java.home=${posix(jdk.path)}');
       expect(r.err.toString(), isEmpty);
     });
 

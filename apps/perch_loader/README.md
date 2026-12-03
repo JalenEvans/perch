@@ -17,4 +17,4 @@ After editing it, regenerate:
 cd packages/perch_cli && dart run tool/embed_loader.dart
 ```
 
-`tool/check.sh` fails if the embedded copy is stale.
+`tool/check.dart` fails if the embedded copy is stale.

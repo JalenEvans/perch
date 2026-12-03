@@ -1,5 +1,7 @@
 # Perch
 
+[![CI](https://github.com/JalenEvans/perch/actions/workflows/ci.yml/badge.svg)](https://github.com/JalenEvans/perch/actions/workflows/ci.yml)
+
 Perch is an open-source, Expo Go-style wireless dev client for Flutter. It
 starts with the **Perch Dev Client**, a prebuilt shell app that loads your
 Flutter code over the network using JIT on Android and iOS, so you can iterate
@@ -14,7 +16,7 @@ on a device without a cable or a native rebuild.
 | `packages/perch_protocol` | Wire protocol shared by the CLI and the shell |
 | `packages/perch_cli` | The `perch` command-line tool |
 | `apps/perch_shell` | The Perch Dev Client app (Flutter) |
-| `tool/check.sh` | Format, analyze and test against a given Flutter SDK version |
+| `tool/check.dart` | Format, analyze and test against a given Flutter SDK version |
 
 This is a monorepo of **standalone packages**, deliberately not a pub workspace
 (workspaces need Dart 3.6+, and our floor is Dart 3.0). Lockfiles are not
@@ -27,11 +29,17 @@ committed.
   3.44.1. The shell is built on demand with your project's own SDK (see below).
 - Dart packages (`perch_protocol`, `perch_cli`): verified on the same three
   Flutter versions (Dart 3.0+)
+- Hosts: macOS, Linux and Windows. CI is configured to run the full test suite
+  on macOS, Linux and Windows × Flutter 3.10.6/3.29.3/3.50.0 and to build the
+  generic shell on each OS (with 3.50.0). Device runs (`flutter run -d perch`) are verified on macOS
+  only (an emulator and a physical Galaxy). On Linux and Windows the host logic
+  is covered by tests and CI builds, not yet by a device run.
 - iOS 15+ is the target, but iOS isn't supported yet
 
 ## Try it (Android)
 
-Verified on an API 30 emulator.
+Verified on an API 30 emulator and on a physical Galaxy S-series phone (Android
+17) over wireless adb.
 
 1. Get a `perch` binary, either compiled:
 
@@ -44,16 +52,24 @@ Verified on an API 30 emulator.
 2. Register the device:
 
    ```sh
-   perch setup [--serial <adb-serial>] [--perch-command <path-to-perch>]
+   perch setup [--serial <adb-serial>]
    ```
 
    This enables Flutter's custom-devices feature and registers the `perch`
-   device. `--perch-command` takes a single path (spaces are fine).
-   `perch setup --print` shows the JSON. To undo:
+   device, pointing it at the running perch binary (`--perch-command <path>`
+   overrides this). Running it again replaces the device instead of duplicating
+   it. `perch setup --print` shows the JSON. To undo:
    `flutter custom-devices delete -d perch` and
    `flutter config --no-enable-custom-devices`.
 
-3. In your project, run `flutter run -d perch`. Hot reload (`r`) and hot
+3. Check your setup with `perch doctor`. It shows PASS/WARN/FAIL per check, with
+   fix hints.
+
+4. Optional: run `perch prepare` in your project to build the shell up front
+   with live progress. Otherwise the first `flutter run -d perch` may look stuck
+   for 1–2 minutes. Ctrl-C cancels a prepare cleanly.
+
+5. In your project, run `flutter run -d perch`. Hot reload (`r`) and hot
    restart (`R`) work, and app `print()` output and engine logs appear in
    `flutter run` (logcat is scoped to the shell's process). `flutter run` prints
    the DevTools URL, but DevTools isn't verified yet.
@@ -76,7 +92,8 @@ out.
 
 The first `flutter run -d perch` for a new Flutter version may look stuck for
 1–2 minutes while the shell builds (the install hook's output only shows on
-failure). To see progress, build ahead of time:
+failure). Run `perch prepare` first to see progress. To build the generic shell
+for a specific SDK:
 
 ```sh
 perch shell build [--flutter-root <sdk>] [--java-home <jdk>]
@@ -149,12 +166,40 @@ Plugin support:
 Known issue: if the install hook fails, `flutter run` keeps waiting (a Flutter
 tool limitation). Read the error above it and press `q`.
 
+### Physical devices
+
+USB works. For wireless adb, enable Wireless debugging on the phone and pair
+once with `adb pair <ip>:<port> <code>`. The device then shows up as
+`adb-<id>._adb-tls-connect._tcp`; pass that to `perch setup --serial`. Verified
+on a Galaxy S-series phone with Android 17 over wireless adb.
+
+### Host tools and Windows notes
+
+**adb** is found in this order: `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the OS's
+default SDK (macOS `~/Library/Android/sdk`, Linux `~/Android/Sdk`, Windows
+`%LOCALAPPDATA%\Android\Sdk`), then your `PATH`.
+
+**JDK 17** (when a build needs it) is found in this order: `--java-home`,
+`PERCH_JAVA_HOME`, then auto-detect. On macOS that is `java_home`, then Android
+Studio's bundled JBR. On Linux and Windows it is `JAVA_HOME_17_X64`,
+`JAVA_HOME_17_ARM64`, `JAVA_HOME_17`, then a scan (`/usr/lib/jvm`; Windows
+`%ProgramFiles%` under Eclipse Adoptium, Microsoft, Zulu or Java), then Android
+Studio's JBR. `perch doctor` shows which adb and JDK it uses, and warns when the adb on your
+`PATH` differs from the one perch uses.
+
+Windows:
+
+- The shell cache is `%USERPROFILE%\.perch\shells`.
+- Cancelling a build kills its whole process tree.
+- Windows path-length limits can bite with deep usernames; enable long paths if
+  a build fails on path length.
+- Symlinks in a project are copied when Windows can't create links.
+
 ### Limitations
 
-- adb is required (USB or emulator; wireless adb should work but is unverified).
+- adb is required (USB, wireless or emulator).
 - Switching between projects on different Flutter versions reinstalls the shell
   each time.
-- Running `perch setup` twice adds a duplicate entry.
 - Use one adb device at a time, or pass `--serial` to `perch setup`.
 - iOS isn't supported yet.
 
@@ -170,19 +215,21 @@ Requires [FVM](https://fvm.app). Each package must pass on Flutter 3.10.6,
 
 ```sh
 fvm install 3.10.6
-tool/check.sh 3.10.6
+(cd tool && dart pub get)   # once
+dart run tool/check.dart 3.10.6
 ```
 
-`check.sh` runs pub get, analyze and tests (plus a format check, only on Dart
-3.7+). It finds the SDK under `FVM_CACHE_PATH` (default `$HOME/fvm`); set it on
-Windows, where FVM uses `%LOCALAPPDATA%\fvm`.
+`check.dart` runs pub get, analyze and tests (plus a format check, only on Dart
+3.7+). It finds the SDK from `--sdk <dir>`, else `FLUTTER_ROOT` if that is the
+requested version, else under `FVM_CACHE_PATH` (default `$HOME/fvm`); on
+Windows FVM uses `%LOCALAPPDATA%\fvm`, which is the default there.
 
-It does not build native code. `tool/verify_templates.sh` checks that the
-shell's native patches still apply to each installed SDK's `flutter create`
-output.
+It does not build native code. `dart run tool/verify_templates.dart [version...]`
+checks that the shell's native patches still apply to, and that its Android
+styles still match, each installed SDK's `flutter create` output.
 
 The CLI embeds the shell's source as a template. After editing `apps/perch_shell`,
-regenerate it (`check.sh` fails if it's stale):
+regenerate it (`check.dart` fails if it's stale):
 
 ```sh
 cd packages/perch_cli && dart run tool/embed_shell.dart

@@ -105,12 +105,18 @@ ProjectShellPlan? planProjectShell(
   if (deferred != null) {
     host.err
       ..writeln(
-        'Play Store deferred components (${deferred.symbol} in '
-        '$projectDir/${deferred.path}) are not supported with the project '
-        'shell: they replace the Flutter loader set-up the Perch loader hooks '
-        'into.',
+        'The project uses a custom Flutter loader set-up (deferred components '
+        'or FlutterInjector.setInstance): ${deferred.symbol} in '
+        '$projectDir/${deferred.path}.',
       )
-      ..writeln('Run the project with a normal `flutter run` instead.');
+      ..writeln(
+        'That is not supported with the project shell, whose Perch loader '
+        "needs Flutter's default loader set-up.",
+      )
+      ..writeln(
+        'Use the generic shell instead (--shell generic) if the app runs '
+        'without that set-up, or a normal `flutter run`.',
+      );
     return null;
   }
 
@@ -214,10 +220,13 @@ Future<String?> ensureProjectShellApk(
     heartbeatInterval: host.lockHeartbeatInterval,
     staleAfter: host.lockStaleAfter,
     err: host.err,
+    cancelled: host.stopIfTerminated,
+    writer: host.lockWriter,
   );
   if (lock == null) return null;
   try {
     if (cached()) return touchedCacheHit(stamp, plan.apk);
+    if (host.stopIfTerminated()) return null;
     final built = await _buildProjectShell(
       host,
       sdk,
@@ -271,7 +280,14 @@ Future<String?> _buildProjectShell(
   );
 
   try {
-    _copyProject(plan.projectDir, plan.copyDir, plan.cacheRoot);
+    _copyProject(
+      plan.projectDir,
+      plan.copyDir,
+      plan.cacheRoot,
+      createLink: host.linkCreator ??
+          (String path, String target) => Link(path).createSync(target),
+      err: host.err,
+    );
   } on FileSystemException catch (e) {
     host.err.writeln(
       'Could not copy the project into ${plan.copyDir}: ${e.message} '
@@ -285,6 +301,7 @@ Future<String?> _buildProjectShell(
     host.err.writeln(problem);
     return null;
   }
+  if (host.stopIfTerminated()) return null;
 
   final java = await resolveJavaHome(
     host,
@@ -308,9 +325,9 @@ Future<String?> _buildProjectShell(
       ? <String, String>{...host.environment, 'FLUTTER_ALREADY_LOCKED': 'true'}
       : host.environment;
   final flavor = plan.flavor;
-  if (!await runFlutterStep(
+  if (!await runBuildApk(
     host,
-    host.flutterExecutable(sdk.root),
+    sdk.root,
     <String>[
       'build',
       'apk',
@@ -373,7 +390,13 @@ String? _wrapperProperties(String projectDir) {
 /// the project stays relative (it resolves the same way in the copy); one
 /// that leads out of it is written absolute, resolved against the original
 /// link's directory, so the copy still reaches the same place.
-void _copyProject(String from, String to, String cacheRoot) {
+void _copyProject(
+  String from,
+  String to,
+  String cacheRoot, {
+  required void Function(String path, String target) createLink,
+  required StringSink err,
+}) {
   final cache = Directory(cacheRoot).absolute.path;
   final cacheInside = _relativeInside(cacheRoot, from);
   void walk(Directory dir, String relative) {
@@ -383,9 +406,17 @@ void _copyProject(String from, String to, String cacheRoot) {
       if (isExcludedFromProjectCopy(path)) continue;
       final target = '$to/$path';
       if (entity is Link) {
-        Link(target).createSync(_copiedLinkTarget(entity, from));
+        try {
+          createLink(target, _copiedLinkTarget(entity, from));
+        } on FileSystemException catch (e) {
+          // No links here (Windows without Developer Mode, a file system
+          // without them): copy what the link points to instead.
+          _copyLinkTarget(entity, target, from, path, err, e);
+        }
       } else if (entity is Directory) {
-        if (entity.absolute.path == cache || path == cacheInside) continue;
+        if (samePath(entity.absolute.path, cache) || path == cacheInside) {
+          continue;
+        }
         Directory(target).createSync();
         walk(entity, path);
       } else if (entity is File) {
@@ -397,21 +428,103 @@ void _copyProject(String from, String to, String cacheRoot) {
   walk(Directory(from), '');
 }
 
-/// [path]'s location inside [root] (`/`-separated, relative), comparing
-/// resolved paths; null when it isn't strictly inside or either can't be
-/// resolved.
-String? _relativeInside(String path, String root) {
+/// Puts a copy of what [link] points to at [target], for a link that could
+/// not be created ([why]). A dangling link, or one that points at the
+/// project ([project]) or at a directory containing it (copying that would
+/// never end), is skipped. Says which, naming the link by its path in the
+/// project ([relative]).
+void _copyLinkTarget(
+  Link link,
+  String target,
+  String project,
+  String relative,
+  StringSink err,
+  FileSystemException why,
+) {
+  final reason = why.osError?.message ?? why.message;
+  String resolved;
   try {
-    final p = Directory(path).resolveSymbolicLinksSync();
-    final r = Directory(root).resolveSymbolicLinksSync();
-    final prefix = r.endsWith('/') ? r : '$r/';
-    if (!p.startsWith(prefix)) return null;
-    final rest = p.substring(prefix.length).replaceAll(RegExp(r'/+$'), '');
-    return rest.isEmpty ? null : rest;
+    resolved = link.resolveSymbolicLinksSync();
+  } on FileSystemException {
+    err.writeln(
+      'Skipped the link $relative in the project copy: it points at nothing '
+      '(and links could not be made: $reason).',
+    );
+    return;
+  }
+  final type = FileSystemEntity.typeSync(resolved);
+  if (type == FileSystemEntityType.directory) {
+    String? realProject;
+    try {
+      realProject = Directory(project).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      realProject = null;
+    }
+    if (realProject != null &&
+        (samePath(resolved, realProject) ||
+            relativePathInside(realProject, resolved) != null)) {
+      err.writeln(
+        'Skipped the link $relative in the project copy: it points at the '
+        'project itself or a directory containing it (and links could not '
+        'be made: $reason).',
+      );
+      return;
+    }
+    _copyDirectory(Directory(resolved), target);
+  } else {
+    File(resolved).copySync(target);
+  }
+  err.writeln(
+    'Copied what the link $relative points to into the project copy: links '
+    'could not be made ($reason).',
+  );
+}
+
+/// Copies [source] into [target], recursively. Links inside it are copied as
+/// what they point to when that is a file, and skipped otherwise (so a
+/// looping link can't make the copy endless).
+void _copyDirectory(Directory source, String target) {
+  Directory(target).createSync(recursive: true);
+  for (final entity in source.listSync(followLinks: false)) {
+    final name = entity.path.split(RegExp(r'[/\\]')).last;
+    final to = '$target/$name';
+    if (entity is Directory) {
+      _copyDirectory(entity, to);
+    } else if (entity is File) {
+      entity.copySync(to);
+    } else if (entity is Link) {
+      try {
+        final resolved = entity.resolveSymbolicLinksSync();
+        if (FileSystemEntity.isFileSync(resolved)) {
+          File(resolved).copySync(to);
+        }
+      } on FileSystemException {
+        // Dangling: nothing to copy.
+      }
+    }
+  }
+}
+
+/// [path] relative to [root] (`/`-separated) when it is strictly inside it,
+/// after both went through [resolve] (default: resolving symbolic links on
+/// disk), by the rules of `relativePathInside` (`\` and `/` alike, the case
+/// of a drive letter ignored). Null when it isn't inside, or when [resolve]
+/// throws a [FileSystemException] for either path.
+String? relativeInsideResolved(
+  String path,
+  String root, {
+  String Function(String path)? resolve,
+}) {
+  final real = resolve ?? (String p) => Directory(p).resolveSymbolicLinksSync();
+  try {
+    return relativePathInside(real(path), real(root));
   } on FileSystemException {
     return null;
   }
 }
+
+String? _relativeInside(String path, String root) =>
+    relativeInsideResolved(path, root);
 
 /// The target for the copy of [link] (inside the project at [project]).
 String _copiedLinkTarget(Link link, String project) {
@@ -526,7 +639,9 @@ List<MapEntry<Directory, DateTime>> _otherBuilds(
   for (final entry in entries) {
     if (entry is! Directory) continue;
     final name = entry.path.split(RegExp(r'[/\\]')).last;
-    if (!_buildDirName.hasMatch(name) || entry.path == plan.keyDir) continue;
+    if (!_buildDirName.hasMatch(name) || samePath(entry.path, plan.keyDir)) {
+      continue;
+    }
     if (!isStrictlyInside(entry.path, plan.projectCacheDir)) continue;
     DateTime? used;
     try {

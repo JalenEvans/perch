@@ -1,0 +1,189 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: check (${{ matrix.os }}, Flutter ${{ matrix.flutter }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        flutter: [3.10.6, 3.29.3, 3.50.0]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ matrix.flutter }}
+          cache: true
+
+      - name: Flutter and Dart versions
+        run: |
+          echo "FLUTTER_ROOT=$FLUTTER_ROOT"
+          flutter --version
+          dart --version
+
+      - name: Resolve tool dependencies
+        run: cd tool && dart pub get
+
+      # flutter-action exports FLUTTER_ROOT (mixed slashes on Windows); pass the
+      # normalized path explicitly rather than relying on check.dart's
+      # version-file match.
+      - name: Locate the Flutter SDK
+        run: |
+          sdk="$FLUTTER_ROOT"
+          if [ "$RUNNER_OS" = Windows ]; then
+            sdk="$(cygpath -w "$sdk")"
+          fi
+          echo "SDK_DIR=$sdk" >> "$GITHUB_ENV"
+          echo "SDK_DIR=$sdk"
+
+      - name: Check (pub get, format, analyze, test)
+        run: dart run tool/check.dart "${{ matrix.flutter }}" --sdk "$SDK_DIR"
+
+      - name: Verify the CLI's templates against this SDK
+        run: dart run tool/verify_templates.dart --sdk "$SDK_DIR" "${{ matrix.flutter }}"
+
+      - name: Compile perch
+        run: |
+          mkdir -p "$RUNNER_TEMP/perch-bin"
+          exe="$RUNNER_TEMP/perch-bin/perch"
+          if [ "$RUNNER_OS" = Windows ]; then
+            exe="$(cygpath -w "$exe.exe")"
+          fi
+          (cd packages/perch_cli && dart pub get)
+          dart compile exe packages/perch_cli/bin/perch.dart -o "$exe"
+          echo "PERCH_BIN=$exe" >> "$GITHUB_ENV"
+
+      - name: perch --version
+        run: '"$PERCH_BIN" --version'
+
+      - name: perch --help
+        run: '"$PERCH_BIN" --help'
+
+      # CI has no devices, so exit 1 (problems found) is fine; anything else
+      # means the binary crashed.
+      - name: perch doctor (must not crash)
+        run: |
+          set +e
+          "$PERCH_BIN" doctor
+          code=$?
+          set -e
+          echo "perch doctor exited $code"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+            echo "::error::perch doctor crashed (exit $code)"
+            exit 1
+          fi
+
+      # Registers the compiled binary as the custom device; checks the JSON
+      # quoting that goes through the Flutter tool (cmd on Windows).
+      - name: perch setup registers the compiled binary
+        run: |
+          "$PERCH_BIN" setup
+          # Warm-up: the first custom-devices call can be slow, and doctor
+          # below runs it under a timeout.
+          flutter custom-devices list > /dev/null
+          list="$(flutter custom-devices list)"
+          echo "$list"
+          if ! grep -q 'perch' <<<"$list"; then
+            echo "::error::no perch device in 'flutter custom-devices list'"
+            exit 1
+          fi
+          # perch doctor reads the registered device back and checks that its
+          # command is this binary (PERCH_BIN is the native path on Windows).
+          set +e
+          report="$("$PERCH_BIN" doctor)"
+          code=$?
+          set -e
+          echo "$report"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+            echo "::error::perch doctor crashed (exit $code)"
+            exit 1
+          fi
+          if ! grep -qF -- "PASS  Perch device: runs $PERCH_BIN" <<<"$report"; then
+            echo "::error::perch doctor does not report the device running $PERCH_BIN"
+            exit 1
+          fi
+
+  prepare:
+    name: prepare (${{ matrix.os }}, Flutter ${{ matrix.flutter }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        flutter: [3.50.0]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ matrix.flutter }}
+          cache: true
+
+      - name: Android SDK location and licenses
+        run: |
+          if [ -z "${ANDROID_HOME:-}" ] && [ -n "${ANDROID_SDK_ROOT:-}" ]; then
+            echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          fi
+          # Best effort: the runners normally have the licenses accepted.
+          # `yes` may exit 141 (SIGPIPE), so look at flutter's own status.
+          set +e
+          yes | flutter doctor --android-licenses
+          status=("${PIPESTATUS[@]}")
+          set -e
+          echo "flutter doctor --android-licenses exited ${status[1]} (yes: ${status[0]})"
+
+      - name: Compile perch
+        run: |
+          mkdir -p "$RUNNER_TEMP/perch-bin"
+          exe="$RUNNER_TEMP/perch-bin/perch"
+          if [ "$RUNNER_OS" = Windows ]; then
+            exe="$(cygpath -w "$exe.exe")"
+          fi
+          (cd packages/perch_cli && dart pub get)
+          dart compile exe packages/perch_cli/bin/perch.dart -o "$exe"
+          echo "PERCH_BIN=$exe" >> "$GITHUB_ENV"
+
+      # Resolve the example's plugins first, so the generic shell build
+      # exercises plugin pinning, lock seeding and the manifest merge.
+      - name: flutter pub get (examples/hello)
+        working-directory: examples/hello
+        run: flutter pub get
+
+      # A real Gradle build of the generic shell.
+      - name: perch prepare --shell generic
+        working-directory: examples/hello
+        run: '"$PERCH_BIN" prepare --shell generic'
