@@ -52,6 +52,14 @@ Future<void> main(List<String> args) async {
     }
   }
 
+  // Android resources: only the XML files (the launcher PNGs are skipped).
+  final res = Directory('${shell.path}/android/app/src/main/res');
+  if (res.existsSync()) {
+    for (final e in res.listSync(recursive: true, followLinks: false)) {
+      if (e is File && e.path.endsWith('.xml')) add(e);
+    }
+  }
+
   // `dart format` moves an over-long literal onto its own line after the `=`.
   // Emit that shape so the generated file is already format-stable.
   final source = generateShellTemplateSource(files)
