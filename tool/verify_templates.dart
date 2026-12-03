@@ -8,9 +8,11 @@
 // and is slow.
 //
 // Usage, from the repo root:
-//   dart run tool/verify_templates.dart [<flutter-version>...]
+//   dart run tool/verify_templates.dart [--sdk <dir>] [<flutter-version>...]
 // Default: every SDK under ${FVM_CACHE_PATH:-$HOME/fvm}/versions
-// (%LOCALAPPDATA%\fvm\versions on Windows).
+// (%LOCALAPPDATA%\fvm\versions on Windows). `--sdk <dir>` uses that SDK
+// instead (for example CI's FLUTTER_ROOT); it needs exactly one version, which
+// must match the SDK's version (flutter.version.json, or the `version` file).
 import 'dart:io';
 
 import 'package:perch_cli/perch_cli.dart';
@@ -23,9 +25,30 @@ Future<void> main(List<String> args) async {
   final os = Platform.operatingSystem;
   final root = _repoRoot();
 
+  final VerifyArgs parsed;
+  try {
+    parsed = parseVerifyArgs(args);
+  } on VerifyUsageError catch (e) {
+    stderr.writeln('error: ${e.message}');
+    stderr.writeln(
+      'usage: dart run tool/verify_templates.dart '
+      '[--sdk <dir>] [<flutter-version>...]',
+    );
+    exit(e.exitCode);
+  }
+  final sdkArg = parsed.sdkDir;
+  final requested = parsed.versions;
+  if (sdkArg != null) {
+    final problem = checkSdkDir(sdkArg, requested.single, os: os);
+    if (problem != null) {
+      stderr.writeln('error: --sdk $problem');
+      exit(1);
+    }
+  }
+
   final versions = <String>[];
-  if (args.isNotEmpty) {
-    versions.addAll(args);
+  if (requested.isNotEmpty) {
+    versions.addAll(requested);
   } else {
     final probe = resolveSdk(version: 'x', env: env, os: os).sdkDir;
     final versionsDir = Directory(File(probe).parent.path);
@@ -48,7 +71,7 @@ Future<void> main(List<String> args) async {
 
   var failures = 0;
   for (final version in versions) {
-    final error = await _verify(version, root, env, os);
+    final error = await _verify(version, root, env, os, sdkDir: sdkArg);
     if (error == null) {
       stdout.writeln('PASS  $version');
     } else {
@@ -79,11 +102,12 @@ Future<String?> _verify(
   String version,
   String root,
   Map<String, String> env,
-  String os,
-) async {
+  String os, {
+  String? sdkDir,
+}) async {
   final SdkPaths sdk;
   try {
-    sdk = resolveSdk(version: version, env: env, os: os);
+    sdk = resolveSdk(version: version, sdkDir: sdkDir, env: env, os: os);
   } on ArgumentError catch (e) {
     return '${e.message}';
   }

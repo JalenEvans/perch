@@ -5,8 +5,9 @@
 //   dart run tool/check.dart <flutter-version> [--sdk <dir>]
 // (run `dart pub get` in tool/ once first.)
 //
-// SDK selection, in order: --sdk <dir>; FLUTTER_ROOT if its `version` file
-// says <flutter-version>; else FVM's cache
+// SDK selection, in order: --sdk <dir>; FLUTTER_ROOT if it is the SDK of
+// <flutter-version> (flutter.version.json, or the `version` file); else FVM's
+// cache
 // (${FVM_CACHE_PATH:-$HOME/fvm}/versions/<version>, or %LOCALAPPDATA%\fvm on
 // Windows).
 //
@@ -136,17 +137,14 @@ SdkPaths _pickSdk(
     return resolveSdk(version: version, sdkDir: sdkArg, env: env, os: os);
   }
   final flutterRoot = env['FLUTTER_ROOT'];
-  if (flutterRoot != null && flutterRoot.isNotEmpty) {
-    final versionFile = File('$flutterRoot/version');
-    if (versionFile.existsSync() &&
-        versionFile.readAsStringSync().trim() == version) {
-      return resolveSdk(
-        version: version,
-        sdkDir: flutterRoot,
-        env: env,
-        os: os,
-      );
-    }
+  if (flutterRootMatches(flutterRoot, version)) {
+    stdout.writeln('Using FLUTTER_ROOT: $flutterRoot');
+    return resolveSdk(
+      version: version,
+      sdkDir: flutterRoot,
+      env: env,
+      os: os,
+    );
   }
   return resolveSdk(version: version, env: env, os: os);
 }

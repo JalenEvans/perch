@@ -2,6 +2,9 @@
 /// template verifier (`tool/verify_templates.dart`).
 library perch_tool;
 
+import 'dart:convert';
+import 'dart:io';
+
 final RegExp _dartVersion = RegExp(r'Dart SDK version:\s*(\d+)\.(\d+)');
 
 /// Parses the `M.m` Dart version from `dart --version` [output], for example
@@ -124,6 +127,147 @@ SdkPaths resolveSdk({
     flutter: '$root$sep$flutter',
     dart: '$root$sep$dart',
   );
+}
+
+/// Reads a file's text, or returns null if it cannot be read.
+String? _readFileOrNull(String path) {
+  try {
+    final file = File(path);
+    return file.existsSync() ? file.readAsStringSync() : null;
+  } on FileSystemException {
+    return null;
+  }
+}
+
+/// The version of the Flutter SDK at [sdkDir], or null. Never throws.
+///
+/// First `<sdkDir>/bin/cache/flutter.version.json`'s `frameworkVersion`
+/// (Flutter 3.50 has no `version` file), then the first line of
+/// `<sdkDir>/version` (Flutter 3.10). A JSON that is unusable falls back to
+/// the `version` file. [readFile] returns a file's text or null; it defaults
+/// to the real file system.
+String? sdkVersionAt(String sdkDir, {String? Function(String path)? readFile}) {
+  final read = readFile ?? _readFileOrNull;
+  String? safeRead(String path) {
+    try {
+      return read(path);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  final json = safeRead('$sdkDir/bin/cache/flutter.version.json');
+  if (json != null) {
+    try {
+      final decoded = jsonDecode(json);
+      if (decoded is Map) {
+        final value = decoded['frameworkVersion'];
+        if (value is String && value.trim().isNotEmpty) return value.trim();
+      }
+    } on FormatException {
+      // Fall through to the version file.
+    }
+  }
+
+  final text = safeRead('$sdkDir/version')?.trim();
+  if (text == null || text.isEmpty) return null;
+  final first = text.split('\n').first.trim();
+  return first.isEmpty ? null : first;
+}
+
+/// Whether [flutterRoot] is a Flutter SDK of exactly [version].
+bool flutterRootMatches(
+  String? flutterRoot,
+  String version, {
+  String? Function(String path)? readFile,
+}) {
+  if (flutterRoot == null || flutterRoot.isEmpty) return false;
+  return sdkVersionAt(flutterRoot, readFile: readFile) == version;
+}
+
+/// Null if [sdkDir] is the Flutter SDK for [version], else what is wrong: it
+/// is not an SDK (no `bin/flutter`, or `bin\flutter.bat` when [os] is
+/// `windows`), it is another version, or its version cannot be determined.
+String? checkSdkDir(
+  String sdkDir,
+  String version, {
+  required String os,
+  bool Function(String path)? fileExists,
+  String? Function(String path)? readFile,
+}) {
+  final sdk = resolveSdk(
+    version: version,
+    sdkDir: sdkDir,
+    env: const <String, String>{},
+    os: os,
+  );
+  final exists = fileExists ?? (path) => File(path).existsSync();
+  if (!exists(sdk.flutter)) {
+    return '${sdk.sdkDir} is not a Flutter SDK (no ${sdk.flutter}).';
+  }
+  final actual = sdkVersionAt(sdk.sdkDir, readFile: readFile);
+  if (actual == null) {
+    return '${sdk.sdkDir} has no version information, so it cannot be '
+        'matched to Flutter $version.';
+  }
+  if (actual != version) {
+    return '${sdk.sdkDir} is Flutter $actual, not $version.';
+  }
+  return null;
+}
+
+/// The parsed command line of `tool/verify_templates.dart`.
+class VerifyArgs {
+  /// Creates arguments with an optional [sdkDir] and the [versions] to check.
+  const VerifyArgs({this.sdkDir, required this.versions});
+
+  /// The `--sdk` directory, if given (then [versions] has exactly one entry).
+  final String? sdkDir;
+
+  /// The Flutter versions to verify; empty means every installed SDK.
+  final List<String> versions;
+}
+
+/// Bad command-line usage; the tool exits with [exitCode] (64).
+class VerifyUsageError implements Exception {
+  /// Creates an error with a [message].
+  const VerifyUsageError(this.message);
+
+  /// What is wrong with the arguments.
+  final String message;
+
+  /// The process exit code for bad usage.
+  int get exitCode => 64;
+
+  @override
+  String toString() => message;
+}
+
+/// Parses `[--sdk <dir>] [<version>...]`. Throws [VerifyUsageError] for
+/// `--sdk` without a directory, an unknown option, or `--sdk` without exactly
+/// one version.
+VerifyArgs parseVerifyArgs(List<String> args) {
+  String? sdkDir;
+  final versions = <String>[];
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if (arg == '--sdk') {
+      if (i + 1 >= args.length || args[i + 1].startsWith('-')) {
+        throw const VerifyUsageError('--sdk needs a directory');
+      }
+      sdkDir = args[++i];
+    } else if (arg.startsWith('-')) {
+      throw VerifyUsageError('unknown option $arg');
+    } else {
+      versions.add(arg);
+    }
+  }
+  if (sdkDir != null && versions.length != 1) {
+    throw const VerifyUsageError(
+      '--sdk applies to exactly one <flutter-version>',
+    );
+  }
+  return VerifyArgs(sdkDir: sdkDir, versions: versions);
 }
 
 /// One command of a check run.
