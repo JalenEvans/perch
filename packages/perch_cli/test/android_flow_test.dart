@@ -140,6 +140,8 @@ class Rig {
       starter: _starter,
       terminate: terminate.future,
       environment: const <String, String>{},
+      listDir: sr.noDirectories,
+      fileExists: sr.noFiles,
       bannerTimeout: bannerTimeout,
       pidPollInterval: pidPollInterval,
       pidTimeout: pidTimeout,

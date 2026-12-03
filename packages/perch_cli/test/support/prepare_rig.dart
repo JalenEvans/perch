@@ -186,6 +186,8 @@ extension PrepareRigGo on ShellRig {
       loaderTemplate: loaderTemplate,
       lockPollInterval: const Duration(milliseconds: 1),
       lockTimeout: lockTimeout,
+      listDir: noDirectories,
+      fileExists: noFiles,
       clock: clock,
       terminate: terminate,
       cancelGracePeriod: cancelGracePeriod,

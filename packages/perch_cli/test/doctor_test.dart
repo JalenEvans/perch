@@ -31,10 +31,9 @@ ProcessResult failed(int code, [String stderr = '']) =>
     ProcessResult(0, code, '', stderr);
 
 /// The command the captured custom-devices config points at (the capture's
-/// scratchpad path is swapped for this one, which exists in no file system).
+/// temp path is swapped for this one, which exists in no file system).
 const String perchCommand = '/opt/perch/bin/perch';
-const String capturedCommand =
-    '/tmp/perch-test/perch';
+const String capturedCommand = '/tmp/perch-test/perch';
 
 String customDevicesConfig() => fixture('flutter/custom_devices.json')
     .replaceAll(capturedCommand, perchCommand);

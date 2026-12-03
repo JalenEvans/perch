@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 
+import 'support/platform.dart';
+
 /// T-716: the files whose bytes matter must be checked out with LF.
 ///
 /// The test fixtures, the shell and loader sources (which are embedded and
@@ -94,23 +96,24 @@ void main() {
     test('the groups cover what the embed tools read', () {
       expect(groups['the test fixtures']!.length, greaterThan(20));
       expect(
-        groups['the shell sources']!.map((f) => f.path),
+        groups['the shell sources']!.map((f) => posix(f.path)),
         containsAll(<String>[
           '$shell/pubspec.yaml',
           '$shell/analysis_options.yaml',
         ]),
       );
       expect(
-        groups['the shell sources']!.any((f) => f.path.endsWith('.kt')),
+        groups['the shell sources']!.any((f) => posix(f.path).endsWith('.kt')),
         isTrue,
       );
       expect(
         groups['the shell sources']!
-            .any((f) => f.path.endsWith('values/styles.xml')),
+            .any((f) => posix(f.path).endsWith('values/styles.xml')),
         isTrue,
       );
       expect(
-        groups['the loader sources']!.any((f) => f.path.endsWith('.java')),
+        groups['the loader sources']!
+            .any((f) => posix(f.path).endsWith('.java')),
         isTrue,
       );
     });
@@ -126,7 +129,8 @@ void main() {
       File('${tmp.path}/b.tmpl').writeAsStringSync('a\nb\r\n');
       File('${tmp.path}/c.txt').writeAsStringSync('a\nb\n');
       expect(
-        withCarriageReturn(filesUnder(tmp.path)).map((p) => p.split('/').last),
+        withCarriageReturn(filesUnder(tmp.path))
+            .map((p) => p.split(RegExp(r'[/\\]')).last),
         unorderedEquals(<String>['a.xml', 'b.tmpl']),
       );
     });

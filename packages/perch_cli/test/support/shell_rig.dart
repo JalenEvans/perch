@@ -136,6 +136,15 @@ String makeSdkRoot(Directory parent, TestSdk sdk) {
 /// `flutter create` and `flutter build apk` go through [buildRunner] (the
 /// seam that carries a working directory and environment); `adb` and
 /// `which` go through the plain runner.
+/// Hermetic defaults for the `listDir` and `fileExists` seams of `run()`: no
+/// directories and no files, so nothing of the machine the tests run on
+/// (`/usr/lib/jvm`, a JDK under Program Files, Android Studio, an Android SDK
+/// with its adb) can show up in a test. Every rig passes them.
+List<String> noDirectories(String directory) => const <String>[];
+
+/// A file system with no files, for the `fileExists` seam.
+bool noFiles(String path) => false;
+
 class ShellRig {
   ShellRig._(this.tmp, this.sdk, this.sdkRoot, this.handler);
 
@@ -417,6 +426,8 @@ class ShellRig {
       out: out,
       err: err,
       operatingSystem: 'macos',
+      listDir: noDirectories,
+      fileExists: noFiles,
       environment: env ?? environment(),
       cacheRoot: useCacheRoot ? cacheRoot : null,
       shellTemplate: shellTemplate,

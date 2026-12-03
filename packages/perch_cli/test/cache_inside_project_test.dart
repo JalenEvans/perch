@@ -75,6 +75,55 @@ void main() {
     });
   });
 
+  group('Windows short (8.3) names, as on a CI runner', () {
+    // `resolveSymbolicLinksSync` expands C:\Users\RUNNER~1 to the long name.
+    String expand(String p) => p
+        .replaceAll('RUNNER~1', 'runneradmin')
+        .replaceAll('PROJEC~1', 'project');
+
+    test('the same short prefix on both sides', () {
+      expect(
+        relativeInsideResolved(
+          r'C:\Users\RUNNER~1\AppData\Local\Temp\project\.perch_cache',
+          r'C:\Users\RUNNER~1\AppData\Local\Temp\project',
+          resolve: expand,
+        ),
+        '.perch_cache',
+      );
+    });
+
+    test('a short name on one side only: both are expanded, so still inside',
+        () {
+      expect(
+        relativeInsideResolved(
+          r'C:\Users\RUNNER~1\Temp\project\cache',
+          r'C:\Users\runneradmin\Temp\project',
+          resolve: expand,
+        ),
+        'cache',
+      );
+      expect(
+        relativeInsideResolved(
+          r'C:\Users\runneradmin\Temp\project\cache',
+          r'C:\Users\RUNNER~1\Temp\project',
+          resolve: expand,
+        ),
+        'cache',
+      );
+    });
+
+    test('a short name on a path that is NOT inside stays outside', () {
+      expect(
+        relativeInsideResolved(
+          r'C:\Users\RUNNER~1\Temp\other\cache',
+          r'C:\Users\runneradmin\Temp\project',
+          resolve: expand,
+        ),
+        isNull,
+      );
+    });
+  });
+
   group('resolving', () {
     test('both paths go through the resolver, which may differ', () {
       final real = <String, String>{

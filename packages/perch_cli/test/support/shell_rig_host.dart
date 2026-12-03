@@ -20,13 +20,6 @@ import 'shell_rig.dart';
 ///   cache lock for a heartbeat; default `File(path).writeAsStringSync(
 ///   content, flush: true)`.
 ///
-/// Every call is hermetic by default: no directories, no files, so nothing
-/// of the machine the tests run on (its JDKs, its Android SDK) can show up.
-List<String> noDirectories(String directory) => const <String>[];
-
-/// A file system with no files, for the `fileExists` seam.
-bool noFiles(String path) => false;
-
 extension ShellRigHost on ShellRig {
   Future<int> goHost(
     List<String> args, {

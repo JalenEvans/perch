@@ -98,6 +98,8 @@ void main() {
         shellTemplate: shellTemplate,
         hostPid: 777,
         lockPollInterval: Duration.zero,
+        listDir: noDirectories,
+        fileExists: noFiles,
       ).timeout(const Duration(seconds: 20));
       return (code, rig);
     }
