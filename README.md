@@ -14,7 +14,7 @@ on a device without a cable or a native rebuild.
 | `packages/perch_protocol` | Wire protocol shared by the CLI and the shell |
 | `packages/perch_cli` | The `perch` command-line tool |
 | `apps/perch_shell` | The Perch Dev Client app (Flutter) |
-| `tool/check.sh` | Format, analyze and test against a given Flutter SDK version |
+| `tool/check.dart` | Format, analyze and test against a given Flutter SDK version |
 
 This is a monorepo of **standalone packages**, deliberately not a pub workspace
 (workspaces need Dart 3.6+, and our floor is Dart 3.0). Lockfiles are not
@@ -186,19 +186,21 @@ Requires [FVM](https://fvm.app). Each package must pass on Flutter 3.10.6,
 
 ```sh
 fvm install 3.10.6
-tool/check.sh 3.10.6
+(cd tool && dart pub get)   # once
+dart run tool/check.dart 3.10.6
 ```
 
-`check.sh` runs pub get, analyze and tests (plus a format check, only on Dart
-3.7+). It finds the SDK under `FVM_CACHE_PATH` (default `$HOME/fvm`); set it on
-Windows, where FVM uses `%LOCALAPPDATA%\fvm`.
+`check.dart` runs pub get, analyze and tests (plus a format check, only on Dart
+3.7+). It finds the SDK from `--sdk <dir>`, else `FLUTTER_ROOT` if that is the
+requested version, else under `FVM_CACHE_PATH` (default `$HOME/fvm`); on
+Windows FVM uses `%LOCALAPPDATA%\fvm`, which is the default there.
 
-It does not build native code. `tool/verify_templates.sh` checks that the
-shell's native patches still apply to each installed SDK's `flutter create`
-output.
+It does not build native code. `dart run tool/verify_templates.dart [version...]`
+checks that the shell's native patches still apply to, and that its Android
+styles still match, each installed SDK's `flutter create` output.
 
 The CLI embeds the shell's source as a template. After editing `apps/perch_shell`,
-regenerate it (`check.sh` fails if it's stale):
+regenerate it (`check.dart` fails if it's stale):
 
 ```sh
 cd packages/perch_cli && dart run tool/embed_shell.dart
