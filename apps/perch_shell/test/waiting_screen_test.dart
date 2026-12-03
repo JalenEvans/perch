@@ -933,4 +933,279 @@ void main() {
       expect(find.byKey(discKey), findsOneWidget);
     });
   });
+
+  group('T-714 lifecycle: nothing runs while the app is in the background', () {
+    // Contract: `AppLifecycleState.paused` and `detached` stop the dots timer
+    // and every animation (ripples and breath), so no timer fires and no frame
+    // is scheduled. `inactive` (a transition, split screen) does NOT pause.
+    // `resumed` starts them again, one dots step per 500 ms, with no second
+    // timer. Reduced motion never starts anything in any state.
+    Future<void> lifecycle(WidgetTester tester, AppLifecycleState state) async {
+      // The binding keeps its lifecycle state from one test to the next, and a
+      // screen built while "paused" gets no first frame: always end resumed.
+      addTearDown(
+        () => tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        ),
+      );
+      tester.binding.handleAppLifecycleStateChanged(state);
+      await tester.pump();
+    }
+
+    /// The dots step (0, 1, 2) of the current text.
+    int dotStep(WidgetTester tester) => dotsNow(tester).length - 1;
+
+    /// What moves: the dots and the three ripples and the breath.
+    String snapshot(WidgetTester tester) => <Object>[
+          dotsNow(tester),
+          rippleNow(tester, 0),
+          rippleNow(tester, 1),
+          rippleNow(tester, 2),
+          breathNow(tester),
+        ].join('|');
+
+    for (final state in <AppLifecycleState>[
+      AppLifecycleState.paused,
+      AppLifecycleState.detached,
+    ]) {
+      testWidgets('$state freezes the dots and the animations', (
+        tester,
+      ) async {
+        await start(tester);
+        await tester.pump(const Duration(milliseconds: 700));
+        await lifecycle(tester, state);
+
+        final frozen = snapshot(tester);
+        for (var i = 0; i < 6; i++) {
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(snapshot(tester), frozen, reason: 'still frozen at $i');
+        }
+        expect(tester.binding.transientCallbackCount, 0,
+            reason: 'no ticker is running');
+        expect(find.text('Waiting for connection'), findsOneWidget);
+      });
+    }
+
+    testWidgets('paused leaves no timer behind for the test to find', (
+      tester,
+    ) async {
+      await start(tester);
+      await lifecycle(tester, AppLifecycleState.paused);
+      await tester.pump(const Duration(seconds: 10));
+      expect(tester.binding.hasScheduledFrame, isFalse);
+      expect(tester.binding.transientCallbackCount, 0);
+    });
+
+    testWidgets('inactive does not pause anything', (tester) async {
+      await start(tester);
+      await lifecycle(tester, AppLifecycleState.inactive);
+
+      final seen = <String>{};
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+        seen.add(snapshot(tester));
+      }
+      expect(seen.length, greaterThan(3), reason: 'still moving');
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+      expect(dotsNow(tester), isNot(reducedMotionDots));
+    });
+
+    testWidgets('resumed starts the dots and the animations again', (
+      tester,
+    ) async {
+      await start(tester);
+      await lifecycle(tester, AppLifecycleState.paused);
+      await tester.pump(const Duration(seconds: 2));
+      await lifecycle(tester, AppLifecycleState.resumed);
+
+      final dots = <String>{dotsNow(tester)};
+      final ripple = <String>{'${rippleNow(tester, 0)}'};
+      final breath = <String>{'${breathNow(tester)}'};
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+        dots.add(dotsNow(tester));
+        ripple.add('${rippleNow(tester, 0)}');
+        breath.add('${breathNow(tester)}');
+      }
+      expect(dots, <String>{'.', '..', '...'});
+      expect(ripple.length, greaterThan(2));
+      expect(breath.length, greaterThan(2));
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+    });
+
+    testWidgets('after resuming there is one timer: one step per 500 ms', (
+      tester,
+    ) async {
+      await start(tester);
+      for (var round = 0; round < 3; round++) {
+        await lifecycle(tester, AppLifecycleState.paused);
+        await tester.pump(const Duration(seconds: 1));
+        await lifecycle(tester, AppLifecycleState.resumed);
+      }
+      await tester.pump(const Duration(milliseconds: 1));
+
+      var previous = dotStep(tester);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+        final now = dotStep(tester);
+        expect(now, (previous + 1) % 3,
+            reason: 'exactly one step per 500 ms (a second timer would '
+                'step twice)');
+        previous = now;
+      }
+    });
+
+    testWidgets('pausing twice or resuming twice changes nothing more', (
+      tester,
+    ) async {
+      await start(tester);
+      await lifecycle(tester, AppLifecycleState.paused);
+      await lifecycle(tester, AppLifecycleState.paused);
+      await lifecycle(tester, AppLifecycleState.detached);
+      final frozen = snapshot(tester);
+      await tester.pump(const Duration(seconds: 2));
+      expect(snapshot(tester), frozen);
+
+      await lifecycle(tester, AppLifecycleState.resumed);
+      await lifecycle(tester, AppLifecycleState.resumed);
+      await tester.pump(const Duration(milliseconds: 1));
+      var previous = dotStep(tester);
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(dotStep(tester), (previous + 1) % 3);
+        previous = dotStep(tester);
+      }
+    });
+
+    testWidgets('reduced motion starts nothing, in any state', (tester) async {
+      await start(tester, disableAnimations: true);
+      for (final state in <AppLifecycleState>[
+        AppLifecycleState.paused,
+        AppLifecycleState.resumed,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        await lifecycle(tester, state);
+        await tester.pump(const Duration(seconds: 2));
+        expect(rippleCount(tester), 0, reason: '$state');
+        expect(dotsNow(tester), reducedMotionDots, reason: '$state');
+        expect(breathNow(tester).scale, 1.0, reason: '$state');
+        expect(tester.binding.transientCallbackCount, 0, reason: '$state');
+      }
+      await tester.pumpAndSettle();
+      expect(tester.binding.hasScheduledFrame, isFalse);
+    });
+
+    testWidgets('turning reduced motion on while paused stays still', (
+      tester,
+    ) async {
+      Future<void> build({required bool reduced}) => tester.pumpWidget(
+            wrap(
+              const WaitingScreen(platformLabel: 'Android'),
+              disableAnimations: reduced,
+            ),
+          );
+
+      await build(reduced: false);
+      await tester.pump();
+      await lifecycle(tester, AppLifecycleState.paused);
+      await build(reduced: true);
+      await tester.pump();
+      await lifecycle(tester, AppLifecycleState.resumed);
+      await tester.pump(const Duration(seconds: 2));
+
+      expect(rippleCount(tester), 0);
+      expect(dotsNow(tester), reducedMotionDots);
+      expect(tester.binding.transientCallbackCount, 0);
+    });
+
+    testWidgets('turning reduced motion off while paused waits for resume', (
+      tester,
+    ) async {
+      Future<void> build({required bool reduced}) => tester.pumpWidget(
+            wrap(
+              const WaitingScreen(platformLabel: 'Android'),
+              disableAnimations: reduced,
+            ),
+          );
+
+      await build(reduced: true);
+      await tester.pump();
+      await lifecycle(tester, AppLifecycleState.paused);
+      await build(reduced: false);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 2));
+      expect(tester.binding.transientCallbackCount, 0,
+          reason: 'still in the background: nothing may run');
+
+      await lifecycle(tester, AppLifecycleState.resumed);
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(tester.binding.transientCallbackCount, greaterThan(0));
+      expect(rippleCount(tester), 3);
+    });
+
+    testWidgets('removing the screen while paused leaves nothing', (
+      tester,
+    ) async {
+      await start(tester);
+      await lifecycle(tester, AppLifecycleState.paused);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.takeException(), isNull);
+      expect(tester.binding.transientCallbackCount, 0);
+      expect(tester.binding.hasScheduledFrame, isFalse);
+
+      // The screen no longer listens: a late change must not reach it.
+      await lifecycle(tester, AppLifecycleState.resumed);
+      await tester.pump(const Duration(seconds: 2));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('removing the screen after resuming leaves nothing', (
+      tester,
+    ) async {
+      await start(tester);
+      await lifecycle(tester, AppLifecycleState.paused);
+      await lifecycle(tester, AppLifecycleState.resumed);
+      await tester.pump(const Duration(milliseconds: 700));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 5));
+      expect(tester.takeException(), isNull);
+      expect(tester.binding.transientCallbackCount, 0);
+    });
+
+    testWidgets('the semantics label does not change with the lifecycle', (
+      tester,
+    ) async {
+      final handle = tester.ensureSemantics();
+      try {
+        await start(tester);
+        const label = 'Perch on Android: waiting for connection';
+        for (final state in <AppLifecycleState>[
+          AppLifecycleState.paused,
+          AppLifecycleState.resumed,
+        ]) {
+          await lifecycle(tester, state);
+          await tester.pump(const Duration(seconds: 1));
+          expect(find.bySemanticsLabel(label), findsOneWidget);
+        }
+      } finally {
+        handle.dispose();
+      }
+    });
+
+    testWidgets('PerchApp follows the lifecycle too', (tester) async {
+      await tester.pumpWidget(const PerchApp(platformLabel: 'Android'));
+      await tester.pump();
+      await lifecycle(tester, AppLifecycleState.paused);
+      final frozen = snapshot(tester);
+      await tester.pump(const Duration(seconds: 3));
+      expect(snapshot(tester), frozen);
+      expect(tester.binding.transientCallbackCount, 0);
+
+      await lifecycle(tester, AppLifecycleState.resumed);
+      await tester.pump(const Duration(seconds: 1));
+      expect(snapshot(tester), isNot(frozen));
+    });
+  });
 }

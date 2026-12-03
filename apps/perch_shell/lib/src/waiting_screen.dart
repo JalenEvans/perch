@@ -33,7 +33,7 @@ class _Phase extends Animatable<double> {
 }
 
 class _WaitingScreenState extends State<WaitingScreen>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   static const Color _background = Color(0xFF121212);
   static const Color _foreground = Color(0xFFEEEEEE);
   static const Color _disc = Color(0xFFF2F4F8);
@@ -63,6 +63,17 @@ class _WaitingScreenState extends State<WaitingScreen>
   Timer? _dotsTimer;
   int _dotStep = 0;
   bool? _reduced;
+  // True while the app is paused or detached: nothing may run then.
+  bool _inBackground = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final AppLifecycleState? state = WidgetsBinding.instance.lifecycleState;
+    _inBackground = state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached;
+  }
 
   @override
   void didChangeDependencies() {
@@ -71,22 +82,53 @@ class _WaitingScreenState extends State<WaitingScreen>
         MediaQuery.maybeOf(context)?.disableAnimations ?? false;
     if (reduced == _reduced) return;
     _reduced = reduced;
-    _stopAnimations();
+    _disposeAnimations();
     if (!reduced) {
       _dotStep = 0;
-      _ripples = AnimationController(vsync: this, duration: _waveLife)
-        ..repeat();
+      _ripples = AnimationController(vsync: this, duration: _waveLife);
       _breath = AnimationController(
         vsync: this,
         duration: const Duration(milliseconds: 1200),
-      )..repeat(reverse: true);
-      _dotsTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
-        if (mounted) setState(() => _dotStep = (_dotStep + 1) % 3);
-      });
+      );
+      // The ripples stay in the tree even in the background, just frozen.
+      if (!_inBackground) _run();
     }
   }
 
-  void _stopAnimations() {
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        _inBackground = true;
+        _freeze();
+      case AppLifecycleState.resumed:
+        _inBackground = false;
+        if (!(_reduced ?? true)) _run();
+      default:
+        break; // inactive (and any newer state) is only a transition
+    }
+  }
+
+  /// Starts (or restarts) the animations and the dots timer; never two timers.
+  void _run() {
+    _ripples?.repeat();
+    _breath?.repeat(reverse: true);
+    _dotsTimer?.cancel();
+    _dotsTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (mounted) setState(() => _dotStep = (_dotStep + 1) % 3);
+    });
+  }
+
+  /// Stops the timer and the tickers, keeping the widgets where they are.
+  void _freeze() {
+    _dotsTimer?.cancel();
+    _dotsTimer = null;
+    _ripples?.stop();
+    _breath?.stop();
+  }
+
+  void _disposeAnimations() {
     _dotsTimer?.cancel();
     _dotsTimer = null;
     _ripples?.dispose();
@@ -97,7 +139,8 @@ class _WaitingScreenState extends State<WaitingScreen>
 
   @override
   void dispose() {
-    _stopAnimations();
+    WidgetsBinding.instance.removeObserver(this);
+    _disposeAnimations();
     super.dispose();
   }
 
