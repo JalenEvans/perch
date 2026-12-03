@@ -62,3 +62,10 @@ local.properties
 Pods/
 xcuserdata/
 DerivedData/
+
+# Test fixtures include real lockfiles and plugin lists that the rules above
+# would ignore: keep exactly those. Everything else (.DS_Store, .dart_tool/,
+# build/, ...) stays ignored inside fixtures. Keep these last: the last
+# matching rule wins.
+!packages/perch_cli/test/fixtures/**/pubspec.lock
+!packages/perch_cli/test/fixtures/**/.flutter-plugins-dependencies
