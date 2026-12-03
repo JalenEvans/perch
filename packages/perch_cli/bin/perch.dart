@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:perch_cli/perch_cli.dart';
+import 'package:perch_cli/src/process_launch.dart';
 
 Future<void> main(List<String> arguments) async {
   // Only the long-running commands handle SIGINT/SIGTERM themselves (to kill
@@ -36,13 +37,10 @@ Future<void> main(List<String> arguments) async {
       runner: (String executable, List<String> args) => Process.run(
         executable,
         args,
-        runInShell: _needsShell(executable),
+        runInShell: needsShell(executable, Platform.operatingSystem),
       ),
-      starter: (String executable, List<String> args) => Process.start(
-        executable,
-        args,
-        runInShell: _needsShell(executable),
-      ),
+      starter: (String executable, List<String> args) =>
+          startProcess(executable, args),
       buildRunner: (
         String executable,
         List<String> args, {
@@ -54,22 +52,10 @@ Future<void> main(List<String> arguments) async {
         args,
         workingDirectory: workingDirectory,
         environment: environment,
-        runInShell: _needsShell(executable),
+        runInShell: needsShell(executable, Platform.operatingSystem),
       ),
       // `perch prepare` streams its Gradle build live.
-      buildStarter: (
-        String executable,
-        List<String> args, {
-        String? workingDirectory,
-        Map<String, String>? environment,
-      }) =>
-          Process.start(
-        executable,
-        args,
-        workingDirectory: workingDirectory,
-        environment: environment,
-        runInShell: _needsShell(executable),
-      ),
+      buildStarter: startProcess,
       out: stdout,
       err: stderr,
       operatingSystem: Platform.operatingSystem,
@@ -100,11 +86,3 @@ Future<void> main(List<String> arguments) async {
   // lingering process handle must not keep perch running.
   exit(exitCode);
 }
-
-/// On Windows `flutter` is `flutter.bat`, which only runs through the shell
-/// (both bare `flutter` and an SDK's `...\bin\flutter.bat`). Other tools
-/// (adb.exe) run directly, never via cmd.exe.
-bool _needsShell(String executable) =>
-    Platform.isWindows &&
-    (executable == 'flutter' ||
-        executable.toLowerCase().endsWith('flutter.bat'));

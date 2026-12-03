@@ -13,6 +13,7 @@ import 'patch.dart';
 import 'plugins.dart';
 import 'project_build.dart';
 import 'project_inputs.dart';
+import 'process_launch.dart';
 import 'pubspec_paths.dart';
 import 'sdk.dart';
 import 'shell_choice.dart';
@@ -775,9 +776,11 @@ Future<bool> runBuildApk(
 /// forwarding its stdout to `out` and its stderr to `err` line by line
 /// while it runs.
 ///
-/// When [ShellHost.terminate] completes first, the build gets SIGINT, then
-/// SIGKILL if it is still running after [ShellHost.cancelGracePeriod]; the
-/// host is marked [ShellHost.cancelled] and false is returned.
+/// When [ShellHost.terminate] completes first, the build is stopped: on
+/// Windows its whole process tree at once ([killProcessTree]); elsewhere
+/// with SIGINT, then SIGKILL if it is still running after
+/// [ShellHost.cancelGracePeriod]. The host is marked [ShellHost.cancelled]
+/// and false is returned.
 Future<bool> _streamFlutter(
   ShellHost host,
   BuildStarter starter,
@@ -824,17 +827,28 @@ Future<bool> _streamFlutter(
   ]);
   if (code == null) {
     host.cancelled = true;
-    // Like Ctrl-C in a terminal first, so Gradle can stop cleanly; then
-    // SIGKILL if it hasn't exited within the grace period.
-    process.kill(ProcessSignal.sigint);
-    var exited = false;
-    await Future.any<void>(<Future<void>>[
-      process.exitCode.then((_) => exited = true),
-      Future<void>.delayed(host.cancelGracePeriod),
-    ]);
-    if (!exited) {
-      process.kill(ProcessSignal.sigkill);
+    if (host.operatingSystem == 'windows') {
+      // No SIGINT on Windows, and killing flutter.bat's cmd.exe alone would
+      // leave Gradle running: take the whole tree down at once.
+      await killProcessTree(
+        process,
+        operatingSystem: host.operatingSystem,
+        runner: host.runner,
+      );
       await process.exitCode;
+    } else {
+      // Like Ctrl-C in a terminal first, so Gradle can stop cleanly; then
+      // SIGKILL if it hasn't exited within the grace period.
+      process.kill(ProcessSignal.sigint);
+      var exited = false;
+      await Future.any<void>(<Future<void>>[
+        process.exitCode.then((_) => exited = true),
+        Future<void>.delayed(host.cancelGracePeriod),
+      ]);
+      if (!exited) {
+        process.kill(ProcessSignal.sigkill);
+        await process.exitCode;
+      }
     }
     // A grandchild (a Gradle daemon, say) can keep the pipes open after the
     // kill: forward what arrives for a little while, then stop listening.

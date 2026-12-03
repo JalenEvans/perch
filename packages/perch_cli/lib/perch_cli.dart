@@ -11,6 +11,7 @@ import 'src/common.dart';
 import 'src/doctor.dart';
 import 'src/embed.dart';
 import 'src/loader_template.g.dart';
+import 'src/process_launch.dart' show startProcess;
 import 'src/sdk.dart' show FileReader;
 import 'src/setup.dart';
 import 'src/shell_build.dart';
@@ -222,7 +223,7 @@ Future<int> run(
 
   final env = environment ?? Platform.environment;
   final host = ShellHost(
-    buildStarter: buildStarter ?? _processStartBuild,
+    buildStarter: buildStarter ?? startProcess,
     terminate: terminate,
     cancelGracePeriod: cancelGracePeriod ?? _defaultCancelGracePeriod,
     outputDrainTimeout: outputDrainTimeout ?? _defaultOutputDrainTimeout,
@@ -349,24 +350,6 @@ Commands:
 
 Options:
 ${parser.usage}''';
-
-Future<Process> _processStartBuild(
-  String executable,
-  List<String> arguments, {
-  String? workingDirectory,
-  Map<String, String>? environment,
-}) =>
-    Process.start(
-      executable,
-      arguments,
-      workingDirectory: workingDirectory,
-      environment: environment,
-      // flutter.bat (bare `flutter` or an SDK's `...\bin\flutter.bat`) only
-      // runs through cmd on Windows.
-      runInShell: Platform.isWindows &&
-          (executable == 'flutter' ||
-              executable.toLowerCase().endsWith('flutter.bat')),
-    );
 
 String? _readFile(String path) {
   try {
