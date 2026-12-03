@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'adb_parse.dart';
 import 'common.dart';
+import 'host_env.dart';
 import 'jdk.dart';
 import 'paths.dart';
 import 'sdk.dart';
@@ -104,10 +105,8 @@ String customDevicesConfigPath({
   required String operatingSystem,
   required bool Function(String path) fileExists,
 }) {
-  String? env(String key) {
-    final v = environment[key];
-    return v == null || v.isEmpty ? null : v;
-  }
+  String? env(String key) =>
+      envValue(environment, key, operatingSystem: operatingSystem);
 
   if (operatingSystem == 'windows') {
     return '${env('APPDATA') ?? '.'}\\.flutter_custom_devices.json';
@@ -136,50 +135,73 @@ Future<int> runDoctor({
   required FileReader readFile,
   required bool Function(String path) fileExists,
   required Duration timeout,
+  List<String> Function(String directory)? listDir,
+  String adb = 'adb',
 }) async {
   out.writeln('Host OS: $os');
 
   // Each command gets [timeout]: a hung flutter (waiting on the startup
-  // lock) or adb server must not hang the doctor.
+  // lock) or adb server must not hang the doctor. Once a flutter command
+  // has timed out, the next one would wait for the same lock: none runs.
+  var flutterTimedOut = false;
   Future<ProcessResult?> tryRun(String executable, List<String> args) async {
     try {
       return await runner(executable, args).timeout(timeout);
     } on TimeoutException {
+      if (executable == 'flutter') flutterTimedOut = true;
       return _timedOut;
     } on ProcessException {
       return null;
     }
   }
 
-  // For the helpers that take a plain runner (JDK and SDK lookups): a
-  // timeout reads like a tool that couldn't run.
+  // For the helpers that take a plain runner (the JDK and SDK lookups): a
+  // timeout stays a [TimeoutException], so the check can say so.
   Future<ProcessResult> timedRunner(String executable, List<String> args) =>
-      runner(executable, args).timeout(
-        timeout,
-        onTimeout: () =>
-            throw ProcessException(executable, args, 'timed out', -1),
-      );
+      runner(executable, args).timeout(timeout);
 
-  final customDevices = await _customDevices(tryRun);
-  final adb = await _adb(tryRun);
-  final checks = <DoctorCheck>[
-    await _flutterSdk(tryRun),
-    adb,
-    await _devices(tryRun),
-    await _jdk(timedRunner, environment, os, projectDir, readFile),
-    customDevices.check,
-    await _perchDevice(
+  final flutter = await _flutterSdk(tryRun);
+  final adbCheck = await _adb(tryRun, adb);
+  final devices = await _devices(tryRun);
+  final jdk = await _jdk(
+    timedRunner,
+    environment,
+    os,
+    projectDir,
+    readFile,
+    listDir: listDir,
+    fileExists: fileExists,
+  );
+  final DoctorCheck customDevicesCheck;
+  final DoctorCheck perchDevice;
+  if (flutterTimedOut) {
+    customDevicesCheck = _skipped('Custom devices');
+    perchDevice = _skipped('Perch device');
+  } else {
+    final customDevices = await _customDevices(tryRun);
+    customDevicesCheck = customDevices.check;
+    perchDevice = await _perchDevice(
       tryRun,
       customDevices,
       environment,
       os,
       readFile,
       fileExists,
-    ),
+    );
+  }
+  final checks = <DoctorCheck>[
+    flutter,
+    adbCheck,
+    devices,
+    jdk,
+    customDevicesCheck,
+    perchDevice,
     _androidSdk(
       environment,
       fileExists,
-      adbWorks: adb.status == CheckStatus.pass,
+      os: os,
+      adbWorks: adbCheck.status == CheckStatus.pass,
+      adb: adb,
     ),
   ];
 
@@ -205,6 +227,14 @@ Future<int> runDoctor({
 final ProcessResult _timedOut = ProcessResult(-1, -1, '', '');
 
 bool _isTimeout(ProcessResult? result) => identical(result, _timedOut);
+
+/// A flutter check not run because an earlier flutter command timed out.
+DoctorCheck _skipped(String name) => DoctorCheck(
+      name,
+      CheckStatus.warn,
+      'skipped: flutter timed out',
+      _flutterTimeoutHint,
+    );
 
 const String _flutterTimeoutHint =
     'The command timed out; another flutter command may hold the startup '
@@ -290,7 +320,9 @@ String? _parseFlutterVersion(Object? stdout) {
   return channel is String ? '$version ($channel)' : version;
 }
 
-Future<DoctorCheck> _adb(_TryRun run) async {
+/// The adb check, running [adb] (the resolved one; the doctor's runner maps
+/// `adb` to it). An adb that isn't the bare one of the PATH is named.
+Future<DoctorCheck> _adb(_TryRun run, String adb) async {
   const name = 'adb';
   const hint = 'Install the Android SDK platform-tools and put adb on your '
       'PATH (https://developer.android.com/tools/releases/platform-tools).';
@@ -325,7 +357,10 @@ Future<DoctorCheck> _adb(_TryRun run) async {
   }
   final extras = <String>[
     if (info.toolsVersion != null) 'platform-tools ${info.toolsVersion}',
-    if (info.installedAs != null) '${info.installedAs}',
+    if (adb != 'adb')
+      'adb found at $adb'
+    else if (info.installedAs != null)
+      '${info.installedAs}',
   ];
   return DoctorCheck(
     name,
@@ -360,8 +395,10 @@ Future<DoctorCheck> _jdk(
   Map<String, String> environment,
   String os,
   String projectDir,
-  FileReader readFile,
-) async {
+  FileReader readFile, {
+  List<String> Function(String directory)? listDir,
+  bool Function(String path)? fileExists,
+}) async {
   const name = 'JDK 17';
   const hint = 'Install a JDK 17 and set PERCH_JAVA_HOME to its home (or '
       'pass --java-home to perch).';
@@ -386,6 +423,8 @@ Future<DoctorCheck> _jdk(
       );
     } on ProcessException {
       root = null;
+    } on TimeoutException {
+      root = null;
     }
     needs = root == null
         ? null
@@ -400,16 +439,30 @@ Future<DoctorCheck> _jdk(
     return DoctorCheck(name, CheckStatus.pass, 'not needed ($what)');
   }
 
-  final fromEnv = environment['PERCH_JAVA_HOME'];
-  if (fromEnv != null && fromEnv.isNotEmpty) {
+  final fromEnv = envValue(environment, 'PERCH_JAVA_HOME', operatingSystem: os);
+  if (fromEnv != null) {
     return DoctorCheck(name, CheckStatus.pass, 'PERCH_JAVA_HOME=$fromEnv');
   }
   String? found;
   try {
-    found =
-        await findJdk17(env: environment, runner: runner, operatingSystem: os);
+    found = await findJdk17(
+      env: environment,
+      runner: runner,
+      operatingSystem: os,
+      read: readFile,
+      listDir: listDir,
+      fileExists: fileExists,
+    );
   } on ProcessException {
     found = null;
+  } on TimeoutException {
+    return const DoctorCheck(
+      name,
+      CheckStatus.warn,
+      'JDK lookup timed out',
+      'The search for a JDK did not finish in time; set PERCH_JAVA_HOME to '
+          'a JDK 17 home so perch does not have to look.',
+    );
   }
   if (found != null) {
     return DoctorCheck(name, CheckStatus.pass, 'found at $found');
@@ -588,37 +641,46 @@ String? _perchCommandIn(String? text) {
   return null;
 }
 
-/// [adbWorks]: the adb check passed, so perch has what it needs from the SDK
-/// even without ANDROID_HOME.
+/// [adbWorks]: the adb check passed (running [adb]), so perch has what it
+/// needs from the SDK even without ANDROID_HOME.
 DoctorCheck _androidSdk(
   Map<String, String> environment,
   bool Function(String path) fileExists, {
+  required String os,
   required bool adbWorks,
+  required String adb,
 }) {
   const name = 'Android SDK';
-  String? env(String key) {
-    final v = environment[key];
-    return v == null || v.isEmpty ? null : v;
-  }
+  String? env(String key) => envValue(environment, key, operatingSystem: os);
 
   final home = env('ANDROID_HOME');
   final legacy = env('ANDROID_SDK_ROOT');
   final dir = home ?? legacy;
   if (dir == null && adbWorks) {
-    return const DoctorCheck(
+    return DoctorCheck(
       name,
       CheckStatus.pass,
-      'ANDROID_HOME not set; adb found on PATH',
+      adb == 'adb'
+          ? 'ANDROID_HOME not set; adb found on PATH'
+          : 'ANDROID_HOME not set; adb found at $adb',
     );
   }
   if (dir == null) {
-    return const DoctorCheck(
+    // In the host's own shell syntax, at the SDK's default place there.
+    final String set;
+    if (os == 'windows') {
+      set = r'setx ANDROID_HOME "%LOCALAPPDATA%\Android\Sdk"';
+    } else if (os == 'macos') {
+      set = r'export ANDROID_HOME=$HOME/Library/Android/sdk';
+    } else {
+      set = r'export ANDROID_HOME=$HOME/Android/Sdk';
+    }
+    return DoctorCheck(
       name,
       CheckStatus.warn,
       'ANDROID_HOME is not set',
-      'Set ANDROID_HOME to your Android SDK (e.g. `export '
-          'ANDROID_HOME=\$HOME/Library/Android/sdk`); adb on the PATH works '
-          'without it.',
+      'Set ANDROID_HOME to your Android SDK (e.g. `$set`); adb on the PATH '
+          'works without it.',
     );
   }
   final variable = home != null ? 'ANDROID_HOME' : 'ANDROID_SDK_ROOT';

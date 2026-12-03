@@ -99,6 +99,9 @@ class Rig {
       out: out,
       err: err,
       operatingSystem: 'macos',
+      // Hermetic: no ANDROID_HOME, so adb is the bare `adb`, never one found
+      // on the machine the tests run on.
+      environment: const <String, String>{},
       starter: _starter,
       terminate: terminate.future,
       bannerTimeout: bannerTimeout,

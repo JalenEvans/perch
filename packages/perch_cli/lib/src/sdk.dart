@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'common.dart';
+import 'host_env.dart';
 
 /// Reads the text of the file at `path`, or returns null if it can't be read.
 ///
@@ -157,8 +158,9 @@ Future<String?> locateFlutterRoot({
   required ProcessRunner runner,
   required String operatingSystem,
 }) async {
-  final fromEnv = env['FLUTTER_ROOT'];
-  if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
+  final fromEnv =
+      envValue(env, 'FLUTTER_ROOT', operatingSystem: operatingSystem);
+  if (fromEnv != null) return fromEnv;
 
   final finder = operatingSystem == 'windows' ? 'where' : 'which';
   final ProcessResult result;

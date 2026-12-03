@@ -98,6 +98,11 @@ Future<Report> doctor({
   String? flutterRoot,
   Duration? doctorTimeout,
   bool Function(String executable, List<String> args)? hang,
+  Map<String, List<String>> dirs = const <String, List<String>>{},
+
+  /// The adb the machine has when it is not on the PATH: calls to it behave
+  /// like the default fake `adb`.
+  String? adb,
 }) async {
   final calls = <List<String>>[];
   final out = StringBuffer();
@@ -117,7 +122,7 @@ Future<Report> doctor({
   final root = flutterRoot ?? makeSdkRoot(tmp, sdk3500);
 
   ProcessResult? defaults(String executable, List<String> a) {
-    final joined = '$executable ${a.join(' ')}';
+    final joined = '${executable == adb ? 'adb' : executable} ${a.join(' ')}';
     if (joined == 'flutter --version --machine') return ok(okJson);
     if (joined == 'adb version') return ok(fixture('adb/version.txt'));
     if (joined == 'adb devices -l') return ok(fixture('adb/devices_l.txt'));
@@ -141,10 +146,9 @@ Future<Report> doctor({
   };
   final exist = existing ?? <String>{'/android/sdk', perchCommand};
 
-  final code = await run(
-    <String>['doctor', ...args],
-    doctorTimeout: doctorTimeout,
-    runner: (String executable, List<String> a) async {
+  final named = <Symbol, dynamic>{
+    #doctorTimeout: doctorTimeout,
+    #runner: (String executable, List<String> a) async {
       calls.add(<String>[executable, ...a]);
       if (hang != null && hang(executable, a)) {
         return Completer<ProcessResult>().future; // never completes
@@ -155,23 +159,40 @@ Future<Report> doctor({
       if (fallback != null) return fallback;
       return failed(127, 'unexpected command: $executable ${a.join(' ')}');
     },
-    out: out,
-    err: err,
-    operatingSystem: operatingSystem,
-    environment: env,
-    projectDir: project.path,
+    #out: out,
+    #err: err,
+    #operatingSystem: operatingSystem,
+    #environment: env,
+    #projectDir: project.path,
     // Files inside this test's temp dir (the project, the fake SDK) are real;
     // everything else comes from the maps.
-    readFile: (String path) =>
+    #readFile: (String path) =>
         fileMap[path] ??
-        (path.startsWith(tmp.path) && File(path).existsSync()
-            ? File(path).readAsStringSync()
-            : null),
-    fileExists: (String path) =>
+        (File(path).existsSync() ? File(path).readAsStringSync() : null),
+    #fileExists: (String path) =>
         exist.contains(path) ||
         (path.startsWith(tmp.path) &&
             (File(path).existsSync() || Directory(path).existsSync())),
-  );
+  };
+  // `listDir` is a seam of M7. It is passed whenever `run` has it, and left
+  // out while it does not, so the other doctor tests keep compiling.
+  Future<int> invoke(Map<Symbol, dynamic> arguments) async =>
+      await Function.apply(
+        run,
+        <Object?>[
+          <String>['doctor', ...args],
+        ],
+        arguments,
+      ) as int;
+  int code;
+  try {
+    code = await invoke(<Symbol, dynamic>{
+      ...named,
+      #listDir: (String directory) => dirs[directory] ?? const <String>[],
+    });
+  } on NoSuchMethodError {
+    code = await invoke(named);
+  }
   return Report(code, out.toString(), err.toString(), calls);
 }
 
@@ -744,14 +765,12 @@ void main() {
       );
       expect(r.status('Flutter SDK'), 'WARN');
       expect(r.hint('Flutter SDK'), contains(flutterHint));
-      for (final name in <String>[
-        'adb',
-        'Devices',
-        'Custom devices',
-        'Android SDK',
-      ]) {
+      for (final name in <String>['adb', 'Devices', 'Android SDK']) {
         expect(r.status(name), 'PASS', reason: name);
       }
+      // The same startup lock would hold the next flutter call too: skipped
+      // (see doctor_hardening_test.dart).
+      expect(r.status('Custom devices'), 'WARN');
       expect(r.code, 0);
     });
 
@@ -808,10 +827,10 @@ void main() {
       final r = await doctor(
         doctorTimeout: short,
         hang: (e, a) => e == 'flutter' && a.first == '--version',
-        existing: <String>{'/android/sdk'}, // the perch command is gone
+        handler: (e, a) => e == 'adb' ? throw missing(e, a) : null,
       );
       expect(r.status('Flutter SDK'), 'WARN');
-      expect(r.status('Perch device'), 'FAIL');
+      expect(r.status('adb'), 'FAIL');
       expect(r.code, 1);
     });
 

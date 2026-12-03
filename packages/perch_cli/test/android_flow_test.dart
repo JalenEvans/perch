@@ -155,13 +155,14 @@ class Rig {
   List<List<String>> get runnerArgs => calls.map((c) => c.arguments).toList();
 }
 
-/// Waits in real time (1ms steps, 2s deadline) so timer-based lib behavior,
+/// Waits in real time (1ms steps, 10s deadline: a Windows runner is slow) so
+/// timer-based lib behavior,
 /// such as pid polling, has a chance to run.
 Future<void> until(bool Function() condition) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 2));
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
   while (!condition()) {
     if (DateTime.now().isAfter(deadline)) {
-      fail('condition was never met within 2s');
+      fail('condition was never met within 10s');
     }
     await Future<void>.delayed(const Duration(milliseconds: 1));
   }

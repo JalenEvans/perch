@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
 
+import 'src/adb_path.dart' show resolveAdbExecutable;
 import 'src/android.dart';
 import 'src/common.dart';
 import 'src/doctor.dart';
@@ -173,9 +174,16 @@ const Duration _defaultDoctorTimeout = Duration(seconds: 30);
 /// cancelled, not failed. `doctor` gives each command [doctorTimeout] (30
 /// seconds) before reporting it as hanging. `setup` derives the default
 /// perch command from
-/// [resolvedExecutable] (default: [Platform.resolvedExecutable]). `doctor`
-/// reads files with [readFile] and checks paths with [fileExists] (default:
-/// the real file system).
+/// [resolvedExecutable] (default: [Platform.resolvedExecutable]).
+///
+/// The host's file system goes through [readFile], [fileExists] and
+/// [listDir] (entry names of a directory) where perch looks around: the
+/// doctor, the JDK 17 search and finding adb (`resolveAdbExecutable`,
+/// resolved once; every adb call, runner or starter, runs it). A project
+/// copy makes its symbolic links with [linkCreator] (when that fails, it
+/// copies what the link points to), and the cache lock's heartbeat writes
+/// with [lockWriter] (retried up to 3 times). All default to the real file
+/// system.
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -206,6 +214,9 @@ Future<int> run(
   Duration? cancelGracePeriod,
   Duration? doctorTimeout,
   Duration? outputDrainTimeout,
+  List<String> Function(String directory)? listDir,
+  void Function(String path, String target)? linkCreator,
+  void Function(String path, String content)? lockWriter,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -222,12 +233,34 @@ Future<int> run(
   final usage = _usage(parser);
 
   final env = environment ?? Platform.environment;
+  final exists = fileExists ?? _fileExists;
+  final reader = readFile ?? _readFile;
+
+  // adb is resolved once, and every adb call (the runner's and the
+  // starter's, whichever command makes it) runs that one.
+  final adb = resolveAdbExecutable(
+    environment: env,
+    operatingSystem: operatingSystem,
+    fileExists: exists,
+  );
+  Future<ProcessResult> adbRunner(String executable, List<String> args) =>
+      runner(executable == 'adb' ? adb : executable, args);
+  final baseStarter = starter ?? Process.start;
+  Future<Process> adbStarter(String executable, List<String> args) =>
+      baseStarter(executable == 'adb' ? adb : executable, args);
+
   final host = ShellHost(
     buildStarter: buildStarter ?? startProcess,
     terminate: terminate,
     cancelGracePeriod: cancelGracePeriod ?? _defaultCancelGracePeriod,
     outputDrainTimeout: outputDrainTimeout ?? _defaultOutputDrainTimeout,
-    runner: runner,
+    adb: adb,
+    readFile: readFile,
+    fileExists: fileExists,
+    listDir: listDir,
+    linkCreator: linkCreator,
+    lockWriter: lockWriter,
+    runner: adbRunner,
     buildRunner: buildRunner ?? _processRunBuild,
     environment: env,
     cacheRoot: cacheRoot,
@@ -281,8 +314,8 @@ Future<int> run(
         return await runAndroid(
           command,
           parser: androidParser,
-          runner: runner,
-          starter: starter ?? Process.start,
+          runner: adbRunner,
+          starter: adbStarter,
           out: out,
           err: err,
           terminate: terminate,
@@ -315,14 +348,16 @@ Future<int> run(
           );
         }
         return await runDoctor(
-          runner: runner,
+          runner: adbRunner,
           out: out,
           err: err,
           os: operatingSystem,
           environment: env,
           projectDir: host.projectDir,
-          readFile: readFile ?? _readFile,
-          fileExists: fileExists ?? _fileExists,
+          readFile: reader,
+          fileExists: exists,
+          listDir: listDir,
+          adb: adb,
           timeout: doctorTimeout ?? _defaultDoctorTimeout,
         );
     }

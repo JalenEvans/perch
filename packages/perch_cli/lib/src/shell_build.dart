@@ -9,7 +9,9 @@ import 'cache_lock.dart';
 import 'common.dart';
 import 'jdk.dart';
 import 'manifest.dart';
+import 'host_env.dart';
 import 'patch.dart';
+import 'paths.dart';
 import 'plugins.dart';
 import 'project_build.dart';
 import 'project_inputs.dart';
@@ -66,6 +68,12 @@ class ShellHost {
     required this.lockStaleAfter,
     required this.projectDir,
     required Map<String, String> Function() loadLoaderTemplate,
+    this.adb = 'adb',
+    this.readFile,
+    this.fileExists,
+    this.listDir,
+    this.linkCreator,
+    this.lockWriter,
     this.cancelGracePeriod = const Duration(seconds: 10),
     this.outputDrainTimeout = const Duration(seconds: 2),
   })  : _loadShellTemplate = loadShellTemplate,
@@ -87,6 +95,28 @@ class ShellHost {
 
   /// Set when a build was cancelled by [terminate] (the command exits 130).
   bool cancelled = false;
+
+  /// The adb every adb call runs (`resolveAdbExecutable`, resolved once).
+  final String adb;
+
+  /// Reads a file (null when missing); null means the real file system.
+  /// Used to look for a JDK 17.
+  final FileReader? readFile;
+
+  /// Whether a path exists; null means the real file system. Used to look
+  /// for a JDK 17.
+  final bool Function(String path)? fileExists;
+
+  /// The entry names of a directory; null means the real file system. Used
+  /// to look for a JDK 17.
+  final List<String> Function(String directory)? listDir;
+
+  /// Creates a symbolic link in a project copy; null means
+  /// `Link(path).createSync(target)`.
+  final void Function(String path, String target)? linkCreator;
+
+  /// Rewrites the cache lock for a heartbeat; null means a flushed write.
+  final void Function(String path, String content)? lockWriter;
 
   /// How long a streamed build gets to stop after SIGINT before SIGKILL.
   final Duration cancelGracePeriod;
@@ -178,8 +208,12 @@ class ShellHost {
   String? resolveCacheRoot() {
     final explicit = cacheRoot;
     if (explicit != null) return explicit;
-    final home = environment[_windows ? 'USERPROFILE' : 'HOME'];
-    if (home == null || home.isEmpty) {
+    final home = envValue(
+      environment,
+      _windows ? 'USERPROFILE' : 'HOME',
+      operatingSystem: operatingSystem,
+    );
+    if (home == null) {
       err.writeln(
         'Could not find your home directory '
         '(${_windows ? 'USERPROFILE' : 'HOME'} is not set) to cache the '
@@ -343,19 +377,20 @@ GenericShellPlan? planGenericShell(
   );
 }
 
-/// Whether [child] is strictly inside [parent] once both are made absolute
-/// and `.`/`..` segments are resolved. [parent] itself, siblings that merely
-/// share a name prefix (`cache2` vs `cache`) and paths that `..` out of it
-/// are not inside.
+/// Whether [child] is strictly inside [parent], lexically (see
+/// [relativePathInside]: `\` and `/` alike, drive-letter case ignored,
+/// `.`/`..` resolved), relative paths made absolute against the cwd first.
+/// [parent] itself, siblings that merely share a name prefix (`cache2` vs
+/// `cache`) and paths that `..` out of it are not inside.
 ///
 /// Guards deletes in the shell cache. Exported for tests only; not part of
 /// the supported API.
 bool isStrictlyInside(String child, String parent) {
-  String normalized(String path) =>
-      Uri.directory(Directory(path).absolute.path).normalizePath().path;
-  final c = normalized(child);
-  final p = normalized(parent);
-  return c != p && c.startsWith(p);
+  // Absolute paths (POSIX or Windows-style, whatever the host) are compared
+  // lexically; relative ones are made absolute against the cwd first.
+  String absolute(String path) =>
+      isAbsolutePath(path) ? path : Directory(path).absolute.path;
+  return relativePathInside(absolute(child), absolute(parent)) != null;
 }
 
 /// Finds and reads the Flutter SDK: [flutterRoot] if given, else
@@ -465,6 +500,7 @@ Future<String?> ensureShellApk(
     staleAfter: host.lockStaleAfter,
     err: host.err,
     cancelled: host.stopIfTerminated,
+    writer: host.lockWriter,
   );
   if (lock == null) return null;
   try {
@@ -545,8 +581,12 @@ Future<String?> _resolveJavaHome(
   required String what,
 }) async {
   if (flag != null) return flag;
-  final fromEnv = host.environment['PERCH_JAVA_HOME'];
-  if (fromEnv != null && fromEnv.isNotEmpty) return fromEnv;
+  final fromEnv = envValue(
+    host.environment,
+    'PERCH_JAVA_HOME',
+    operatingSystem: host.operatingSystem,
+  );
+  if (fromEnv != null) return fromEnv;
 
   final needs = needsJdk17;
   if (needs == false) return null;
@@ -555,6 +595,9 @@ Future<String?> _resolveJavaHome(
     env: host.environment,
     runner: host.runner,
     operatingSystem: host.operatingSystem,
+    read: host.readFile,
+    listDir: host.listDir,
+    fileExists: host.fileExists,
   );
   if (found != null) return found;
 
@@ -596,7 +639,8 @@ void _pruneOldBuilds(String cacheRoot, String rev12, {required String keep}) {
     if (entry is! Directory) continue;
     final name = entry.path.split(RegExp(r'[/\\]')).last;
     if (!sibling.hasMatch(name)) continue;
-    if (entry.path == keepDir || !isStrictlyInside(entry.path, cacheRoot)) {
+    if (samePath(entry.path, keepDir) ||
+        !isStrictlyInside(entry.path, cacheRoot)) {
       continue;
     }
     final stamp = File('${entry.path}/perch_shell/$_completeStamp');

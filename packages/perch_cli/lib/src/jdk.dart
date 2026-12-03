@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'common.dart';
+import 'host_env.dart';
 import 'sdk.dart' show FileReader;
 
 // `const String templateDefaultGradleVersion = '7.5';` (the type is optional
@@ -81,59 +82,179 @@ String? _readFromDisk(String path) {
   }
 }
 
-/// Whether the JDK at [home] is a JDK 17, per `JAVA_VERSION` in its
-/// `release` file, read through [read].
-bool _isJdk17(String home, FileReader read) {
-  final release = read('$home/release');
-  return release != null && _jdk17Release.hasMatch(release);
+final RegExp _javaVersion = RegExp(
+  r'^JAVA_VERSION="([^"\r\n]*)"',
+  multiLine: true,
+);
+
+List<String> _listFromDisk(String directory) {
+  try {
+    final dir = Directory(directory);
+    if (!dir.existsSync()) return const <String>[];
+    return dir
+        .listSync(followLinks: false)
+        .map((e) => e.path.split(RegExp(r'[/\\]')).last)
+        .toList();
+  } on FileSystemException {
+    return const <String>[];
+  }
 }
 
-/// Finds a JDK 17 home, or returns null. Never throws.
+bool _existsOnDisk(String path) =>
+    FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+
+/// Finds a JDK 17 home, or returns null. Never throws a
+/// [ProcessException] (a [runner] that times out may throw what it throws).
 ///
-/// macOS asks `/usr/libexec/java_home -F -v 17` (`-F`: fail rather than fall
-/// back to another version). Elsewhere, the candidate is the first non-empty
-/// of `JAVA_HOME_17_X64`, `JAVA_HOME_17_ARM64` and `JAVA_HOME_17` in [env]
-/// (the convention of CI images and JDK installers); the generic `JAVA_HOME`
-/// is ignored, as it says nothing about the version.
+/// First valid one wins:
+/// - macOS: `/usr/libexec/java_home -F -v 17` (`-F`: fail rather than fall
+///   back to another version), then Android Studio's JBR
+///   (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`);
+/// - Linux and Windows: the first non-empty of `JAVA_HOME_17_X64`,
+///   `JAVA_HOME_17_ARM64` and `JAVA_HOME_17` in [env] (the convention of CI
+///   images and JDK installers; a variable that is set but not a JDK 17
+///   gives null, so it gets fixed rather than hidden); then a scan (Linux:
+///   `/usr/lib/jvm/*17*`; Windows:
+///   `%ProgramFiles%\{Eclipse Adoptium,Microsoft,Zulu,Java}\jdk-17*`), the
+///   highest 17.x winning; then Android Studio's JBR (Linux:
+///   `/opt/android-studio/jbr`, `$HOME/android-studio/jbr`; Windows:
+///   `%ProgramFiles%\Android\Android Studio\jbr`).
 ///
-/// Either way the candidate is only returned if its `<home>/release` file
-/// (read through [read], the real file system by default) declares
-/// `JAVA_VERSION="17…"`. An invalid candidate gives null; later variables
-/// are not tried, since a misconfigured one should be fixed, not hidden.
+/// A home from java_home or a variable must have a `release` file declaring
+/// `JAVA_VERSION="17…"`; a scanned home or a JBR must also have
+/// `bin/javac` (`bin\javac.exe` on Windows), so a JRE never counts. The
+/// generic `JAVA_HOME` is ignored, as it says nothing about the version.
+/// Files are read through [read], directories listed through [listDir]
+/// (entry names) and checked through [fileExists]; all default to the real
+/// file system.
 Future<String?> findJdk17({
   required Map<String, String> env,
   required ProcessRunner runner,
   required String operatingSystem,
   FileReader? read,
+  List<String> Function(String directory)? listDir,
+  bool Function(String path)? fileExists,
 }) async {
   final reader = read ?? _readFromDisk;
-  String? candidate;
+  final list = listDir ?? _listFromDisk;
+  final exists = fileExists ?? _existsOnDisk;
+  final windows = operatingSystem == 'windows';
+  String? variable(String name) =>
+      envValue(env, name, operatingSystem: operatingSystem);
+
+  // Inside a home, its own separator: `\` for a Windows-style home.
+  String inside(String home, String relative) => windows && home.contains(r'\')
+      ? '$home\\${relative.replaceAll('/', r'\')}'
+      : '$home/$relative';
+
+  String? releaseOf(String home) => reader(inside(home, 'release'));
+
+  bool says17(String home) {
+    final release = releaseOf(home);
+    return release != null && _jdk17Release.hasMatch(release);
+  }
+
+  bool isJdk(String home) =>
+      says17(home) &&
+      exists(inside(home, windows ? 'bin/javac.exe' : 'bin/javac'));
+
+  String? firstJdk(List<String> homes) {
+    for (final home in homes) {
+      if (isJdk(home)) return home;
+    }
+    return null;
+  }
+
   if (operatingSystem == 'macos') {
-    final ProcessResult result;
     try {
-      result = await runner(
+      final result = await runner(
         '/usr/libexec/java_home',
         <String>['-F', '-v', '17'],
       );
+      final home = '${result.stdout}'.trim();
+      if (result.exitCode == 0 && home.isNotEmpty && says17(home)) {
+        return home;
+      }
     } on ProcessException {
-      return null;
+      // No java_home: look for Android Studio's JBR.
     }
-    if (result.exitCode != 0) return null;
-    final home = '${result.stdout}'.trim();
-    candidate = home.isEmpty ? null : home;
-  } else {
-    for (final key in <String>[
-      'JAVA_HOME_17_X64',
-      'JAVA_HOME_17_ARM64',
-      'JAVA_HOME_17',
-    ]) {
-      final home = env[key];
-      if (home != null && home.isNotEmpty) {
-        candidate = home;
-        break;
+    return firstJdk(const <String>[
+      '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
+    ]);
+  }
+
+  for (final key in <String>[
+    'JAVA_HOME_17_X64',
+    'JAVA_HOME_17_ARM64',
+    'JAVA_HOME_17',
+  ]) {
+    final home = variable(key);
+    if (home != null) return says17(home) ? home : null;
+  }
+
+  final scanned = <String>[];
+  if (windows) {
+    final programFiles = variable('ProgramFiles');
+    if (programFiles != null) {
+      for (final vendor in <String>[
+        'Eclipse Adoptium',
+        'Microsoft',
+        'Zulu',
+        'Java',
+      ]) {
+        final dir = '$programFiles\\$vendor';
+        for (final name in list(dir)) {
+          if (name.startsWith('jdk-17')) scanned.add('$dir\\$name');
+        }
       }
     }
+  } else {
+    const jvm = '/usr/lib/jvm';
+    for (final name in list(jvm)) {
+      if (name.contains('17')) scanned.add('$jvm/$name');
+    }
   }
-  if (candidate == null) return null;
-  return _isJdk17(candidate, reader) ? candidate : null;
+  String? best;
+  List<int>? bestVersion;
+  for (final home in scanned) {
+    if (!isJdk(home)) continue;
+    final version = _versionOf(releaseOf(home));
+    if (best == null || _compareVersions(version, bestVersion!) > 0) {
+      best = home;
+      bestVersion = version;
+    }
+  }
+  if (best != null) return best;
+
+  if (windows) {
+    final programFiles = variable('ProgramFiles');
+    return programFiles == null
+        ? null
+        : firstJdk(<String>['$programFiles\\Android\\Android Studio\\jbr']);
+  }
+  final home = variable('HOME');
+  return firstJdk(<String>[
+    '/opt/android-studio/jbr',
+    if (home != null) '$home/android-studio/jbr',
+  ]);
+}
+
+/// The numbers of `JAVA_VERSION` in a `release` [text] (`17.0.12` ->
+/// 17, 0, 12); empty when there is none.
+List<int> _versionOf(String? text) {
+  final match = text == null ? null : _javaVersion.firstMatch(text);
+  if (match == null) return const <int>[];
+  return RegExp(r'\d+')
+      .allMatches(match[1]!)
+      .map((m) => int.parse(m[0]!))
+      .toList();
+}
+
+int _compareVersions(List<int> a, List<int> b) {
+  for (var i = 0; i < a.length || i < b.length; i++) {
+    final x = i < a.length ? a[i] : 0;
+    final y = i < b.length ? b[i] : 0;
+    if (x != y) return x.compareTo(y);
+  }
+  return 0;
 }

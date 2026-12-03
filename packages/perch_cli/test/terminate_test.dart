@@ -244,7 +244,7 @@ void main() {
         projectDir: makeProject().path,
         build: build,
         terminate: stop.future,
-        cancelGracePeriod: const Duration(milliseconds: 300),
+        cancelGracePeriod: const Duration(seconds: 1),
       );
       await eventually(() => build.processes.isNotEmpty);
       final process = build.processes.single;

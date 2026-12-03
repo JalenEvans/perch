@@ -194,12 +194,12 @@ extension PrepareRigGo on ShellRig {
   }
 }
 
-/// Waits (1 ms steps, 2 s deadline) for [condition].
+/// Waits (1 ms steps, 10 s deadline: a Windows runner is slow) for [condition].
 Future<void> eventually(bool Function() condition) async {
-  final deadline = DateTime.now().add(const Duration(seconds: 2));
+  final deadline = DateTime.now().add(const Duration(seconds: 10));
   while (!condition()) {
     if (DateTime.now().isAfter(deadline)) {
-      throw StateError('condition was never met within 2s');
+      throw StateError('condition was never met within 10s');
     }
     await Future<void>.delayed(const Duration(milliseconds: 1));
   }

@@ -19,10 +19,20 @@ class CacheLock {
     required this.startedAt,
     required DateTime Function() clock,
     required Duration heartbeatInterval,
-  }) : _clock = clock {
+    void Function(String path, String content)? writer,
+  })  : _clock = clock,
+        _writer = writer ?? _writeFlushed {
     _file.writeAsStringSync(_encode(startedAt), flush: true);
     _heartbeat = Timer.periodic(heartbeatInterval, (_) => _beat());
   }
+
+  static void _writeFlushed(String path, String content) =>
+      File(path).writeAsStringSync(content, flush: true);
+
+  /// How many writes one heartbeat tries before giving up.
+  static const int _heartbeatTries = 3;
+
+  final void Function(String path, String content) _writer;
 
   final File _file;
 
@@ -63,13 +73,22 @@ class CacheLock {
 
   /// Rewrites `heartbeatAt` while the lock is ours; once it isn't, stops
   /// without writing (never overwriting or recreating someone else's lock).
+  ///
+  /// A failed write (on Windows another process may be reading the file for
+  /// a moment) is retried at once, up to [_heartbeatTries] tries per
+  /// heartbeat. When all fail, the heartbeat stops for good: the lock is
+  /// still ours, it just goes stale like a crashed holder's.
   void _beat() {
     if (!isOwned) return;
-    try {
-      _file.writeAsStringSync(_encode(_clock()), flush: true);
-    } on FileSystemException {
-      _stop();
+    for (var tries = 0; tries < _heartbeatTries; tries++) {
+      try {
+        _writer(_file.path, _encode(_clock()));
+        return;
+      } on FileSystemException {
+        // Retried below, while tries are left.
+      }
     }
+    _stop();
   }
 
   void _stop() {
@@ -131,7 +150,9 @@ _Holder? _parse(String text) {
 /// (e.g. one being written right now) only when the file itself hasn't
 /// been modified for [staleAfter]. All times come from [clock]. Returns
 /// null after writing a message to [err] if the lock is still held after
-/// [timeout]. Also returns null, silently, as soon as [cancelled] says so
+/// [timeout]. Heartbeats write through [writer] (default: a flushed write;
+/// the first write that takes the lock doesn't use it). Also returns null,
+/// silently, as soon as [cancelled] says so
 /// while waiting (the caller reports the cancellation); a held lock is
 /// never touched then.
 Future<CacheLock?> acquireCacheLock({
@@ -144,6 +165,7 @@ Future<CacheLock?> acquireCacheLock({
   required Duration staleAfter,
   required StringSink err,
   bool Function()? cancelled,
+  void Function(String path, String content)? writer,
 }) async {
   final file = File('$cacheRoot/.lock');
   final waitStarted = clock();
@@ -164,6 +186,7 @@ Future<CacheLock?> acquireCacheLock({
         startedAt: clock(),
         clock: clock,
         heartbeatInterval: heartbeatInterval,
+        writer: writer,
       );
     } on FileSystemException catch (e) {
       if (created) {
