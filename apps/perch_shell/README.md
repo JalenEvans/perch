@@ -34,5 +34,6 @@ flutter run
 From the repo root:
 
 ```sh
-tool/check.sh <flutter-version>
+(cd tool && dart pub get)   # once
+dart run tool/check.dart <flutter-version> [--sdk <dir>]
 ```

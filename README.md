@@ -1,5 +1,7 @@
 # Perch
 
+[![CI](https://github.com/JalenEvans/perch/actions/workflows/ci.yml/badge.svg)](https://github.com/JalenEvans/perch/actions/workflows/ci.yml)
+
 Perch is an open-source, Expo Go-style wireless dev client for Flutter. It
 starts with the **Perch Dev Client**, a prebuilt shell app that loads your
 Flutter code over the network using JIT on Android and iOS, so you can iterate
@@ -27,6 +29,11 @@ committed.
   3.44.1. The shell is built on demand with your project's own SDK (see below).
 - Dart packages (`perch_protocol`, `perch_cli`): verified on the same three
   Flutter versions (Dart 3.0+)
+- Hosts: macOS, Linux and Windows. CI is configured to run the full test suite
+  on macOS, Linux and Windows × Flutter 3.10.6/3.29.3/3.50.0 and to build the
+  generic shell on each OS (with 3.50.0). Device runs (`flutter run -d perch`) are verified on macOS
+  only (an emulator and a physical Galaxy). On Linux and Windows the host logic
+  is covered by tests and CI builds, not yet by a device run.
 - iOS 15+ is the target, but iOS isn't supported yet
 
 ## Try it (Android)
@@ -165,6 +172,28 @@ USB works. For wireless adb, enable Wireless debugging on the phone and pair
 once with `adb pair <ip>:<port> <code>`. The device then shows up as
 `adb-<id>._adb-tls-connect._tcp`; pass that to `perch setup --serial`. Verified
 on a Galaxy S-series phone with Android 17 over wireless adb.
+
+### Host tools and Windows notes
+
+**adb** is found in this order: `ANDROID_HOME`, `ANDROID_SDK_ROOT`, the OS's
+default SDK (macOS `~/Library/Android/sdk`, Linux `~/Android/Sdk`, Windows
+`%LOCALAPPDATA%\Android\Sdk`), then your `PATH`.
+
+**JDK 17** (when a build needs it) is found in this order: `--java-home`,
+`PERCH_JAVA_HOME`, then auto-detect. On macOS that is `java_home`, then Android
+Studio's bundled JBR. On Linux and Windows it is `JAVA_HOME_17_X64`,
+`JAVA_HOME_17_ARM64`, `JAVA_HOME_17`, then a scan (`/usr/lib/jvm`; Windows
+`%ProgramFiles%` under Eclipse Adoptium, Microsoft, Zulu or Java), then Android
+Studio's JBR. `perch doctor` shows which adb and JDK it uses, and warns when the adb on your
+`PATH` differs from the one perch uses.
+
+Windows:
+
+- The shell cache is `%USERPROFILE%\.perch\shells`.
+- Cancelling a build kills its whole process tree.
+- Windows path-length limits can bite with deep usernames; enable long paths if
+  a build fails on path length.
+- Symlinks in a project are copied when Windows can't create links.
 
 ### Limitations
 
