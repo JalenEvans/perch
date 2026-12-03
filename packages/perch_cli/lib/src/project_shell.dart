@@ -131,12 +131,14 @@ const List<List<String>> _nativeOutputsAnchored = <List<String>>[
   <String>['android', 'app', 'release'],
 ];
 
-// Anchored at the project root, copy only: non-Android outputs, history and
-// other platforms.
+// Anchored at the project root, copy only: non-Android outputs, history,
+// FVM's per-project SDK (it can hold a whole Flutter SDK) and other
+// platforms.
 const List<List<String>> _copyOnlyAnchored = <List<String>>[
   <String>['build'],
   <String>['.dart_tool'],
   <String>['.git'],
+  <String>['.fvm'],
   <String>['ios'],
   <String>['macos'],
   <String>['linux'],
@@ -177,7 +179,8 @@ bool _isNativeOutput(List<String> segments) =>
 /// root, `/`-separated, an optional trailing `/` ignored) is left out of the
 /// copy of the project a project shell is built from: it or an ancestor is
 /// a native build output or tool cache (the table the native fingerprint
-/// also skips), a build output, VCS dir or another platform's folder.
+/// also skips), a build output, VCS dir, the root `.fvm` or another
+/// platform's folder.
 bool isExcludedFromProjectCopy(String relativePath) {
   final segments = _segments(relativePath);
   if (segments == null) return false;

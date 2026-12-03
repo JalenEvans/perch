@@ -414,7 +414,9 @@ void _copyProject(
           _copyLinkTarget(entity, target, from, path, err, e);
         }
       } else if (entity is Directory) {
-        if (entity.absolute.path == cache || path == cacheInside) continue;
+        if (samePath(entity.absolute.path, cache) || path == cacheInside) {
+          continue;
+        }
         Directory(target).createSync();
         walk(entity, path);
       } else if (entity is File) {
@@ -503,21 +505,26 @@ void _copyDirectory(Directory source, String target) {
   }
 }
 
-/// [path]'s location inside [root] (`/`-separated, relative), comparing
-/// resolved paths; null when it isn't strictly inside or either can't be
-/// resolved.
-String? _relativeInside(String path, String root) {
+/// [path] relative to [root] (`/`-separated) when it is strictly inside it,
+/// after both went through [resolve] (default: resolving symbolic links on
+/// disk), by the rules of `relativePathInside` (`\` and `/` alike, the case
+/// of a drive letter ignored). Null when it isn't inside, or when [resolve]
+/// throws a [FileSystemException] for either path.
+String? relativeInsideResolved(
+  String path,
+  String root, {
+  String Function(String path)? resolve,
+}) {
+  final real = resolve ?? (String p) => Directory(p).resolveSymbolicLinksSync();
   try {
-    final p = Directory(path).resolveSymbolicLinksSync();
-    final r = Directory(root).resolveSymbolicLinksSync();
-    final prefix = r.endsWith('/') ? r : '$r/';
-    if (!p.startsWith(prefix)) return null;
-    final rest = p.substring(prefix.length).replaceAll(RegExp(r'/+$'), '');
-    return rest.isEmpty ? null : rest;
+    return relativePathInside(real(path), real(root));
   } on FileSystemException {
     return null;
   }
 }
+
+String? _relativeInside(String path, String root) =>
+    relativeInsideResolved(path, root);
 
 /// The target for the copy of [link] (inside the project at [project]).
 String _copiedLinkTarget(Link link, String project) {

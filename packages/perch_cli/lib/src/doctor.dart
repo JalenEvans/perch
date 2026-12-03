@@ -161,7 +161,10 @@ Future<int> runDoctor({
       runner(executable, args).timeout(timeout);
 
   final flutter = await _flutterSdk(tryRun);
-  final adbCheck = await _adb(tryRun, adb);
+  final adbRuns = await _adb(tryRun, adb);
+  final adbCheck = adbRuns.status == CheckStatus.pass
+      ? await _compareWithPathAdb(tryRun, adbRuns, adb, os)
+      : adbRuns;
   final devices = await _devices(tryRun);
   final jdk = await _jdk(
     timedRunner,
@@ -200,7 +203,7 @@ Future<int> runDoctor({
       environment,
       fileExists,
       os: os,
-      adbWorks: adbCheck.status == CheckStatus.pass,
+      adbWorks: adbRuns.status == CheckStatus.pass,
       adb: adb,
     ),
   ];
@@ -367,6 +370,48 @@ Future<DoctorCheck> _adb(_TryRun run, String adb) async {
     CheckStatus.pass,
     '${info.bridgeVersion}${extras.isEmpty ? '' : ' (${extras.join(', ')})'}',
   );
+}
+
+/// The passing adb check [check] of perch's [adb], turned into a WARN when
+/// the adb of the PATH (`which adb`, `where adb` on Windows; its first line)
+/// is another binary: two adb versions restart each other's server and drop
+/// wireless connections. The same binary (`\` and `/` alike, a drive
+/// letter's case ignored, the whole path's case on Windows), no adb on the
+/// PATH, or a lookup that fails or hangs leave [check] as it is. A bare
+/// `adb` has nothing to compare with: no lookup.
+Future<DoctorCheck> _compareWithPathAdb(
+  _TryRun run,
+  DoctorCheck check,
+  String adb,
+  String os,
+) async {
+  if (adb == 'adb') return check;
+  final windows = os == 'windows';
+  final result = await run(windows ? 'where' : 'which', <String>['adb']);
+  if (result == null || _isTimeout(result) || result.exitCode != 0) {
+    return check;
+  }
+  final onPath = _firstLine(result.stdout);
+  if (onPath.isEmpty) return check;
+  final same = windows
+      ? samePath(onPath.toLowerCase(), adb.toLowerCase())
+      : samePath(onPath, adb);
+  if (same) return check;
+  return DoctorCheck(
+    check.name,
+    CheckStatus.warn,
+    '${check.detail}; adb on PATH ($onPath) differs from the one perch uses '
+        "($adb); two adb versions restart each other's server and drop "
+        'wireless connections',
+    'Use one adb everywhere: put ${_directoryOf(adb)} first on your PATH, '
+        'or remove the other adb ($onPath).',
+  );
+}
+
+/// The directory part of [path] (`\` or `/`), or [path] when it has none.
+String _directoryOf(String path) {
+  final at = path.lastIndexOf(RegExp(r'[/\\]'));
+  return at <= 0 ? path : path.substring(0, at);
 }
 
 Future<DoctorCheck> _devices(_TryRun run) async {

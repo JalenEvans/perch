@@ -108,7 +108,8 @@ bool _existsOnDisk(String path) =>
 ///
 /// First valid one wins:
 /// - macOS: `/usr/libexec/java_home -F -v 17` (`-F`: fail rather than fall
-///   back to another version), then Android Studio's JBR
+///   back to another version), then the `JAVA_HOME_17*` variables (as
+///   below), then Android Studio's JBR
 ///   (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`);
 /// - Linux and Windows: the first non-empty of `JAVA_HOME_17_X64`,
 ///   `JAVA_HOME_17_ARM64` and `JAVA_HOME_17` in [env] (the convention of CI
@@ -165,6 +166,21 @@ Future<String?> findJdk17({
     return null;
   }
 
+  // The JAVA_HOME_17* variables: the first one set decides (a variable that
+  // is set but not a JDK 17 is an answer too: null, so it gets fixed rather
+  // than hidden). Returns null when none of them is set.
+  ({String? home})? fromVariables() {
+    for (final key in <String>[
+      'JAVA_HOME_17_X64',
+      'JAVA_HOME_17_ARM64',
+      'JAVA_HOME_17',
+    ]) {
+      final home = variable(key);
+      if (home != null) return (home: says17(home) ? home : null);
+    }
+    return null;
+  }
+
   if (operatingSystem == 'macos') {
     try {
       final result = await runner(
@@ -176,21 +192,17 @@ Future<String?> findJdk17({
         return home;
       }
     } on ProcessException {
-      // No java_home: look for Android Studio's JBR.
+      // No java_home: on to the variables and Android Studio's JBR.
     }
+    final set = fromVariables();
+    if (set != null) return set.home;
     return firstJdk(const <String>[
       '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
     ]);
   }
 
-  for (final key in <String>[
-    'JAVA_HOME_17_X64',
-    'JAVA_HOME_17_ARM64',
-    'JAVA_HOME_17',
-  ]) {
-    final home = variable(key);
-    if (home != null) return says17(home) ? home : null;
-  }
+  final set = fromVariables();
+  if (set != null) return set.home;
 
   final scanned = <String>[];
   if (windows) {
