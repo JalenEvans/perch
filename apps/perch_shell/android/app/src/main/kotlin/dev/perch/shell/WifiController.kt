@@ -1,7 +1,6 @@
 package dev.perch.shell
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
 import android.hardware.Sensor
@@ -533,27 +532,33 @@ class WifiController(
     private fun showDevMenu() {
         if (menuShowing || activity.isFinishing) return
         menuShowing = true
-        AlertDialog.Builder(activity)
-            .setTitle("Perch")
-            .setItems(arrayOf("Back to Perch", "Restart project", "Disconnect")) { _, which ->
-                when (which) {
-                    0 -> {
-                        store.clearCurrent()
-                        flags.requestLauncher()
-                        restart()
-                    }
-                    1 -> restart()
-                    2 -> {
-                        sessions.clear()
-                        store.clearCurrent()
-                        flags.requestLauncher()
-                        restart()
-                    }
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .setOnDismissListener { menuShowing = false }
-            .show()
+        val session = sessions.session()
+        val project = try {
+            store.current()?.let { store.manifest(it)?.projectName }
+        } catch (e: Exception) {
+            null
+        }
+        val model = DevMenuSheet.Model(
+            projectName = project ?: activity.getString(R.string.perch_menu_unknown_project),
+            serverLine = session?.let { "${it.serverName} · ${it.host}:${it.port}" }.orEmpty(),
+            shellVersion = shellVersion,
+        )
+        val actions = DevMenuSheet.Actions(
+            // The same three actions as before; only the presentation changed.
+            restartProject = { restart() },
+            backToPerch = {
+                store.clearCurrent()
+                flags.requestLauncher()
+                restart()
+            },
+            disconnect = {
+                sessions.clear()
+                store.clearCurrent()
+                flags.requestLauncher()
+                restart()
+            },
+        )
+        DevMenuSheet(activity, model, actions).show { menuShowing = false }
     }
 
     // -- restart ---------------------------------------------------------------
