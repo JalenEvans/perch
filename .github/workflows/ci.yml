@@ -13,6 +13,11 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # The Dart bundled with Flutter 3.50.0, for the jobs that use only Dart
+  # (release-consistency, publish-dry-run, compile).
+  PERCH_DART_VERSION: 3.14.0
+
 defaults:
   run:
     shell: bash
@@ -198,7 +203,7 @@ jobs:
 
       - uses: dart-lang/setup-dart@v1
         with:
-          sdk: stable
+          sdk: ${{ env.PERCH_DART_VERSION }}
 
       - run: cd tool && dart pub get
 
@@ -214,7 +219,7 @@ jobs:
 
       - uses: dart-lang/setup-dart@v1
         with:
-          sdk: stable
+          sdk: ${{ env.PERCH_DART_VERSION }}
 
       # Exit code 65 (a warning) fails the job.
       - name: dart pub publish --dry-run
@@ -223,8 +228,11 @@ jobs:
           dart pub get
           dart pub publish --dry-run
 
+  # Slow and spread over five runners: not on PRs, only after a merge to main
+  # (and on demand).
   compile:
     name: compile (${{ matrix.name }})
+    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && !github.event.repository.private
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -232,6 +240,8 @@ jobs:
       matrix:
         include:
           - {os: macos-latest, name: macos-arm64}
+          # macos-15-intel is GitHub's last Intel macOS image; drop this cell
+          # when it retires (announced for August 2027).
           - {os: macos-15-intel, name: macos-x64}
           - {os: ubuntu-22.04, name: linux-x64}
           - {os: ubuntu-24.04-arm, name: linux-arm64}
@@ -241,7 +251,7 @@ jobs:
 
       - uses: dart-lang/setup-dart@v1
         with:
-          sdk: stable
+          sdk: ${{ env.PERCH_DART_VERSION }}
 
       # AOT-compile only (nothing is uploaded), to catch problems early.
       - name: dart compile exe
