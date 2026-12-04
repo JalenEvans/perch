@@ -44,6 +44,7 @@ Pick one.
 ```sh
 git clone https://github.com/JalenEvans/perch
 cd perch
+(cd packages/perch_cli && dart pub get)
 dart compile exe packages/perch_cli/bin/perch.dart -o <dir>/perch
 # or, to get `perch` on your PATH via pub:
 dart pub global activate --source path packages/perch_cli

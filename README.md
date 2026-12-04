@@ -2,10 +2,11 @@
 
 [![CI](https://github.com/JalenEvans/perch/actions/workflows/ci.yml/badge.svg)](https://github.com/JalenEvans/perch/actions/workflows/ci.yml)
 
-Perch is an open-source, Expo Go-style wireless dev client for Flutter. It
-starts with the **Perch Dev Client**, a prebuilt shell app that loads your
-Flutter code over the network using JIT on Android and iOS, so you can iterate
-on a device without a cable or a native rebuild.
+Perch is an open-source, Expo Go-style dev client for Flutter. The **Perch Dev
+Client** is a shell app that Perch builds with your project's own Flutter SDK
+and installs on your Android device or emulator. Your Dart code then goes to it
+over adb (USB or wireless) and runs with JIT, so you get hot reload and hot
+restart without a native rebuild per change. iOS is planned.
 
 > **Status:** 0.1.0, Android only. Hot reload and hot restart work on Android
 > 11+ with Flutter 3.10+; iOS isn't supported yet. See the
@@ -23,7 +24,7 @@ wireless adb and troubleshooting.
 
 | Path | Purpose |
 |------|---------|
-| `packages/perch_protocol` | Wire protocol shared by the CLI and the shell |
+| `packages/perch_protocol` | Planned wire protocol; not used yet, not published |
 | `packages/perch_cli` | The `perch` command-line tool |
 | `apps/perch_shell` | The Perch Dev Client app (Flutter) |
 | `tool/check.dart` | Format, analyze and test against a given Flutter SDK version |

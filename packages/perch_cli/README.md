@@ -1,10 +1,12 @@
 # perch_cli
 
-The `perch` command-line tool. Perch is an open-source, Expo Go-style wireless
-dev client for Flutter: it registers a Flutter custom device so you can run
-`flutter run -d perch` on an Android device or emulator, with hot reload and hot
-restart and no native rebuild per change. Perch builds a small shell app with
-your project's own Flutter SDK, installs it over adb and pushes your code to it.
+The `perch` command-line tool. Perch is an open-source, Expo Go-style dev client
+for Flutter. It registers a Flutter custom device so you can run
+`flutter run -d perch` on an Android device or emulator. Perch builds a shell
+app with your project's own Flutter SDK and installs it, then your Dart code goes
+to it over adb (USB or wireless) and runs with JIT, so you get hot reload and hot
+restart without a native rebuild per change. Android only in 0.1.0; iOS is
+planned.
 
 ## Install
 
