@@ -1,9 +1,15 @@
 // Runs pub get, format, analyze and tests for every Perch package against one
-// Flutter SDK. Does NOT build native code.
+// Flutter SDK. Does NOT build native code, except with --kotlin.
 //
 // Usage, from the repo root:
-//   dart run tool/check.dart <flutter-version> [--sdk <dir>]
+//   dart run tool/check.dart <flutter-version> [--sdk <dir>] [--kotlin]
 // (run `dart pub get` in tool/ once first.)
+//
+// --kotlin also runs the shell's JVM unit tests (apps/perch_shell/android,
+// `gradlew :app:testDebugUnitTest`). That needs JDK 17+ and the Android SDK,
+// takes about 15 s with a warm Gradle (minutes on a cold one), and works only
+// on Flutter 3.50 and newer: the shell's Gradle files do not load on older
+// SDKs.
 //
 // SDK selection, in order: --sdk <dir>; FLUTTER_ROOT if it is the SDK of
 // <flutter-version> (flutter.version.json, or the `version` file); else FVM's
@@ -33,7 +39,8 @@ Future<void> main(List<String> args) async {
   } on VerifyUsageError catch (e) {
     stderr.writeln('error: ${e.message}');
     stderr.writeln(
-      'usage: dart run tool/check.dart <flutter-version> [--sdk <dir>]',
+      'usage: dart run tool/check.dart <flutter-version> [--sdk <dir>] '
+      '[--kotlin]',
     );
     exit(e.exitCode);
   }
@@ -97,6 +104,8 @@ Future<void> main(List<String> args) async {
     checkFormat: checkFormat,
     isFlutterPackage: isFlutter,
     hasTests: hasTests,
+    kotlinTests: parsed.kotlin,
+    windows: Platform.isWindows,
   );
   final code = await runChecks(
     steps: steps,

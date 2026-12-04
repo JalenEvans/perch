@@ -258,3 +258,34 @@ jobs:
         run: |
           (cd packages/perch_cli && dart pub get)
           dart compile exe packages/perch_cli/bin/perch.dart -o "$RUNNER_TEMP/perch-compile-check"
+
+  # JVM unit tests of the shell's Kotlin (JUnit, org.json). Flutter 3.50 only:
+  # the shell's Gradle files do not load on older SDKs. gradlew is not
+  # committed; `flutter build apk --config-only` generates it.
+  kotlin-tests:
+    name: shell Kotlin unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.0
+          cache: true
+
+      - name: Generate the Gradle wrapper
+        working-directory: apps/perch_shell
+        run: |
+          flutter pub get
+          flutter build apk --debug --config-only
+
+      - name: gradlew :app:testDebugUnitTest
+        working-directory: apps/perch_shell/android
+        run: ./gradlew :app:testDebugUnitTest

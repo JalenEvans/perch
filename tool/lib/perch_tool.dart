@@ -402,22 +402,27 @@ String checksumsFromSha256sum(String sha256sumOutput, String version) {
 
 /// The parsed command line of `tool/check.dart`.
 class CheckArgs {
-  /// Creates arguments with the Flutter [version] and an optional [sdkDir].
-  const CheckArgs({required this.version, this.sdkDir});
+  /// Creates arguments with the Flutter [version], an optional [sdkDir] and
+  /// whether to run the shell's Kotlin unit tests ([kotlin]).
+  const CheckArgs({required this.version, this.sdkDir, this.kotlin = false});
 
   /// The Flutter version to check against.
   final String version;
 
   /// The `--sdk` directory, if given.
   final String? sdkDir;
+
+  /// Whether `--kotlin` was given.
+  final bool kotlin;
 }
 
-/// Parses `<flutter-version> [--sdk <dir>]`, in any order. Throws
+/// Parses `<flutter-version> [--sdk <dir>] [--kotlin]`, in any order. Throws
 /// [VerifyUsageError] for no version, a second version, `--sdk` without a
 /// directory (or followed by an option), or an unknown option.
 CheckArgs parseCheckArgs(List<String> args) {
   String? version;
   String? sdkDir;
+  var kotlin = false;
   for (var i = 0; i < args.length; i++) {
     final arg = args[i];
     if (arg == '--sdk') {
@@ -425,6 +430,8 @@ CheckArgs parseCheckArgs(List<String> args) {
         throw const VerifyUsageError('--sdk needs a directory');
       }
       sdkDir = args[++i];
+    } else if (arg == '--kotlin') {
+      kotlin = true;
     } else if (arg.startsWith('-')) {
       throw VerifyUsageError('unknown option $arg');
     } else if (version != null) {
@@ -436,7 +443,7 @@ CheckArgs parseCheckArgs(List<String> args) {
   if (version == null) {
     throw const VerifyUsageError('missing <flutter-version>');
   }
-  return CheckArgs(version: version, sdkDir: sdkDir);
+  return CheckArgs(version: version, sdkDir: sdkDir, kotlin: kotlin);
 }
 
 final RegExp _flutterSdkDependency = RegExp(
@@ -492,12 +499,20 @@ const String _cliPackage = 'packages/perch_cli';
 /// Dart packages use `dart analyze --fatal-infos` and `dart test`. A package's
 /// tests are planned only if [hasTests] says it has some (missing keys mean
 /// no tests).
+///
+/// With [kotlinTests], the shell's JVM unit tests (`apps/perch_shell`'s
+/// `:app:testDebugUnitTest`) follow its other steps: first
+/// `flutter build apk --debug --config-only` (it generates the Gradle wrapper),
+/// then the wrapper ([windows] picks `gradlew.bat`). They need JDK 17+ and
+/// the Android SDK, and work only on Flutter 3.50 and newer.
 List<CheckStep> planChecks({
   required String root,
   required SdkPaths sdk,
   required bool checkFormat,
   required Map<String, bool> isFlutterPackage,
   Map<String, bool> hasTests = const <String, bool>{},
+  bool kotlinTests = false,
+  bool windows = false,
 }) {
   final base = _dropTrailingSeparator(root);
   final steps = <CheckStep>[];
@@ -539,9 +554,24 @@ List<CheckStep> planChecks({
         add('dart test', sdk.dart, const ['test']);
       }
     }
+
+    if (kotlinTests && package == _shellPackage) {
+      add('flutter build apk --config-only (generates the Gradle wrapper)',
+          sdk.flutter, const ['build', 'apk', '--debug', '--config-only']);
+      steps.add(CheckStep(
+        package: package,
+        title: 'Kotlin unit tests',
+        executable: '$dir/android/${windows ? 'gradlew.bat' : 'gradlew'}',
+        arguments: const [':app:testDebugUnitTest'],
+        workingDirectory: '$dir/android',
+      ));
+    }
   });
   return steps;
 }
+
+/// The package whose Kotlin unit tests `planChecks` can add.
+const String _shellPackage = 'apps/perch_shell';
 
 /// Runs one [CheckStep] and returns its exit code.
 typedef StepRunner = Future<int> Function(CheckStep step);

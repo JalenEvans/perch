@@ -491,4 +491,116 @@ void main() {
           ));
     });
   });
+
+  group('Kotlin unit tests (kotlinTests)', () {
+    List<CheckStep> kotlin({bool windows = false, bool on = true}) =>
+        planChecks(
+          root: '/repo',
+          sdk: sdk,
+          checkFormat: true,
+          isFlutterPackage: repo,
+          hasTests: allTests,
+          kotlinTests: on,
+          windows: windows,
+        );
+
+    test('off by default: the plan is unchanged', () {
+      final plain = plan();
+      for (final steps in <List<CheckStep>>[
+        kotlin(on: false),
+        kotlin(on: false, windows: true),
+      ]) {
+        expect(titles(steps), titles(plain));
+        expect(steps.map((s) => s.arguments).toList(),
+            plain.map((s) => s.arguments).toList());
+      }
+      expect(titles(plain).where((t) => t.toLowerCase().contains('kotlin')),
+          isEmpty);
+      expect(
+          plain.where((s) => s.arguments.contains('assembleDebug')), isEmpty);
+    });
+
+    test('two steps are added, after the shell\'s own, and only there', () {
+      final withKotlin = kotlin();
+      final plain = plan();
+      expect(withKotlin.length, plain.length + 2);
+      expect(titles(of(withKotlin, protocol)), titles(of(plain, protocol)));
+      expect(titles(of(withKotlin, cli)), titles(of(plain, cli)));
+      final shellSteps = of(withKotlin, shell);
+      expect(titles(shellSteps).take(titles(of(plain, shell)).length).toList(),
+          titles(of(plain, shell)));
+      expect(withKotlin.last.package, shell);
+      expect(shellSteps.length, of(plain, shell).length + 2);
+    });
+
+    test('flutter build apk --debug --config-only, then the Gradle test', () {
+      final steps = of(kotlin(), shell);
+      final build = steps[steps.length - 2];
+      final gradle = steps.last;
+      expect(build.executable, sdk.flutter);
+      expect(build.arguments,
+          <String>['build', 'apk', '--debug', '--config-only']);
+      expect(build.workingDirectory, '/repo/$shell');
+      expect(gradle.arguments, <String>[':app:testDebugUnitTest']);
+      expect(gradle.workingDirectory, '/repo/$shell/android');
+      expect(gradle.executable, endsWith('gradlew'));
+    });
+
+    test('the wrapper is gradlew.bat on Windows', () {
+      final gradle = of(kotlin(windows: true), shell).last;
+      expect(gradle.executable, endsWith('gradlew.bat'));
+      expect(gradle.arguments, <String>[':app:testDebugUnitTest']);
+      expect(gradle.workingDirectory, '/repo/$shell/android');
+      final build = of(kotlin(windows: true), shell).reversed.elementAt(1);
+      expect(build.executable, sdk.flutter);
+    });
+
+    test('windows alone changes nothing without kotlinTests', () {
+      expect(
+        titles(kotlin(on: false, windows: true)),
+        titles(plan()),
+      );
+    });
+
+    test('a trailing separator on root is still dropped', () {
+      final steps = planChecks(
+        root: '/repo/',
+        sdk: sdk,
+        checkFormat: false,
+        isFlutterPackage: repo,
+        hasTests: allTests,
+        kotlinTests: true,
+      );
+      expect(steps.last.workingDirectory, '/repo/$shell/android');
+    });
+
+    test('no shell in the map: nothing is added', () {
+      final steps = planChecks(
+        root: '/repo',
+        sdk: sdk,
+        checkFormat: true,
+        isFlutterPackage: const <String, bool>{protocol: false, cli: false},
+        hasTests: allTests,
+        kotlinTests: true,
+      );
+      expect(titles(steps).where((t) => t.toLowerCase().contains('kotlin')),
+          isEmpty);
+      expect(steps.length,
+          plan(packages: const {protocol: false, cli: false}).length);
+    });
+
+    test('runChecks stops at a failing Gradle step and runs nothing after',
+        () async {
+      final ran = <String>[];
+      final code = await runChecks(
+        steps: kotlin(),
+        runner: (s) async {
+          ran.add(s.title);
+          return s.arguments.contains(':app:testDebugUnitTest') ? 3 : 0;
+        },
+      );
+      expect(code, 3);
+      expect(ran.last, kotlin().last.title);
+    });
+  });
 }

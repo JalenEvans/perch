@@ -68,6 +68,52 @@ void main() {
       usage(<String>['--sdk', '--x', '3.50.0'], contains('--sdk'));
     });
 
+    test('--kotlin is off by default', () {
+      expect(parseCheckArgs(<String>['3.50.0']).kotlin, isFalse);
+      expect(
+        parseCheckArgs(<String>['3.50.0', '--sdk', '/opt/flutter']).kotlin,
+        isFalse,
+      );
+    });
+
+    test('--kotlin, in any position, with a version and --sdk', () {
+      for (final given in <List<String>>[
+        <String>['3.50.0', '--kotlin'],
+        <String>['--kotlin', '3.50.0'],
+        <String>['3.50.0', '--kotlin', '--sdk', '/opt/flutter'],
+        <String>['--sdk', '/opt/flutter', '--kotlin', '3.50.0'],
+        <String>['--kotlin', '--sdk', '/opt/flutter', '3.50.0'],
+      ]) {
+        final args = parseCheckArgs(given);
+        expect(args.kotlin, isTrue, reason: given.join(' '));
+        expect(args.version, '3.50.0');
+        expect(args.sdkDir, given.contains('--sdk') ? '/opt/flutter' : isNull);
+      }
+    });
+
+    test('--kotlin twice is fine', () {
+      expect(parseCheckArgs(<String>['3.50.0', '--kotlin', '--kotlin']).kotlin,
+          isTrue);
+    });
+
+    test('--kotlin alone is still missing a version', () {
+      usage(<String>['--kotlin'], contains('version'));
+    });
+
+    test('--kotlin is not a directory for --sdk', () {
+      usage(<String>['3.50.0', '--sdk', '--kotlin'], contains('--sdk'));
+    });
+
+    test('near misses of --kotlin are unknown options, named', () {
+      usage(<String>['3.50.0', '--kotlin=true'], contains('--kotlin=true'));
+      usage(<String>['3.50.0', '--Kotlin'], contains('--Kotlin'));
+      usage(<String>['3.50.0', '--kotlin-tests'], contains('--kotlin-tests'));
+    });
+
+    test('a second version next to --kotlin is named', () {
+      usage(<String>['3.50.0', '--kotlin', '3.10.6'], contains('3.10.6'));
+    });
+
     test('an unknown option is named', () {
       usage(<String>['3.50.0', '--bogus'], contains('--bogus'));
       usage(<String>['-x', '3.50.0'], contains('-x'));
