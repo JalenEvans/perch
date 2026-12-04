@@ -31,11 +31,20 @@ Initial release.
   and adb discovery beyond the `PATH`.
 - The Perch Dev Client app: logo, splash and an idle "listening" animation while
   it waits for a connection.
+- Wi-Fi mode: install the shell once over adb, then `perch serve` (prints a QR
+  code, a URL and a 6-character code) and `perch setup --wifi` to register the
+  `perch-wifi` device. `flutter run -d perch-wifi` syncs the build over Wi-Fi, the
+  shell restarts into it, and hot reload and hot restart work over Wi-Fi.
+- A launcher in the Perch app: pair by QR code or typed code, a list of recent
+  projects and settings. Shake the phone for a dev menu (Back to Perch, Restart
+  project, Disconnect).
 
 ### Known limitations
 
 - iOS isn't supported yet.
 - Plugins that need Play Store services, v1 embedding, deferred components and
   pub workspaces aren't supported.
+- Wi-Fi mode needs a trusted network: the VM service URL is reachable on the LAN
+  while a session runs.
 - Device runs are verified on macOS; Linux and Windows are covered by tests and
   CI builds.

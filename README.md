@@ -9,7 +9,7 @@ over adb (USB or wireless) and runs with JIT, so you get hot reload and hot
 restart without a native rebuild per change. iOS is planned.
 
 > **Status:** 0.1.0, Android only. Hot reload and hot restart work on Android
-> 11+ with Flutter 3.10+; iOS isn't supported yet. See the
+> 11+ with Flutter 3.10+, over adb or Wi-Fi; iOS isn't supported yet. See the
 > [changelog](CHANGELOG.md).
 
 ## Install
@@ -170,6 +170,19 @@ Plugin support:
 
 Known issue: if the install hook fails, `flutter run` keeps waiting (a Flutter
 tool limitation). Read the error above it and press `q`.
+
+### Over Wi-Fi
+
+After one adb install (`flutter run -d perch`), you can go cable-free: run
+`perch serve` on the laptop (it prints a QR code, a URL and a 6-character code),
+open Perch on the phone and scan the QR code (or type the code), register the
+device with `perch setup --wifi`, then `flutter run -d perch-wifi`. The build
+syncs over Wi-Fi, the shell restarts into it, and hot reload and hot restart
+work. The launcher lists recent projects and has settings; shake the phone for a
+dev menu (Back to Perch, Restart project, Disconnect). The VM service URL is
+reachable on the LAN while a session runs, so use trusted networks. Steps and
+troubleshooting are in the
+[getting started guide](docs/getting-started.md#develop-over-wi-fi).
 
 ### Physical devices
 

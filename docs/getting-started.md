@@ -115,7 +115,53 @@ Override with `perch setup --shell generic|project|auto` and
 3. The device then appears as `adb-<id>._adb-tls-connect._tcp`. Pass that to
    `perch setup --serial`.
 
+## Develop over Wi-Fi
+
+After one adb install, you can work without a cable. Verified on a Galaxy with
+Android 17.
+
+1. Install the shell once over adb (USB or wireless adb): run `perch prepare`,
+   then `flutter run -d perch` in your project.
+2. On the laptop, start the server and leave it running:
+
+   ```sh
+   perch serve [--host <ip>] [--port <n>]
+   ```
+
+   It prints a QR code, a URL and a 6-character code.
+3. On the phone, open Perch and connect: scan the QR code with the phone's
+   camera (it opens Perch), or type the code in the launcher.
+4. Register the Wi-Fi device (once):
+
+   ```sh
+   perch setup --wifi
+   ```
+
+5. In your project, run `flutter run -d perch-wifi`. The build syncs over Wi-Fi,
+   the shell restarts into it, and hot reload (`r`) and hot restart (`R`) work.
+
+The launcher lists your recent projects and has settings. Shake the phone for the
+dev menu (Back to Perch, Restart project, Disconnect).
+
 ## Troubleshooting
+
+**Wi-Fi mode**
+
+- **Keep the phone unlocked with Perch in front.** Android blocks the network of
+  a locked or backgrounded app.
+- **Firewall prompt on the first `perch serve`.** Allow it: on macOS accept
+  incoming connections, on Windows allow Windows Defender on the Private network.
+- **Client isolation.** Some Wi-Fi networks (guest or public) stop devices from
+  seeing each other; use another network or a hotspot.
+- **"No paired phone has a Perch shell for this project's Flutter engine."** The
+  installed shell must match the project's engine and native plugins. Run
+  `perch prepare` and `flutter run -d perch` once over adb, then open Perch again.
+- **Several network adapters.** If the QR code carries the wrong address, pass
+  the right one: `perch serve --host <ip>`.
+- **Security.** While a session runs, the Dart VM service URL is reachable on the
+  LAN. Use trusted networks only.
+
+**General**
 
 - **`flutter run` waits forever after an error.** If the install hook fails,
   the Flutter tool keeps waiting. Read the error above, press `q`, then run
