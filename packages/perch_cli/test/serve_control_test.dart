@@ -590,4 +590,65 @@ void main() {
       );
     });
   });
+
+  group('GET /control/session (what `perch wifi run` asks for the revision)',
+      () {
+    // 200 `{"rev": <n>}`: the current revision (0 when nothing is published
+    // yet), without holding the request; the control secret is required.
+    Future<Resp> ask(ServeRig rig, {Map<String, String>? headers}) => rig.send(
+          'GET',
+          rig.control('/control/session'),
+          headers: headers ?? rig.secret,
+        );
+
+    test('0 before anything is published', () async {
+      final rig = await ServeRig.start();
+      final response = await ask(rig);
+      expect(response.status, 200);
+      expect(response.map['rev'], 0);
+    });
+
+    test('the revision after each publish, at once', () async {
+      final rig = await ServeRig.start(
+        longPollTimeout: const Duration(seconds: 5),
+      );
+      for (var n = 1; n <= 2; n++) {
+        await rig.publish();
+        final watch = Stopwatch()..start();
+        final response = await ask(rig);
+        expect(response.map['rev'], n);
+        expect(watch.elapsed, lessThan(const Duration(seconds: 2)));
+      }
+    });
+
+    test('the secret is required', () async {
+      final rig = await ServeRig.start();
+      expect((await ask(rig, headers: const <String, String>{})).status, 401);
+      expect(
+        (await ask(rig, headers: <String, String>{'x-perch-secret': 'x'}))
+            .status,
+        403,
+      );
+    });
+
+    test('is not on the device port', () async {
+      final rig = await ServeRig.start();
+      final response = await rig.send(
+        'GET',
+        rig.main('/control/session'),
+        headers: rig.secret,
+      );
+      expect(response.status, 404);
+    });
+
+    test('POST is not allowed', () async {
+      final rig = await ServeRig.start();
+      final response = await rig.send(
+        'POST',
+        rig.control('/control/session'),
+        headers: rig.secret,
+      );
+      expect(response.status, 405);
+    });
+  });
 }

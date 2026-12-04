@@ -8,6 +8,8 @@ import 'host_env.dart';
 import 'jdk.dart';
 import 'paths.dart';
 import 'sdk.dart';
+import 'serve/control_client.dart';
+import 'serve/serve.dart' show ServeException, readServeState, serveStatePath;
 
 /// How a doctor check came out.
 enum CheckStatus {
@@ -216,6 +218,8 @@ Future<int> runDoctor({
       adbWorks: adbRuns.status == CheckStatus.pass,
       adb: adb,
     ),
+    // Only for those who use the Wi-Fi launcher (a serve.json exists).
+    if (await _wifi(environment, os, timeout) case final wifi?) wifi,
   ];
 
   var failed = false;
@@ -233,6 +237,51 @@ Future<int> runDoctor({
     if (c.status == CheckStatus.fail) failed = true;
   }
   return failed ? exitProblem : exitOk;
+}
+
+/// The Wi-Fi launcher: null (no line at all) without a usable
+/// `<home>/.perch/serve.json`; else whether its `perch serve` answers and has
+/// paired phones. Never a FAIL: Wi-Fi is optional.
+Future<DoctorCheck?> _wifi(
+  Map<String, String> environment,
+  String os,
+  Duration timeout,
+) async {
+  final String path;
+  try {
+    path = serveStatePath(environment: environment, operatingSystem: os);
+  } on ServeException {
+    return null;
+  }
+  if (await readServeState(path) == null) return null;
+  final List<ControlDevice> devices;
+  try {
+    final client = await ControlClient.open(path, timeout: timeout);
+    devices = await client.devices();
+  } on ControlException catch (e) {
+    if (e.problem == ControlProblem.noState) return null;
+    return DoctorCheck(
+      'Wi-Fi',
+      CheckStatus.warn,
+      'perch serve does not answer (serve.json at $path)',
+      'Start it again: run `perch serve` (or delete $path if you no longer '
+          'use Wi-Fi).',
+    );
+  }
+  if (devices.isEmpty) {
+    return const DoctorCheck(
+      'Wi-Fi',
+      CheckStatus.warn,
+      'perch serve is running, no phone is paired',
+      'Open Perch on your phone and scan the QR code `perch serve` shows.',
+    );
+  }
+  return DoctorCheck(
+    'Wi-Fi',
+    CheckStatus.pass,
+    'perch serve is running; paired: '
+        '${devices.map((d) => d.model).join(', ')}',
+  );
 }
 
 /// What a [_TryRun] gives for a command that did not finish in time (null:

@@ -255,6 +255,25 @@ Future<List<LanInterface>> systemLanInterfaces() async => <LanInterface>[
 /// The largest request body accepted (pairing, status, publish).
 const int _maxBody = 64 * 1024;
 
+/// What [PerchServer.pairedDevices] tells about a paired device (never its
+/// token).
+class PairedDevice {
+  /// Creates a snapshot.
+  const PairedDevice({required this.info, this.status, required this.lastSeen});
+
+  /// The device, as it described itself when it paired.
+  final DeviceInfo info;
+
+  /// The latest status it reported, if any.
+  final DeviceStatus? status;
+
+  /// When it last made a request (by the server's clock).
+  final DateTime lastSeen;
+
+  @override
+  String toString() => 'PairedDevice(${info.model})';
+}
+
 /// A paired device.
 class _Device {
   _Device(this.token, this.info, this.lastSeen);
@@ -347,6 +366,20 @@ class PerchServer {
   /// The `perch://connect` link of the current code.
   String get connectLink =>
       protocol.connectLink(host: host, port: port, code: currentPairingCode);
+
+  /// The paired devices, in pairing order, with their latest status: a
+  /// snapshot, without their tokens.
+  List<PairedDevice> get pairedDevices {
+    _started_(_main);
+    return List<PairedDevice>.unmodifiable(<PairedDevice>[
+      for (final device in _devices)
+        PairedDevice(
+          info: device.info,
+          status: device.status,
+          lastSeen: device.lastSeen,
+        ),
+    ]);
+  }
 
   /// The revision of the published session (0: nothing published).
   int get rev {
@@ -651,6 +684,7 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
       '/control/publish': 'POST',
       '/control/devices': 'GET',
       '/control/status': 'GET',
+      '/control/session': 'GET',
     };
     final method = routes[path];
     if (method == null) {
@@ -675,6 +709,9 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
         return _publish(request);
       case '/control/devices':
         return _devicesRequest(request);
+      case '/control/session':
+        // The current revision, at once (0: nothing published yet).
+        return _json(request, HttpStatus.ok, <String, Object?>{'rev': _rev});
       default:
         return _controlStatus(request);
     }

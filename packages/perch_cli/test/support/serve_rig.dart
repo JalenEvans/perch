@@ -58,6 +58,43 @@ const Map<String, String> sha256Of = <String, String>{
   'bar': 'fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9',
 };
 
+/// One HTTP request, any server (the `perch serve` of a [ServeRig] or one a
+/// CLI test started).
+Future<Resp> sendHttp(
+  String method,
+  Uri uri, {
+  Object? json,
+  String? bodyText,
+  List<int>? bodyBytes,
+  Map<String, String> headers = const <String, String>{},
+}) async {
+  final client = HttpClient()..autoUncompress = false;
+  try {
+    final request = await client.openUrl(method, uri);
+    headers.forEach(request.headers.set);
+    if (json != null) {
+      request.headers.contentType = ContentType.json;
+      request.add(utf8.encode(jsonEncode(json)));
+    } else if (bodyText != null) {
+      request.headers.contentType = ContentType.json;
+      request.add(utf8.encode(bodyText));
+    } else if (bodyBytes != null) {
+      request.add(bodyBytes);
+    }
+    final response = await request.close();
+    final bytes = <int>[];
+    await for (final chunk in response) {
+      bytes.addAll(chunk);
+    }
+    final headerMap = <String, String>{};
+    response.headers
+        .forEach((name, values) => headerMap[name] = values.join(','));
+    return Resp(response.statusCode, headerMap, bytes);
+  } finally {
+    client.close(force: true);
+  }
+}
+
 class ServeRig {
   ServeRig._(this.server, this.clock, this.logs, this.tmp);
 
@@ -128,33 +165,15 @@ class ServeRig {
     String? bodyText,
     List<int>? bodyBytes,
     Map<String, String> headers = const <String, String>{},
-  }) async {
-    final client = HttpClient()..autoUncompress = false;
-    try {
-      final request = await client.openUrl(method, uri);
-      headers.forEach(request.headers.set);
-      if (json != null) {
-        request.headers.contentType = ContentType.json;
-        request.add(utf8.encode(jsonEncode(json)));
-      } else if (bodyText != null) {
-        request.headers.contentType = ContentType.json;
-        request.add(utf8.encode(bodyText));
-      } else if (bodyBytes != null) {
-        request.add(bodyBytes);
-      }
-      final response = await request.close();
-      final bytes = <int>[];
-      await for (final chunk in response) {
-        bytes.addAll(chunk);
-      }
-      final headerMap = <String, String>{};
-      response.headers
-          .forEach((name, values) => headerMap[name] = values.join(','));
-      return Resp(response.statusCode, headerMap, bytes);
-    } finally {
-      client.close(force: true);
-    }
-  }
+  }) =>
+      sendHttp(
+        method,
+        uri,
+        json: json,
+        bodyText: bodyText,
+        bodyBytes: bodyBytes,
+        headers: headers,
+      );
 
   PairRequest pairRequest({
     String? code,
@@ -170,15 +189,29 @@ class ServeRig {
         ),
       );
 
-  Future<Resp> postPair({String? code, String model = 'SM-S936U'}) => send(
+  Future<Resp> postPair({
+    String? code,
+    String model = 'SM-S936U',
+    String? shellVersionName,
+  }) =>
+      send(
         'POST',
         main('/v1/pair'),
-        json: pairRequest(code: code, model: model).toJson(),
+        json: pairRequest(
+          code: code,
+          model: model,
+          shellVersionName:
+              shellVersionName ?? '3.50.0-perch-371f77202a73-t65d7b7ea',
+        ).toJson(),
       );
 
   /// Pairs a device with the current code; returns its token.
-  Future<String> pair({String model = 'SM-S936U'}) async {
-    final response = await postPair(model: model);
+  Future<String> pair({
+    String model = 'SM-S936U',
+    String? shellVersionName,
+  }) async {
+    final response =
+        await postPair(model: model, shellVersionName: shellVersionName);
     expect(response.status, 200, reason: response.text);
     return PairResponse.fromJson(response.json).token;
   }

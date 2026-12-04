@@ -52,6 +52,37 @@ Map<String, Object?> perchCustomDeviceJson({
   };
 }
 
+/// Returns the Flutter custom-device entry `perch-wifi`, which drives Perch
+/// over Wi-Fi through a running `perch serve` (`perch wifi ...`).
+///
+/// Every command array starts with [perchCommand]. There is no port
+/// forwarding: the shell's VM service is reachable over the LAN as it is.
+/// Optional entries the Flutter tool doesn't need are explicit nulls.
+Map<String, Object?> perchWifiCustomDeviceJson({
+  List<String> perchCommand = const <String>['perch'],
+}) {
+  List<String> wifi(List<String> args) =>
+      <String>[...perchCommand, 'wifi', ...args];
+
+  return <String, Object?>{
+    'id': 'perch-wifi',
+    'label': 'Perch Dev Client (Wi-Fi)',
+    'sdkNameAndVersion': 'Perch',
+    'enabled': true,
+    'platform': 'linux-arm64',
+    'ping': wifi(<String>['ping']),
+    'pingSuccessRegex': null,
+    'postBuild': null,
+    'install': wifi(<String>['install', r'${localPath}']),
+    'uninstall': wifi(<String>['uninstall']),
+    'runDebug': wifi(<String>['run']),
+    'forwardPort': null,
+    'forwardPortSuccessRegex': null,
+    'screenshot': null,
+    'readLogs': null,
+  };
+}
+
 const Set<String> _dartVmNames = <String>{
   'dart',
   'dart.exe',
@@ -72,15 +103,19 @@ String defaultPerchCommand(
   return _dartVmNames.contains(base) ? 'perch' : resolvedExecutable;
 }
 
-/// How many `perch` entries setup deletes before giving up (the config can
+/// How many entries of one id setup deletes before giving up (the config can
 /// hold duplicates, and each delete removes one).
 const int _maxDeletes = 10;
 
-/// Deletes every earlier `perch` custom device: deletes until Flutter says
+/// Deletes every earlier custom device [id]: deletes until Flutter says
 /// "Couldn't find device with id" (at most [_maxDeletes] times). Returns how
 /// many were deleted, or null after a message on any other failure.
-Future<int?> _deleteOldEntries(ProcessRunner runner, StringSink err) async {
-  const args = <String>['custom-devices', 'delete', '-d', 'perch'];
+Future<int?> _deleteOldEntries(
+  ProcessRunner runner,
+  StringSink err,
+  String id,
+) async {
+  final args = <String>['custom-devices', 'delete', '-d', id];
   for (var deleted = 0; deleted < _maxDeletes; deleted++) {
     final ProcessResult result;
     try {
@@ -103,8 +138,8 @@ Future<int?> _deleteOldEntries(ProcessRunner runner, StringSink err) async {
     return null;
   }
   err.writeln(
-    'Still found a "perch" custom device after deleting $_maxDeletes; '
-    'remove the "perch" entries from the Flutter custom devices config by '
+    'Still found a "$id" custom device after deleting $_maxDeletes; '
+    'remove the "$id" entries from the Flutter custom devices config by '
     'hand, then run `perch setup` again.',
   );
   return null;
@@ -117,6 +152,12 @@ ArgParser buildSetupParser() {
       'print',
       negatable: false,
       help: 'Print the custom-device JSON instead of registering it.',
+    )
+    ..addFlag(
+      'wifi',
+      negatable: false,
+      help: 'Register the Wi-Fi device `perch-wifi` (used with '
+          '`perch serve`) instead of the adb device.',
     )
     ..addOption('serial', help: 'adb serial to pin the device entry to.')
     ..addOption(
@@ -133,8 +174,10 @@ ArgParser buildSetupParser() {
 String setupUsage(ArgParser parser) => '''
 Usage: perch setup [--print] [--serial <id>] [--perch-command <cmd>]
                    [--shell generic|project|auto] [--flavor <name>]
+       perch setup --wifi [--print] [--perch-command <cmd>]
 
-Registers Perch as a Flutter custom device.
+Registers Perch as a Flutter custom device: `perch` (over adb), or with
+--wifi `perch-wifi` (over Wi-Fi, through `perch serve`).
 
 Options:
 ${parser.usage}''';
@@ -169,14 +212,31 @@ Future<int> runSetup(
       setupUsage(parser),
     );
   }
-  final flavor = flavorOption(results, setupUsage(parser));
-  final shell = shellOption(results);
-  final json = perchCustomDeviceJson(
-    perchCommand: perchCommand,
-    serial: results['serial'] as String?,
-    shell: shell == ShellPreference.auto ? null : shell.name,
-    flavor: flavor,
-  );
+  final wifi = results['wifi'] as bool;
+  final Map<String, Object?> json;
+  if (wifi) {
+    // The adb options mean nothing over Wi-Fi: refuse them, whatever value.
+    for (final option in const <String>['serial', 'shell', 'flavor']) {
+      if (results.wasParsed(option)) {
+        throw UsageException(
+          '--$option is an option of the adb device; it cannot be used with '
+          '--wifi.',
+          setupUsage(parser),
+        );
+      }
+    }
+    json = perchWifiCustomDeviceJson(perchCommand: perchCommand);
+  } else {
+    final flavor = flavorOption(results, setupUsage(parser));
+    final shell = shellOption(results);
+    json = perchCustomDeviceJson(
+      perchCommand: perchCommand,
+      serial: results['serial'] as String?,
+      shell: shell == ShellPreference.auto ? null : shell.name,
+      flavor: flavor,
+    );
+  }
+  final id = json['id']! as String;
 
   if (results['print'] as bool) {
     out.writeln(const JsonEncoder.withIndent('  ').convert(json));
@@ -193,7 +253,7 @@ Future<int> runSetup(
     return exitProblem;
   }
   // `add` appends, so remove every earlier entry first.
-  final deleted = await _deleteOldEntries(runner, err);
+  final deleted = await _deleteOldEntries(runner, err, id);
   if (deleted == null) return exitProblem;
   if (await runChecked(
         runner,
@@ -204,14 +264,15 @@ Future<int> runSetup(
       null) {
     if (deleted > 0) {
       err.writeln(
-        'The previous perch device was removed; fix the error above and run '
-        '`perch setup` again.',
+        'The previous $id device was removed; fix the error above and run '
+        '`perch setup${wifi ? ' --wifi' : ''}` again.',
       );
     }
     return exitProblem;
   }
   out.writeln(
-    'Added the "perch" custom device. Run `flutter devices` to see it.',
+    'Added the "$id" custom device. Run `flutter devices` to see it'
+    '${wifi ? ' (with `perch serve` running and a phone paired)' : ''}.',
   );
   return exitOk;
 }
