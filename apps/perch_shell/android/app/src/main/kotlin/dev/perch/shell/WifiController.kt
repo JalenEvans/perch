@@ -1,0 +1,487 @@
+package dev.perch.shell
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
+import android.util.Log
+import android.view.WindowManager
+import dev.perch.shell.wifi.Backoff
+import dev.perch.shell.wifi.DeviceInfo
+import dev.perch.shell.wifi.DeviceState
+import dev.perch.shell.wifi.DeviceStatus
+import dev.perch.shell.wifi.LaunchFlags
+import dev.perch.shell.wifi.Mode
+import dev.perch.shell.wifi.PairOutcome
+import dev.perch.shell.wifi.PairedSession
+import dev.perch.shell.wifi.PerchHttp
+import dev.perch.shell.wifi.ProjectStore
+import dev.perch.shell.wifi.SessionManifest
+import dev.perch.shell.wifi.SessionPoll
+import dev.perch.shell.wifi.SessionStore
+import dev.perch.shell.wifi.ShakeDetector
+import dev.perch.shell.wifi.SyncEngine
+import dev.perch.shell.wifi.engineRevOf
+import dev.perch.shell.wifi.isSafeProjectId
+import dev.perch.shell.wifi.lastVmServiceUri
+import dev.perch.shell.wifi.launcherStateMap
+import dev.perch.shell.wifi.pair
+import dev.perch.shell.wifi.pollSession
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/**
+ * The Wi-Fi launcher's Android side, for one [activity] running in [mode]:
+ * - in [Mode.Launcher], the `dev.perch/launcher` channel the Dart launcher UI
+ *   talks to (getState, pair, openProject, forget, clearCache, disconnect;
+ *   onState and onLink back);
+ * - in [Mode.Launcher] and [Mode.Wifi], while the activity is resumed and the
+ *   phone is paired: the session worker (long polls `perch serve`, syncs a new
+ *   session and restarts into it, reports the status) and FLAG_KEEP_SCREEN_ON;
+ * - in [Mode.Wifi], shake for the dev menu.
+ * [Mode.Adb] gets none of it: the adb path is as it was.
+ *
+ * Never logs the token.
+ */
+class WifiController(
+    private val activity: Activity,
+    private val mode: Mode,
+    private val shellVersion: String,
+    root: File,
+    private val launchLink: String?,
+) {
+    private val store = ProjectStore(root)
+    private val sessions = SessionStore(root)
+    private val flags = LaunchFlags(root)
+    private val main = Handler(Looper.getMainLooper())
+    private val calls: ExecutorService = Executors.newSingleThreadExecutor()
+
+    private var channel: MethodChannel? = null
+
+    @Volatile private var lastError: String? = null
+    @Volatile private var resumed = false
+
+    // Each started worker gets a generation; an older one stops at its next
+    // check, so a quick pause/resume never runs two.
+    @Volatile private var generation = 0
+
+    private var sensorListener: SensorEventListener? = null
+    private var menuShowing = false
+
+    private val usesWifi get() = mode != Mode.Adb
+
+    // -- the launcher channel ------------------------------------------------
+
+    /** Installs the launcher channel (only the launcher's own Dart uses it). */
+    fun attach(messenger: BinaryMessenger) {
+        if (mode != Mode.Launcher) return
+        channel = MethodChannel(messenger, CHANNEL).also { ch ->
+            ch.setMethodCallHandler { call, result -> handle(call, result) }
+        }
+    }
+
+    fun detach() {
+        channel?.setMethodCallHandler(null)
+        channel = null
+    }
+
+    private fun handle(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "getState" -> background(result) { state() }
+            "pair" -> {
+                val host = call.argument<String>("host")
+                val port = call.argument<Number>("port")?.toInt()
+                val code = call.argument<String>("code")
+                if (host.isNullOrBlank() || port == null || port !in 1..65535 || code == null) {
+                    result.error("bad_arguments", "pair needs host, port and code", null)
+                    return
+                }
+                background(result) { pairWith(host.trim(), port, code) }
+            }
+            "openProject" -> {
+                val id = call.argument<String>("id")
+                if (id == null || !isSafeProjectId(id)) {
+                    result.error("bad_arguments", "openProject needs a project id", null)
+                    return
+                }
+                background(result) { openProject(id) }
+            }
+            "forget" -> {
+                val id = call.argument<String>("id")
+                if (id == null || !isSafeProjectId(id)) {
+                    result.error("bad_arguments", "forget needs a project id", null)
+                    return
+                }
+                background(result) {
+                    store.forget(id)
+                    pushState()
+                    null
+                }
+            }
+            "clearCache" -> background(result) {
+                File(store.root, "cache").deleteRecursively()
+                File(store.root, "tmp").deleteRecursively()
+                null
+            }
+            "disconnect" -> background(result) {
+                disconnect()
+                null
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    /** Runs [work] off the main thread and answers [result] on it. */
+    private fun background(result: MethodChannel.Result, work: () -> Any?) {
+        calls.execute {
+            try {
+                val value = work()
+                main.post { result.success(value) }
+            } catch (e: LauncherError) {
+                main.post { result.error(e.code, e.message, null) }
+            } catch (e: Exception) {
+                Log.e(TAG, "Launcher call failed", e)
+                main.post { result.error("failed", e.message ?: e.javaClass.simpleName, null) }
+            }
+        }
+    }
+
+    private class LauncherError(val code: String, message: String) : Exception(message)
+
+    private fun state(): Map<String, Any?> = launcherStateMap(
+        paired = sessions.session() != null,
+        server = sessions.lastServer(),
+        recents = store.recents(),
+        shellVersion = shellVersion,
+        lastError = lastError,
+        link = launchLink,
+    )
+
+    private fun pushState() {
+        val state = state()
+        main.post { channel?.invokeMethod("onState", state) }
+    }
+
+    private fun pairWith(host: String, port: Int, code: String): Map<String, Any?> {
+        val device = DeviceInfo(Build.MODEL ?: "Android", Build.VERSION.SDK_INT, shellVersion)
+        return when (val outcome = pair(host, port, code, device)) {
+            is PairOutcome.Paired -> {
+                sessions.save(outcome.session)
+                lastError = null
+                Log.i(TAG, "Paired with ${outcome.session.serverName} at $host:$port")
+                main.post {
+                    if (resumed) startSession()
+                }
+                mapOf("ok" to true, "error" to null)
+            }
+            is PairOutcome.Failed -> {
+                Log.i(TAG, "Pairing with $host:$port failed: ${outcome.error}")
+                mapOf("ok" to false, "error" to outcome.error)
+            }
+        }
+    }
+
+    private fun openProject(id: String): Any? {
+        val manifest = store.manifest(id)
+            ?: throw LauncherError("unavailable", "This project is no longer on this phone.")
+        val engine = engineRevOf(shellVersion)
+        if (manifest.engineRev != engine) {
+            throw LauncherError(
+                "unavailable",
+                "This project needs Flutter engine ${manifest.engineRev}; this Perch is " +
+                    "for ${engine ?: "an unknown engine"}.",
+            )
+        }
+        if (!store.kernelFile(id).isFile) {
+            throw LauncherError("unavailable", "This project is no longer on this phone.")
+        }
+        val recent = store.recents().firstOrNull { it.id == id }
+        store.touch(id, recent?.name ?: manifest.projectName, recent?.server ?: "")
+        store.setCurrent(id)
+        restart()
+        return null
+    }
+
+    private fun disconnect() {
+        sessions.clear()
+        generation++
+        lastError = null
+        main.post { keepScreenOn(false) }
+        pushState()
+    }
+
+    // -- deep links ----------------------------------------------------------
+
+    /** A `perch://connect` link while the shell runs. */
+    fun onNewIntent(intent: Intent) {
+        val url = linkOf(intent) ?: return
+        when (mode) {
+            Mode.Launcher -> channel?.invokeMethod("onLink", mapOf("url" to url))
+            else -> {
+                // A project runs: show the launcher, which pairs with the link.
+                flags.savePendingLink(url)
+                flags.requestLauncher()
+                restart()
+            }
+        }
+    }
+
+    // -- lifecycle -----------------------------------------------------------
+
+    fun onResume() {
+        resumed = true
+        if (!usesWifi) return
+        if (sessions.session() != null) startSession() else keepScreenOn(false)
+        if (mode is Mode.Wifi) startShake()
+    }
+
+    fun onPause() {
+        resumed = false
+        generation++
+        stopShake()
+    }
+
+    fun onDestroy() {
+        generation++
+        calls.shutdown()
+        detach()
+    }
+
+    private fun keepScreenOn(on: Boolean) {
+        if (on) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // -- the session worker --------------------------------------------------
+
+    private fun startSession() {
+        keepScreenOn(true)
+        val mine = ++generation
+        Thread({ runSession(mine) }, "perch-session").apply { isDaemon = true }.start()
+    }
+
+    private fun current(gen: Int) = gen == generation && resumed
+
+    private fun runSession(gen: Int) {
+        val backoff = Backoff()
+        var statusSent = false
+        while (current(gen)) {
+            val session = sessions.session() ?: break
+            val http = PerchHttp(session.host, session.port, session.token, CONNECT_MS, POLL_READ_MS)
+            try {
+                if (!statusSent) {
+                    postStatus(http, gen)
+                    statusSent = true
+                }
+                when (val poll = pollSession(http, session.lastRev, POLL_READ_MS)) {
+                    is SessionPoll.NoChange -> backoff.reset()
+                    is SessionPoll.Changed -> {
+                        backoff.reset()
+                        if (!current(gen)) break
+                        if (!take(poll.manifest, http, session)) sleep(backoff.nextDelayMs())
+                    }
+                    is SessionPoll.Unauthorized -> {
+                        Log.i(TAG, "perch serve at ${session.host}:${session.port} no longer knows this phone")
+                        sessions.clear()
+                        lastError = "${session.serverName} no longer knows this phone " +
+                            "(perch serve was restarted?). Connect again."
+                        main.post { keepScreenOn(false) }
+                        pushState()
+                        break
+                    }
+                    is SessionPoll.Failed -> {
+                        Log.w(TAG, poll.message)
+                        sleep(backoff.nextDelayMs())
+                    }
+                }
+            } catch (e: IOException) {
+                // Not reachable now (a locked phone, another network): just
+                // try again later, without telling anyone.
+                statusSent = false
+                sleep(backoff.nextDelayMs())
+            }
+        }
+    }
+
+    /** Syncs [manifest] (and restarts into it); false after a failure. */
+    private fun take(manifest: SessionManifest, http: PerchHttp, session: PairedSession): Boolean {
+        val engine = engineRevOf(shellVersion)
+        if (manifest.engineRev != engine) {
+            val message = "This project needs Flutter engine ${manifest.engineRev}; this Perch " +
+                "is for ${engine ?: "an unknown engine"}. Install the matching shell over adb " +
+                "(perch prepare, then flutter run -d perch)."
+            post(http, DeviceStatus(manifest.projectId, manifest.rev, DeviceState.ERROR, message = message))
+            sessions.markRev(manifest.rev) // the same session would fail again
+            lastError = message
+            pushState()
+            return true
+        }
+        Log.i(TAG, "Syncing ${manifest.projectName} rev ${manifest.rev}")
+        val engineSync = SyncEngine(store, http, session.serverName) {
+            sessions.markRev(manifest.rev)
+            restart()
+        }
+        val result = engineSync.sync(manifest)
+        if (result.ok) {
+            // Already current (no restart): remember it was taken.
+            sessions.markRev(manifest.rev)
+            return true
+        }
+        Log.w(TAG, "Sync failed: ${result.message}")
+        lastError = result.message
+        pushState()
+        return false
+    }
+
+    /** The status of this process: the launcher, or the running project. */
+    private fun postStatus(http: PerchHttp, gen: Int) {
+        val status = when (mode) {
+            is Mode.Wifi -> {
+                val manifest = store.manifest(mode.projectId) ?: return
+                val uri = waitForVmService(gen) ?: return
+                DeviceStatus(manifest.projectId, manifest.rev, DeviceState.RUNNING, vmServiceUri = uri)
+            }
+            else -> DeviceStatus(LAUNCHER_PROJECT, 0, DeviceState.LAUNCHER)
+        }
+        post(http, status)
+    }
+
+    private fun post(http: PerchHttp, status: DeviceStatus) {
+        try {
+            http.postJson("/v1/status", status.toJson().toString())
+        } catch (e: IOException) {
+            // The next status (after a reconnect) will tell.
+        }
+    }
+
+    /** This process's VM service URI, read from its own logcat. */
+    private fun waitForVmService(gen: Int): String? {
+        repeat(VM_TRIES) {
+            if (!current(gen)) return null
+            readVmServiceUri()?.let { return it }
+            sleep(VM_RETRY_MS)
+        }
+        Log.w(TAG, "No VM service URI in this process's log")
+        return null
+    }
+
+    private fun readVmServiceUri(): String? = try {
+        val process = ProcessBuilder(
+            "logcat", "-v", "raw", "-d", "--pid=${Process.myPid()}",
+        ).redirectErrorStream(true).start()
+        val uri = process.inputStream.bufferedReader().useLines { lastVmServiceUri(it.asIterable()) }
+        process.waitFor()
+        uri
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun sleep(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+    }
+
+    // -- the dev menu --------------------------------------------------------
+
+    private fun startShake() {
+        val manager = activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager ?: return
+        val sensor = manager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) ?: return
+        val detector = ShakeDetector()
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                val v = event.values
+                if (detector.onSample(v[0], v[1], v[2], event.timestamp)) showDevMenu()
+            }
+
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+        manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+        sensorListener = listener
+    }
+
+    private fun stopShake() {
+        val listener = sensorListener ?: return
+        (activity.getSystemService(Context.SENSOR_SERVICE) as? SensorManager)?.unregisterListener(listener)
+        sensorListener = null
+    }
+
+    private fun showDevMenu() {
+        if (menuShowing || activity.isFinishing) return
+        menuShowing = true
+        AlertDialog.Builder(activity)
+            .setTitle("Perch")
+            .setItems(arrayOf("Back to Perch", "Restart project", "Disconnect")) { _, which ->
+                when (which) {
+                    0 -> {
+                        store.clearCurrent()
+                        flags.requestLauncher()
+                        restart()
+                    }
+                    1 -> restart()
+                    2 -> {
+                        sessions.clear()
+                        store.clearCurrent()
+                        flags.requestLauncher()
+                        restart()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener { menuShowing = false }
+            .show()
+    }
+
+    // -- restart ---------------------------------------------------------------
+
+    /** A fresh process from the launch intent (the next start resolves the mode). */
+    private fun restart() {
+        Log.i(TAG, "Restarting")
+        val intent = activity.packageManager.getLaunchIntentForPackage(activity.packageName)
+        if (intent != null) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            activity.startActivity(intent)
+        }
+        Process.killProcess(Process.myPid())
+    }
+
+    companion object {
+        private const val TAG = "Perch"
+        const val CHANNEL = "dev.perch/launcher"
+
+        // The projectId of a launcher status (no project runs).
+        private const val LAUNCHER_PROJECT = "launcher"
+
+        private const val CONNECT_MS = 5_000
+
+        // perch serve holds a session poll up to 25 s.
+        private const val POLL_READ_MS = 35_000
+        private const val VM_TRIES = 60
+        private const val VM_RETRY_MS = 500L
+
+        /** The `perch://` link of [intent], if it carries one. */
+        fun linkOf(intent: Intent?): String? {
+            if (intent?.action != Intent.ACTION_VIEW) return null
+            val data = intent.dataString ?: return null
+            return if (data.startsWith("perch:")) data else null
+        }
+    }
+}

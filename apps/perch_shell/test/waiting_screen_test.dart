@@ -5,6 +5,8 @@ import 'package:perch_shell/src/perch_app.dart';
 import 'package:perch_shell/src/perch_bird.dart';
 import 'package:perch_shell/src/waiting_screen.dart';
 
+import 'support/lifecycle.dart';
+
 Widget wrap(Widget child, {bool disableAnimations = false}) {
   return Directionality(
     textDirection: TextDirection.ltr,
@@ -1197,13 +1199,14 @@ void main() {
     testWidgets('PerchApp follows the lifecycle too', (tester) async {
       await tester.pumpWidget(const PerchApp(platformLabel: 'Android'));
       await tester.pump();
-      await lifecycle(tester, AppLifecycleState.paused);
+      // PerchApp hosts a Navigator, so the transitions must be valid ones.
+      await pauseApp(tester);
       final frozen = snapshot(tester);
       await tester.pump(const Duration(seconds: 3));
       expect(snapshot(tester), frozen);
       expect(tester.binding.transientCallbackCount, 0);
 
-      await lifecycle(tester, AppLifecycleState.resumed);
+      await resumeApp(tester);
       await tester.pump(const Duration(seconds: 1));
       expect(snapshot(tester), isNot(frozen));
     });

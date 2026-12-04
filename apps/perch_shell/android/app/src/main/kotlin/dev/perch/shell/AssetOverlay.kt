@@ -7,22 +7,23 @@ import android.util.Log
 import java.io.File
 
 /**
- * Spike: serves the project's pushed Flutter assets on top of the shell's.
+ * Serves a project's Flutter assets on top of the shell's.
  *
- * The CLI pushes the project's assets to `filesDir/perch/res/assets/
- * flutter_assets/...`. A ResourcesLoader backed by a directory provider
- * (API 30) treats `<dir>/assets/...` like an APK's assets, so after
- * [Resources.addLoaders] the activity's AssetManager finds the pushed files
- * first and falls back to the APK for everything else. addLoaders changes
- * the existing AssetManager in place, so it must run before the engine is
- * created (before FlutterActivity.onCreate).
+ * The project's assets live in `<root>/assets/flutter_assets/...`: for adb,
+ * `filesDir/perch/res` (the CLI pushes there); for Wi-Fi,
+ * `filesDir/perch/projects/<id>/res` (`ProjectStore.assetsRoot`). A
+ * ResourcesLoader backed by a directory provider (API 30) treats
+ * `<root>/assets/...` like an APK's assets, so after [Resources.addLoaders]
+ * the activity's AssetManager finds the project's files first and falls back
+ * to the APK for everything else. addLoaders changes the existing
+ * AssetManager in place, so it must run before the engine is created (before
+ * FlutterActivity.onCreate).
  */
 object AssetOverlay {
     private const val TAG = "Perch"
 
     /** Must run on the main thread before FlutterActivity.onCreate. */
-    fun apply(resources: Resources, filesDir: File) {
-        val root = File(filesDir, "perch/res")
+    fun apply(resources: Resources, root: File) {
         val flutterAssets = File(root, "assets/flutter_assets")
         try {
             if (!flutterAssets.isDirectory) {
