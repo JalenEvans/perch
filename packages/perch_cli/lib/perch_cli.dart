@@ -102,6 +102,7 @@ export 'src/patch.dart'
         PatchException,
         capGradleJvmArgs,
         patchApplicationId,
+        patchLauncherIntent,
         patchManifestLabel,
         patchMinSdk,
         patchNamespace,

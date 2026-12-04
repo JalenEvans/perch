@@ -52,7 +52,10 @@ String shellTemplateHash(Map<String, String> files) {
 /// The version of how perch turns the template into a shell (the `flutter
 /// create` flags, patches, overlays). Bump it whenever that recipe changes
 /// so existing cached and installed shells are rebuilt.
-const int kShellRecipeVersion = 1;
+///
+/// 2: the generic shell's MainActivity is `singleTask` and opens
+/// `perch://connect` links (`patchLauncherIntent`).
+const int kShellRecipeVersion = 2;
 
 /// The 8-hex-digit key of a shell build: [shellTemplateHash] of the template
 /// [files] plus a synthetic `__recipe__` -> [kShellRecipeVersion] entry, and,

@@ -78,15 +78,16 @@ void main() {
           'package dev.perch.shell\n\nobject KernelSwap\n',
     };
 
-    test('the recipe version is 1', () {
-      expect(kShellRecipeVersion, 1);
+    test('the recipe version is 2', () {
+      expect(kShellRecipeVersion, 2);
     });
 
     test('known vectors: the template plus a __recipe__ entry', () {
-      // Full states: e929248e81edd6d0, 91f3e190e735d93f, 1873bc5b5b8f2998.
-      expect(shellBuildKey(<String, String>{}), 'e929248e');
-      expect(shellBuildKey(<String, String>{'a.txt': 'hello'}), '91f3e190');
-      expect(shellBuildKey(template), '1873bc5b');
+      // Full states: e933568e81f6804b, 45feedd193f71e70, d94a5e5f8f0bed79
+      // (recipe version 2).
+      expect(shellBuildKey(<String, String>{}), 'e933568e');
+      expect(shellBuildKey(<String, String>{'a.txt': 'hello'}), '45feedd1');
+      expect(shellBuildKey(template), 'd94a5e5f');
     });
 
     test('equals the template hash with a synthetic recipe entry', () {
@@ -99,13 +100,19 @@ void main() {
       );
     });
 
-    test('the recipe entry feeds the hash: version 2 would differ', () {
-      // Full state d94a5e5f8f0bed79: pins that the entry is __recipe__ -> '2'.
+    test('the recipe entry feeds the hash: versions 1 and 3 would differ', () {
+      // Full states 1873bc5b5b8f2998 (version 1) and b1373b3d23496742
+      // (version 3): pins that the entry is __recipe__ -> '<version>'.
       expect(
-        shellTemplateHash(<String, String>{...template, '__recipe__': '2'}),
-        'd94a5e5f',
+        shellTemplateHash(<String, String>{...template, '__recipe__': '1'}),
+        '1873bc5b',
       );
-      expect(shellBuildKey(template), isNot('d94a5e5f'));
+      expect(
+        shellTemplateHash(<String, String>{...template, '__recipe__': '3'}),
+        'b1373b3d',
+      );
+      expect(shellBuildKey(template), isNot('1873bc5b'));
+      expect(shellBuildKey(template), isNot('b1373b3d'));
     });
 
     test('differs from the plain template hash', () {

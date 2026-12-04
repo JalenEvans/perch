@@ -15,8 +15,8 @@ class PatchException implements Exception {
   /// Creates an exception for the [patch] that failed, with a [message].
   const PatchException(this.patch, this.message);
 
-  /// Which patch failed: `applicationId`, `namespace`, `minSdk`, `label` or
-  /// `javaHome`.
+  /// Which patch failed: `applicationId`, `namespace`, `minSdk`, `label`,
+  /// `launcher` or `javaHome`.
   final String patch;
 
   /// A human-readable description of the problem.
@@ -121,6 +121,159 @@ String patchManifestLabel(String manifest) {
   );
   return manifest.replaceRange(tag.end, end, patched);
 }
+
+final RegExp _activityTag = RegExp(r'<activity(?=[\s>/])');
+final RegExp _activityEnd = RegExp(r'</activity\s*>');
+final RegExp _intentFilterEnd = RegExp(r'</intent-filter\s*>');
+
+RegExp _attribute(String name) => RegExp(
+      '(?<=\\s)android:$name[ \\t]*=[ \\t]*("[^"]*"|\'[^\']*\')',
+    );
+
+final RegExp _perchScheme = RegExp(
+  r'''android:scheme[ \t]*=[ \t]*("perch"|'perch')''',
+);
+
+/// Makes the shell's `MainActivity` the target of `perch://connect` links,
+/// also when it already runs: `android:launchMode="singleTask"` (replacing
+/// another mode), `android:exported="true"`, and one more `<intent-filter>`
+/// (VIEW, DEFAULT + BROWSABLE, `perch://connect`) unless the activity already
+/// has a filter for the `perch` scheme. Everything else is left as it was,
+/// commented-out markup included; patching twice is patching once.
+///
+/// Throws [PatchException] (`launcher`) if there is no `MainActivity`.
+String patchLauncherIntent(String manifest) {
+  final comments = _comment.allMatches(manifest).toList();
+  bool inComment(int index) =>
+      comments.any((c) => index >= c.start && index < c.end);
+  final nl = manifest.contains('\r\n') ? '\r\n' : '\n';
+
+  // The start tag of the MainActivity element (outside comments).
+  int? tagStart;
+  var tagEnd = -1;
+  for (final match in _activityTag.allMatches(manifest)) {
+    if (inComment(match.start)) continue;
+    final end = manifest.indexOf('>', match.end);
+    if (end == -1) break;
+    final name =
+        _attribute('name').firstMatch(manifest.substring(match.end, end));
+    final value =
+        name == null ? '' : name[1]!.substring(1, name[1]!.length - 1);
+    if (value == 'MainActivity' || value.endsWith('.MainActivity')) {
+      tagStart = match.start;
+      tagEnd = end;
+      break;
+    }
+  }
+  if (tagStart == null) {
+    throw const PatchException('launcher', 'no MainActivity <activity> found');
+  }
+
+  final selfClosing = manifest[tagEnd - 1] == '/';
+  final attributesEnd = selfClosing ? tagEnd - 1 : tagEnd;
+  var attributes = manifest.substring(tagStart, attributesEnd);
+  attributes = _setAttribute(attributes, 'launchMode', 'singleTask', nl);
+  attributes = _setAttribute(attributes, 'exported', 'true', nl);
+
+  final indent = _indentOf(manifest, tagStart);
+  if (selfClosing) {
+    final filter = _deepLinkFilter('$indent    ', nl);
+    return '${manifest.substring(0, tagStart)}$attributes>$nl'
+        '$filter$nl$indent</activity>${manifest.substring(tagEnd + 1)}';
+  }
+
+  // The body, up to the activity's end tag (outside comments).
+  var bodyEnd = manifest.length;
+  for (final close in _activityEnd.allMatches(manifest, tagEnd)) {
+    if (!inComment(close.start)) {
+      bodyEnd = close.start;
+      break;
+    }
+  }
+  final body = manifest.substring(tagEnd + 1, bodyEnd);
+  // The body with its comments blanked out (same offsets), to search in.
+  final active = body.replaceAllMapped(_comment, (m) => ' ' * m[0]!.length);
+
+  var newBody = body;
+  if (!_hasPerchFilter(active)) {
+    final filters = _intentFilterEnd.allMatches(active).toList();
+    if (filters.isNotEmpty) {
+      // After the last filter, at its indentation.
+      final last = filters.last;
+      final at = last.end;
+      final open = active.lastIndexOf('<intent-filter', last.start);
+      final filterIndent = _indentOf(body, open == -1 ? last.start : open);
+      newBody = '${body.substring(0, at)}$nl'
+          '${_deepLinkFilter(filterIndent, nl)}${body.substring(at)}';
+    } else {
+      // Before the end tag, on a line of its own.
+      final closeIndent = _indentOf(manifest, bodyEnd);
+      final lineStart = body.length - closeIndent.length;
+      final endTagStartsALine = closeIndent.isNotEmpty ||
+          (bodyEnd > 0 && manifest[bodyEnd - 1] == '\n');
+      newBody = endTagStartsALine
+          ? '${body.substring(0, lineStart)}'
+              '${_deepLinkFilter('$closeIndent    ', nl)}$nl'
+              '${body.substring(lineStart)}'
+          : '$body$nl${_deepLinkFilter('$indent    ', nl)}$nl$indent';
+    }
+  }
+  return '${manifest.substring(0, tagStart)}$attributes'
+      '${manifest.substring(attributesEnd, tagEnd + 1)}$newBody'
+      '${manifest.substring(bodyEnd)}';
+}
+
+bool _hasPerchFilter(String body) {
+  var from = 0;
+  while (true) {
+    final open = body.indexOf('<intent-filter', from);
+    if (open == -1) return false;
+    final close = _intentFilterEnd.firstMatch(body.substring(open));
+    final end = close == null ? body.length : open + close.end;
+    if (_perchScheme.hasMatch(body.substring(open, end))) return true;
+    from = end;
+  }
+}
+
+/// [tag] (an element's start tag, without its closing `>`) with
+/// `android:<name>="<value>"`: the existing value replaced, or the attribute
+/// added on a line of its own after the last attribute (inline for a
+/// one-line tag).
+String _setAttribute(String tag, String name, String value, String nl) {
+  final pattern = _attribute(name);
+  if (pattern.hasMatch(tag)) {
+    return tag.replaceFirst(pattern, 'android:$name="$value"');
+  }
+  final trimmed = tag.trimRight();
+  final trailing = tag.substring(trimmed.length);
+  if (!trimmed.contains('\n')) {
+    return '$trimmed android:$name="$value"$trailing';
+  }
+  // A multi-line tag: one more line, indented like the last attribute line.
+  final lastLine = trimmed.substring(trimmed.lastIndexOf('\n') + 1);
+  final indent = RegExp(r'^[ \t]*').firstMatch(lastLine)![0]!;
+  return '$trimmed$nl${indent}android:$name="$value"$trailing';
+}
+
+/// The whitespace before [index] on its line ('' if anything else is there).
+String _indentOf(String text, int index) {
+  var start = index;
+  while (start > 0 && (text[start - 1] == ' ' || text[start - 1] == '\t')) {
+    start--;
+  }
+  return start == 0 || text[start - 1] == '\n'
+      ? text.substring(start, index)
+      : '';
+}
+
+String _deepLinkFilter(String indent, String nl) => <String>[
+      '$indent<intent-filter>',
+      '$indent    <action android:name="android.intent.action.VIEW"/>',
+      '$indent    <category android:name="android.intent.category.DEFAULT"/>',
+      '$indent    <category android:name="android.intent.category.BROWSABLE"/>',
+      '$indent    <data android:scheme="perch" android:host="connect"/>',
+      '$indent</intent-filter>',
+    ].join(nl);
 
 // The key and separator of an active `org.gradle.jvmargs` line.
 final RegExp _jvmArgsKey = RegExp(

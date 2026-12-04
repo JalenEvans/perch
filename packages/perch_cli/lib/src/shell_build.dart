@@ -1008,6 +1008,14 @@ String? _prepareProject(
             'shell manifest: ${e.message}.';
       }
     }
+    // Last: `perch://connect` links open this (generic) shell, also when it
+    // already runs. The project shell is the project's own app: untouched.
+    try {
+      manifestText = patchLauncherIntent(manifestText);
+    } on PatchException catch (e) {
+      return 'Could not add the perch://connect link to ${manifest.path}: '
+          '${e.message}.';
+    }
     manifest.writeAsStringSync(manifestText);
 
     // The project's native plugins, pinned to what it resolved.

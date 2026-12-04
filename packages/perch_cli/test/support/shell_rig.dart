@@ -47,10 +47,10 @@ String fixture(String relative) =>
     File('test/fixtures/$relative').readAsStringSync();
 
 /// `shellBuildKey(shellTemplate)`: the first 8 hex chars of FNV-1a 64 over
-/// [shellTemplate] plus the synthetic `__recipe__` -> `1` entry (computed
+/// [shellTemplate] plus the synthetic `__recipe__` -> `2` entry (computed
 /// offline with an independent implementation; see template_hash_test.dart
 /// for the algorithm).
-const String buildKey8 = '65d7b7ea';
+const String buildKey8 = '87e8eefa';
 
 /// Files the (faked) shell template embeds, keyed by project-relative path.
 const Map<String, String> shellTemplate = <String, String>{

@@ -22,10 +22,19 @@ import 'support/shell_rig.dart';
 /// manifest changes nothing, the additions are `''` (so a stock project keeps
 /// the plain key). `pub get` runs only when there are plugins; manifest-only
 /// additions change the key and the manifest but need no `pub get`.
-String shellManifestAfterPatch(ShellRig rig) => patchManifestLabel(
+///
+/// The build's manifest steps, in order: the label patch, the merge of the
+/// project's additions, then the launcher patch (the deep link and singleTask;
+/// see launcher_manifest_test.dart). [shellManifestAfterLabel] is the shell
+/// between the first two steps, [shellManifestAfterPatch] what a build with no
+/// additions writes.
+String shellManifestAfterLabel(ShellRig rig) => patchManifestLabel(
       fixtureText('templates/${rig.sdk.version}/AndroidManifest.xml.tmpl')
           .replaceAll('{{projectName}}', 'perch_shell'),
     );
+
+String shellManifestAfterPatch(ShellRig rig) =>
+    patchLauncherIntent(shellManifestAfterLabel(rig));
 
 List<PinnedPlugin> pinnedFor(Directory project) {
   final plugins = File('${project.path}/.flutter-plugins-dependencies');
@@ -44,7 +53,7 @@ String projectManifestOf(Directory project) =>
 
 /// The cache key the build must use for [project].
 String expectedKey(ShellRig rig, Directory project) {
-  final shell = shellManifestAfterPatch(rig);
+  final shell = shellManifestAfterLabel(rig);
   final merged = mergeProjectManifest(
     shellManifest: shell,
     projectManifest: projectManifestOf(project),
@@ -320,9 +329,11 @@ void main() {
       expect(rig.builds.any((c) => c.arguments.first == 'pub'), isFalse);
       expect(
         rig.atBuild[rig.manifestPath],
-        mergeProjectManifest(
-          shellManifest: shellManifestAfterPatch(rig),
-          projectManifest: projectManifestOf(project),
+        patchLauncherIntent(
+          mergeProjectManifest(
+            shellManifest: shellManifestAfterLabel(rig),
+            projectManifest: projectManifestOf(project),
+          ),
         ),
       );
       expect(
