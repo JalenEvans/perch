@@ -182,8 +182,10 @@ const Duration _defaultDoctorTimeout = Duration(seconds: 30);
 /// resolved once; every adb call, runner or starter, runs it). A project
 /// copy makes its symbolic links with [linkCreator] (when that fails, it
 /// copies what the link points to), and the cache lock's heartbeat writes
-/// with [lockWriter] (retried up to 3 times). All default to the real file
-/// system.
+/// with [lockWriter] (retried up to 3 times). `doctor` follows symbolic
+/// links with [resolveLinks] (the real path; on any error the path itself)
+/// before comparing the adb on the PATH with perch's. All default to the
+/// real file system.
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -217,6 +219,7 @@ Future<int> run(
   List<String> Function(String directory)? listDir,
   void Function(String path, String target)? linkCreator,
   void Function(String path, String content)? lockWriter,
+  String Function(String path)? resolveLinks,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
@@ -358,6 +361,7 @@ Future<int> run(
           fileExists: exists,
           listDir: listDir,
           adb: adb,
+          resolveLinks: resolveLinks,
           timeout: doctorTimeout ?? _defaultDoctorTimeout,
         );
     }

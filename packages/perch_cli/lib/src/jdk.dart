@@ -112,8 +112,10 @@ bool _existsOnDisk(String path) =>
 ///   below), then Android Studio's JBR
 ///   (`/Applications/Android Studio.app/Contents/jbr/Contents/Home`);
 /// - Linux and Windows: the first non-empty of `JAVA_HOME_17_X64`,
-///   `JAVA_HOME_17_ARM64` and `JAVA_HOME_17` in [env] (the convention of CI
-///   images and JDK installers; a variable that is set but not a JDK 17
+///   `JAVA_HOME_17_x64`, `JAVA_HOME_17_ARM64`, `JAVA_HOME_17_arm64` and
+///   `JAVA_HOME_17` in [env] (Windows, whose names match in any case:
+///   `_X64`, `_ARM64`, `JAVA_HOME_17`; the convention of CI images and JDK
+///   installers; a variable that is set but not a JDK 17
 ///   gives null, so it gets fixed rather than hidden); then a scan (Linux:
 ///   `/usr/lib/jvm/*17*`; Windows:
 ///   `%ProgramFiles%\{Eclipse Adoptium,Microsoft,Zulu,Java}\jdk-17*`), the
@@ -169,12 +171,19 @@ Future<String?> findJdk17({
   // The JAVA_HOME_17* variables: the first one set decides (a variable that
   // is set but not a JDK 17 is an answer too: null, so it gets fixed rather
   // than hidden). Returns null when none of them is set.
+  // POSIX names are case-sensitive, and runners and installers spell the
+  // architecture both ways; Windows matches any case anyway.
+  final names = windows
+      ? const <String>['JAVA_HOME_17_X64', 'JAVA_HOME_17_ARM64', 'JAVA_HOME_17']
+      : const <String>[
+          'JAVA_HOME_17_X64',
+          'JAVA_HOME_17_x64',
+          'JAVA_HOME_17_ARM64',
+          'JAVA_HOME_17_arm64',
+          'JAVA_HOME_17',
+        ];
   ({String? home})? fromVariables() {
-    for (final key in <String>[
-      'JAVA_HOME_17_X64',
-      'JAVA_HOME_17_ARM64',
-      'JAVA_HOME_17',
-    ]) {
+    for (final key in names) {
       final home = variable(key);
       if (home != null) return (home: says17(home) ? home : null);
     }

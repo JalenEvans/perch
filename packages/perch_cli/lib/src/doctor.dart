@@ -137,6 +137,7 @@ Future<int> runDoctor({
   required Duration timeout,
   List<String> Function(String directory)? listDir,
   String adb = 'adb',
+  String Function(String path)? resolveLinks,
 }) async {
   out.writeln('Host OS: $os');
 
@@ -161,9 +162,18 @@ Future<int> runDoctor({
       runner(executable, args).timeout(timeout);
 
   final flutter = await _flutterSdk(tryRun);
-  final adbRuns = await _adb(tryRun, adb);
-  final adbCheck = adbRuns.status == CheckStatus.pass
-      ? await _compareWithPathAdb(tryRun, adbRuns, adb, os)
+  final adbRun = await _adb(tryRun, adb);
+  final adbRuns = adbRun.check;
+  final adbInfo = adbRun.info;
+  final adbCheck = adbInfo != null
+      ? await _compareWithPathAdb(
+          tryRun,
+          adbRuns,
+          adbInfo,
+          adb,
+          os,
+          resolveLinks ?? _realPath,
+        )
       : adbRuns;
   final devices = await _devices(tryRun);
   final jdk = await _jdk(
@@ -323,39 +333,55 @@ String? _parseFlutterVersion(Object? stdout) {
   return channel is String ? '$version ($channel)' : version;
 }
 
+/// The adb check, and the version it read (null unless it passed).
+class _AdbRun {
+  const _AdbRun(this.check, [this.info]);
+
+  final DoctorCheck check;
+  final AdbVersionInfo? info;
+}
+
 /// The adb check, running [adb] (the resolved one; the doctor's runner maps
 /// `adb` to it). An adb that isn't the bare one of the PATH is named.
-Future<DoctorCheck> _adb(_TryRun run, String adb) async {
+Future<_AdbRun> _adb(_TryRun run, String adb) async {
   const name = 'adb';
   const hint = 'Install the Android SDK platform-tools and put adb on your '
       'PATH (https://developer.android.com/tools/releases/platform-tools).';
   final result = await run('adb', <String>['version']);
   if (_isTimeout(result)) {
-    return const DoctorCheck(
-      name,
-      CheckStatus.warn,
-      '`adb version` did not finish',
-      _adbTimeoutHint,
+    return const _AdbRun(
+      DoctorCheck(
+        name,
+        CheckStatus.warn,
+        '`adb version` did not finish',
+        _adbTimeoutHint,
+      ),
     );
   }
   if (result == null) {
-    return const DoctorCheck(name, CheckStatus.fail, 'could not run adb', hint);
+    return const _AdbRun(
+      DoctorCheck(name, CheckStatus.fail, 'could not run adb', hint),
+    );
   }
   if (result.exitCode != 0) {
-    return DoctorCheck(
-      name,
-      CheckStatus.fail,
-      '`adb version` failed with exit code ${result.exitCode}',
-      hint,
+    return _AdbRun(
+      DoctorCheck(
+        name,
+        CheckStatus.fail,
+        '`adb version` failed with exit code ${result.exitCode}',
+        hint,
+      ),
     );
   }
   final info = parseAdbVersion('${result.stdout}');
   if (info == null) {
-    return const DoctorCheck(
-      name,
-      CheckStatus.fail,
-      '`adb version` did not print adb\'s version',
-      hint,
+    return const _AdbRun(
+      DoctorCheck(
+        name,
+        CheckStatus.fail,
+        '`adb version` did not print adb\'s version',
+        hint,
+      ),
     );
   }
   final extras = <String>[
@@ -365,25 +391,39 @@ Future<DoctorCheck> _adb(_TryRun run, String adb) async {
     else if (info.installedAs != null)
       '${info.installedAs}',
   ];
-  return DoctorCheck(
-    name,
-    CheckStatus.pass,
-    '${info.bridgeVersion}${extras.isEmpty ? '' : ' (${extras.join(', ')})'}',
+  return _AdbRun(
+    DoctorCheck(
+      name,
+      CheckStatus.pass,
+      '${info.bridgeVersion}'
+      '${extras.isEmpty ? '' : ' (${extras.join(', ')})'}',
+    ),
+    info,
   );
 }
 
-/// The passing adb check [check] of perch's [adb], turned into a WARN when
-/// the adb of the PATH (`which adb`, `where adb` on Windows; its first line)
-/// is another binary: two adb versions restart each other's server and drop
-/// wireless connections. The same binary (`\` and `/` alike, a drive
-/// letter's case ignored, the whole path's case on Windows), no adb on the
-/// PATH, or a lookup that fails or hangs leave [check] as it is. A bare
-/// `adb` has nothing to compare with: no lookup.
+/// The passing adb check [check] of perch's [adb] (whose `adb version` said
+/// [info]), compared with the adb of the PATH (`which adb`, `where adb` on
+/// Windows; its first line). Two adb versions restart each other's server
+/// and drop wireless connections.
+///
+/// - The same binary, once [resolveLinks] has followed any symbolic links
+///   (`\` and `/` alike, a drive letter's case ignored, the whole path's
+///   case on Windows): [check] as it is.
+/// - Another binary is asked for its `version` (under the doctor's timeout):
+///   the platform-tools versions are compared when both report one, else
+///   the bridge versions. The same version: PASS with a note naming both.
+///   Another version: WARN naming both paths and versions.
+/// - Its version can't be read: WARN, since sameness can't be shown.
+/// - No adb on the PATH, a lookup that fails or hangs, or a bare `adb` for
+///   perch (nothing to compare; no lookup): [check] as it is.
 Future<DoctorCheck> _compareWithPathAdb(
   _TryRun run,
   DoctorCheck check,
+  AdbVersionInfo info,
   String adb,
   String os,
+  String Function(String path) resolveLinks,
 ) async {
   if (adb == 'adb') return check;
   final windows = os == 'windows';
@@ -393,19 +433,72 @@ Future<DoctorCheck> _compareWithPathAdb(
   }
   final onPath = _firstLine(result.stdout);
   if (onPath.isEmpty) return check;
-  final same = windows
-      ? samePath(onPath.toLowerCase(), adb.toLowerCase())
-      : samePath(onPath, adb);
+
+  String real(String path) {
+    try {
+      return resolveLinks(path);
+    } on Object {
+      return path;
+    }
+  }
+
+  final a = real(onPath);
+  final b = real(adb);
+  final same =
+      windows ? samePath(a.toLowerCase(), b.toLowerCase()) : samePath(a, b);
   if (same) return check;
+
+  const consequence = "two adb versions restart each other's server and drop "
+      'wireless connections';
+  final hint = 'Use one adb everywhere: put ${_directoryOf(adb)} first on '
+      'your PATH, or remove the other adb ($onPath).';
+  final differs =
+      'adb on PATH ($onPath) differs from the one perch uses ($adb)';
+
+  final answer = await run(onPath, <String>['version']);
+  final other = answer == null || _isTimeout(answer) || answer.exitCode != 0
+      ? null
+      : parseAdbVersion('${answer.stdout}');
+  if (other == null) {
+    // Its version can't be read: sameness can't be shown.
+    return DoctorCheck(
+      check.name,
+      CheckStatus.warn,
+      '${check.detail}; $differs; $consequence',
+      hint,
+    );
+  }
+
+  final ours = info.toolsVersion;
+  final theirs = other.toolsVersion;
+  final bothTools = ours != null && theirs != null;
+  final perchVersion = bothTools ? ours : info.bridgeVersion;
+  final pathVersion = bothTools ? theirs : other.bridgeVersion;
+  if (pathVersion == perchVersion) {
+    return DoctorCheck(
+      check.name,
+      CheckStatus.pass,
+      '${check.detail}; adb on PATH ($onPath) is a different binary with the '
+      'same version ($perchVersion) as the one perch uses ($adb)',
+    );
+  }
   return DoctorCheck(
     check.name,
     CheckStatus.warn,
-    '${check.detail}; adb on PATH ($onPath) differs from the one perch uses '
-        "($adb); two adb versions restart each other's server and drop "
-        'wireless connections',
-    'Use one adb everywhere: put ${_directoryOf(adb)} first on your PATH, '
-        'or remove the other adb ($onPath).',
+    '${check.detail}; $differs: version $pathVersion on the PATH, '
+    '$perchVersion for perch; $consequence',
+    hint,
   );
+}
+
+/// [path] with its symbolic links followed (a chain too), or [path] itself
+/// when that fails (no such file, no permission, ...).
+String _realPath(String path) {
+  try {
+    return File(path).resolveSymbolicLinksSync();
+  } on Object {
+    return path;
+  }
 }
 
 /// The directory part of [path] (`\` or `/`), or [path] when it has none.

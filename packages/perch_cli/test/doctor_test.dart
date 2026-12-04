@@ -102,6 +102,12 @@ Future<Report> doctor({
   /// The adb the machine has when it is not on the PATH: calls to it behave
   /// like the default fake `adb`.
   String? adb,
+
+  /// The `resolveLinks` seam (default: follows no link).
+  String Function(String path)? resolveLinks,
+
+  /// Leave `resolveLinks` out, so `run` uses its real default.
+  bool useRealLinks = false,
 }) async {
   final calls = <List<String>>[];
   final out = StringBuffer();
@@ -173,8 +179,10 @@ Future<Report> doctor({
         (path.startsWith(tmp.path) &&
             (File(path).existsSync() || Directory(path).existsSync())),
   };
-  // `listDir` is a seam of M7. It is passed whenever `run` has it, and left
-  // out while it does not, so the other doctor tests keep compiling.
+  // `listDir` (M7) and `resolveLinks` (M8) are seams of `run`. Each is passed
+  // whenever `run` has it, and left out while it does not, so the doctor
+  // tests keep compiling. `resolveLinks` is hermetic by default (no symlink
+  // of the machine the tests run on is followed).
   Future<int> invoke(Map<Symbol, dynamic> arguments) async =>
       await Function.apply(
         run,
@@ -183,16 +191,26 @@ Future<Report> doctor({
         ],
         arguments,
       ) as int;
-  int code;
-  try {
-    code = await invoke(<Symbol, dynamic>{
-      ...named,
-      #listDir: (String directory) => dirs[directory] ?? const <String>[],
-    });
-  } on NoSuchMethodError {
-    code = await invoke(named);
+  List<String> listDirOf(String directory) =>
+      dirs[directory] ?? const <String>[];
+  final attempts = <Map<Symbol, dynamic>>[
+    <Symbol, dynamic>{
+      #listDir: listDirOf,
+      if (!useRealLinks) #resolveLinks: resolveLinks ?? (String path) => path,
+    },
+    <Symbol, dynamic>{#listDir: listDirOf},
+    <Symbol, dynamic>{},
+  ];
+  int? code;
+  for (final extra in attempts) {
+    try {
+      code = await invoke(<Symbol, dynamic>{...named, ...extra});
+      break;
+    } on NoSuchMethodError {
+      continue;
+    }
   }
-  return Report(code, out.toString(), err.toString(), calls);
+  return Report(code!, out.toString(), err.toString(), calls);
 }
 
 ProcessException missing(String executable, List<String> args) =>
