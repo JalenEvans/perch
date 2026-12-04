@@ -6,7 +6,8 @@ import 'package:perch_cli/src/protocol/protocol.dart';
 import 'package:test/test.dart';
 
 import 'serve_rig.dart';
-import 'shell_rig.dart' show makeSdkRoot, noDirectories, noFiles, sdk3500;
+import 'shell_rig.dart'
+    show buildKey8, makeSdkRoot, noDirectories, noFiles, sdk3500, shellTemplate;
 
 /// Harness for `perch wifi ...`: a real [PerchServer] on loopback (through
 /// [ServeRig]) that writes `<home>/.perch/serve.json`, a fake Flutter SDK
@@ -105,6 +106,16 @@ class WifiRig {
       .where((l) => l.isNotEmpty)
       .toList();
 
+  /// The version name of the shell perch builds for the project (the engine of
+  /// the fake SDK, the key of `shellTemplate`): what a phone with the right
+  /// shell reports.
+  String get matchingShell => '3.50.0-perch-${sdk3500.rev12}-t$buildKey8';
+
+  /// Pairs a phone; by default one with the matching shell.
+  Future<String> pair({String model = 'SM-S936U', String? shellVersionName}) =>
+      serve.pair(
+          model: model, shellVersionName: shellVersionName ?? matchingShell);
+
   Future<int> go(
     List<String> args, {
     Future<void>? terminate,
@@ -125,6 +136,7 @@ class WifiRig {
         environment: env ?? environment(),
         projectDir: projectDirOverride ?? projectDir,
         clock: serve.clock.call,
+        shellTemplate: shellTemplate,
         terminate: terminate,
         wifiRunTimeout: wifiRunTimeout,
         wifiFreshness: wifiFreshness,

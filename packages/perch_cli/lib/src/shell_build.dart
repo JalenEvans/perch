@@ -1016,6 +1016,14 @@ String? _prepareProject(
       return 'Could not add the perch://connect link to ${manifest.path}: '
           '${e.message}.';
     }
+    // The shell follows the network (ConnectivityManager) before it talks to
+    // perch serve, which needs ACCESS_NETWORK_STATE.
+    try {
+      manifestText = patchNetworkStatePermission(manifestText);
+    } on PatchException catch (e) {
+      return 'Could not add ACCESS_NETWORK_STATE to ${manifest.path}: '
+          '${e.message}.';
+    }
     manifest.writeAsStringSync(manifestText);
 
     // The project's native plugins, pinned to what it resolved.

@@ -5,8 +5,20 @@ import 'package:perch_cli/src/protocol/protocol.dart';
 import 'package:test/test.dart';
 
 import 'support/serve_rig.dart';
+import 'support/shell_rig.dart' show buildKey8;
 import 'support/wifi_rig.dart';
 
+/// UPDATE (device acceptance): `install` compares the FULL generic-shell build
+/// of the phone with what perch would build for the project: the phone's
+/// `shellVersionName` must have the engine AND the key (`-t<key8>`) of
+/// `shellBuildKey(template, pluginFingerprint:, manifestAdditions:)` for this
+/// project (the adb flow's `planGenericShell(...).key`); the Flutter part of
+/// the name is not compared. A mismatch (other engine, or the same engine with
+/// another key) exits 1 and publishes nothing; the message names the shell on
+/// the phone and the wanted one, and tells to run `perch prepare` and then
+/// `flutter run -d perch` once over adb. At least one matching phone is
+/// enough. `ping` counts a phone parked in a long poll as seen now.
+///
 /// `perch wifi ping|install|run|uninstall`: what the `perch-wifi` custom
 /// device runs (see `setup_wifi_test.dart`). All of them talk to the control
 /// API of a running `perch serve`, found through `serve.json`
@@ -95,7 +107,7 @@ void main() {
 
     test('does not touch the published session', () async {
       final rig = await WifiRig.start();
-      await rig.serve.pair();
+      await rig.pair();
       await rig.go(<String>['wifi', 'install', rig.bundle]);
       await rig.go(<String>['wifi', 'uninstall']);
       expect(rig.serve.server.rev, 1);
@@ -105,7 +117,7 @@ void main() {
   group('ping', () {
     test('a device with a recent status: ready', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair(model: 'SM-S936U');
+      final token = await rig.pair(model: 'SM-S936U');
       await rig.serve.postStatus(
           token, phoneStatus(state: DeviceState.launcher, vm: null, rev: 0));
       expect(await rig.go(<String>['wifi', 'ping']), 0);
@@ -115,7 +127,7 @@ void main() {
 
     test('any state counts: the phone is in touch', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.serve.postStatus(
           token, phoneStatus(state: DeviceState.error, vm: null, message: 'x'));
       expect(await rig.go(<String>['wifi', 'ping']), 0);
@@ -123,7 +135,7 @@ void main() {
 
     test('a status 29 seconds old still counts', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.serve.postStatus(token, phoneStatus());
       rig.serve.clock.advance(const Duration(seconds: 29));
       expect(await rig.go(<String>['wifi', 'ping']), 0);
@@ -131,7 +143,7 @@ void main() {
 
     test('a status 31 seconds old does not', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.serve.postStatus(token, phoneStatus());
       rig.serve.clock.advance(const Duration(seconds: 31));
       expect(await rig.go(<String>['wifi', 'ping']), 1);
@@ -140,7 +152,7 @@ void main() {
 
     test('the freshness is configurable', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.serve.postStatus(token, phoneStatus());
       rig.serve.clock.advance(const Duration(seconds: 5));
       expect(
@@ -152,10 +164,10 @@ void main() {
 
     test('one fresh device among stale ones is enough', () async {
       final rig = await WifiRig.start();
-      final old = await rig.serve.pair(model: 'old phone');
+      final old = await rig.pair(model: 'old phone');
       await rig.serve.postStatus(old, phoneStatus());
       rig.serve.clock.advance(const Duration(minutes: 5));
-      final fresh = await rig.serve.pair(model: 'new phone');
+      final fresh = await rig.pair(model: 'new phone');
       await rig.serve.postStatus(fresh, phoneStatus());
       expect(await rig.go(<String>['wifi', 'ping']), 0);
       expect(rig.outText, contains('new phone'));
@@ -163,7 +175,7 @@ void main() {
 
     test('paired but no status yet: not ready, with a hint', () async {
       final rig = await WifiRig.start();
-      await rig.serve.pair();
+      await rig.pair();
       expect(await rig.go(<String>['wifi', 'ping']), 1);
       expect(rig.errText, contains('Perch on your phone'));
     });
@@ -212,7 +224,7 @@ void main() {
 
     test('never prints a token or the secret', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.serve.postStatus(token, phoneStatus());
       await rig.go(<String>['wifi', 'ping']);
       final all = '${rig.outText}${rig.errText}';
@@ -221,10 +233,97 @@ void main() {
     });
   });
 
+  group('ping while the phone waits in a long poll', () {
+    Future<void> hold(WifiRig rig, String token, {int since = 1}) async {
+      unawaited(rig.serve
+          .send(
+              'GET',
+              rig.serve
+                  .main('/v1/session', <String, String>{'since': '$since'}),
+              headers: rig.serve.bearer(token))
+          .then<void>((_) {}, onError: (Object _) {}));
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+    }
+
+    test('a poll held past the freshness still counts', () async {
+      final rig =
+          await WifiRig.start(longPollTimeout: const Duration(seconds: 6));
+      final token = await rig.pair();
+      await rig.serve.postStatus(token, phoneStatus());
+      await rig.serve.publish();
+      await hold(rig, token);
+      rig.serve.clock.advance(const Duration(minutes: 10));
+      expect(await rig.go(<String>['wifi', 'ping']), 0, reason: rig.errText);
+      rig.serve.clock.advance(const Duration(hours: 2));
+      expect(await rig.go(<String>['wifi', 'ping']), 0,
+          reason: 'at any moment');
+    });
+
+    test('lastSeen of a held poll is now', () async {
+      final rig =
+          await WifiRig.start(longPollTimeout: const Duration(seconds: 6));
+      final token = await rig.pair();
+      await rig.serve.publish();
+      await hold(rig, token);
+      rig.serve.clock.advance(const Duration(minutes: 3));
+      final devices = (await rig.serve.send(
+              'GET', rig.serve.control('/control/devices'),
+              headers: rig.serve.secret))
+          .map['devices']! as List;
+      expect(DateTime.parse((devices.single as Map)['lastSeen']! as String),
+          rig.serve.clock.now);
+    });
+
+    test('after the poll ends and nothing new: stale beyond the freshness',
+        () async {
+      final rig =
+          await WifiRig.start(longPollTimeout: const Duration(seconds: 6));
+      final token = await rig.pair();
+      await rig.serve.postStatus(token, phoneStatus());
+      await rig.serve.publish();
+      await hold(rig, token);
+      rig.serve.clock.advance(const Duration(minutes: 10));
+      // A publish ends the poll (the phone gets the manifest).
+      await rig.serve.publish();
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      rig.serve.clock.advance(const Duration(seconds: 29));
+      expect(await rig.go(<String>['wifi', 'ping']), 0);
+      rig.serve.clock.advance(const Duration(seconds: 3));
+      expect(await rig.go(<String>['wifi', 'ping']), 1);
+      expect(rig.errText, contains('Perch on your phone'));
+    });
+
+    test('a poll that timed out (204) ends it too', () async {
+      final rig = await WifiRig.start(
+          longPollTimeout: const Duration(milliseconds: 300));
+      final token = await rig.pair();
+      await rig.serve.postStatus(token, phoneStatus());
+      await rig.serve.publish();
+      await hold(rig, token);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      rig.serve.clock.advance(const Duration(minutes: 5));
+      expect(await rig.go(<String>['wifi', 'ping']), 1);
+    });
+
+    test('only the phone that waits is fresh', () async {
+      final rig =
+          await WifiRig.start(longPollTimeout: const Duration(seconds: 6));
+      final waiting = await rig.pair(model: 'waiting');
+      final gone = await rig.pair(model: 'gone');
+      await rig.serve.postStatus(gone, phoneStatus());
+      await rig.serve.postStatus(waiting, phoneStatus());
+      await rig.serve.publish();
+      await hold(rig, waiting);
+      rig.serve.clock.advance(const Duration(minutes: 10));
+      expect(await rig.go(<String>['wifi', 'ping']), 0);
+      expect(rig.outText, contains('waiting'));
+    });
+  });
+
   group('install', () {
     test('publishes the project and prints the revision', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
           reason: rig.errText);
       expect(rig.outText, contains('rev 1'));
@@ -242,7 +341,7 @@ void main() {
     test('the assets are the bundle without the kernel and the snapshots',
         () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.go(<String>['wifi', 'install', rig.bundle]);
       final manifest = await rig.serve.manifest(token);
       expect(
@@ -254,7 +353,7 @@ void main() {
 
     test('the files are served', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.go(<String>['wifi', 'install', rig.bundle]);
       final kernel = await rig.serve.send(
         'GET',
@@ -266,14 +365,14 @@ void main() {
 
     test('a trailing separator on the path is fine', () async {
       final rig = await WifiRig.start();
-      await rig.serve.pair();
+      await rig.pair();
       expect(await rig.go(<String>['wifi', 'install', '${rig.bundle}/']), 0,
           reason: rig.errText);
     });
 
     test('installing again is the next revision', () async {
       final rig = await WifiRig.start();
-      await rig.serve.pair();
+      await rig.pair();
       await rig.go(<String>['wifi', 'install', rig.bundle]);
       rig.out.clear();
       rig.writeBundle(kernel: 'hello world');
@@ -284,7 +383,7 @@ void main() {
 
     test('a bundle with no assets', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       rig.writeBundle(assets: const <String, String>{});
       expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0);
       expect((await rig.serve.manifest(token)).assets, isEmpty);
@@ -292,7 +391,7 @@ void main() {
 
     test('the project name is the pubspec name', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       File('${rig.projectDir}/pubspec.yaml')
           .writeAsStringSync('# a comment\nname: other_name\n');
       await rig.go(<String>['wifi', 'install', rig.bundle]);
@@ -301,7 +400,7 @@ void main() {
 
     test('without a pubspec it is the directory name', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       File('${rig.projectDir}/pubspec.yaml').deleteSync();
       await rig.go(<String>['wifi', 'install', rig.bundle]);
       expect((await rig.serve.manifest(token)).projectName, 'hello_proj');
@@ -309,7 +408,7 @@ void main() {
 
     test('a different project is a different id', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.go(<String>['wifi', 'install', rig.bundle]);
       final first = (await rig.serve.manifest(token)).projectId;
       final other = Directory('${rig.tmp.path}/work/other_proj')
@@ -323,7 +422,7 @@ void main() {
 
     test('no kernel_blob.bin: exit 1, nothing published', () async {
       final rig = await WifiRig.start();
-      await rig.serve.pair();
+      await rig.pair();
       File('${rig.bundle}/kernel_blob.bin').deleteSync();
       expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 1);
       expect(rig.errText, contains('No kernel_blob.bin found in'));
@@ -332,7 +431,7 @@ void main() {
 
     test('no such directory: the same message', () async {
       final rig = await WifiRig.start();
-      await rig.serve.pair();
+      await rig.pair();
       expect(
           await rig.go(<String>['wifi', 'install', '${rig.tmp.path}/nowhere']),
           1);
@@ -356,7 +455,7 @@ void main() {
 
     test('no Flutter SDK: exit 1, nothing published', () async {
       final rig = await WifiRig.start();
-      await rig.serve.pair();
+      await rig.pair();
       expect(
         await rig.go(
           <String>['wifi', 'install', rig.bundle],
@@ -373,7 +472,7 @@ void main() {
 
       test('exit 1, nothing published, and how to fix it', () async {
         final rig = await WifiRig.start();
-        await rig.serve.pair(shellVersionName: other);
+        await rig.pair(shellVersionName: other);
         expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 1);
         expect(rig.serve.server.rev, 0);
         expect(rig.errText, contains('aaaaaaaaaaaa'));
@@ -386,7 +485,7 @@ void main() {
 
       test('a version name that is not a perch shell is a mismatch', () async {
         final rig = await WifiRig.start();
-        await rig.serve.pair(shellVersionName: '1.0');
+        await rig.pair(shellVersionName: '1.0');
         expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 1);
         expect(rig.errText, contains('1.0'));
         expect(rig.serve.server.rev, 0);
@@ -394,26 +493,86 @@ void main() {
 
       test('a matching phone next to a mismatched one is enough', () async {
         final rig = await WifiRig.start();
-        await rig.serve.pair(model: 'old phone', shellVersionName: other);
-        await rig.serve.pair(model: 'new phone');
+        await rig.pair(model: 'old phone', shellVersionName: other);
+        await rig.pair(model: 'new phone');
         expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
             reason: rig.errText);
         expect(rig.serve.server.rev, 1);
       });
 
-      test('the build key does not matter, only the engine', () async {
+      test('the same engine but another build key is a mismatch too', () async {
         final rig = await WifiRig.start();
-        await rig.serve.pair(
-          shellVersionName: '3.50.0-perch-371f77202a73-tdeadbeef',
+        const stale = '3.50.0-perch-371f77202a73-tdeadbeef';
+        await rig.pair(shellVersionName: stale);
+        expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 1);
+        expect(rig.serve.server.rev, 0, reason: 'nothing is published');
+        // Names the shell on the phone and the one perch would build.
+        expect(rig.errText, contains(stale));
+        expect(rig.errText, contains(buildKey8));
+        expect(rig.errText, contains('perch prepare'));
+        expect(rig.errText, contains('flutter run -d perch'));
+        expect(rig.errText, contains('adb'));
+        expect(rig.errText, isNot(contains('install-shell')));
+      });
+
+      test('the exact shell version name matches', () async {
+        final rig = await WifiRig.start();
+        await rig.pair(shellVersionName: rig.matchingShell);
+        expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
+            reason: rig.errText);
+      });
+
+      test('the Flutter version in the name does not matter, engine and key do',
+          () async {
+        final rig = await WifiRig.start();
+        await rig.pair(
+          shellVersionName: '3.50.0-beta.1-perch-371f77202a73-t$buildKey8',
         );
         expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
             reason: rig.errText);
+      });
+
+      test('an old shell of the old recipe (key of recipe 2) is a mismatch',
+          () async {
+        final rig = await WifiRig.start();
+        await rig.pair(shellVersionName: '3.50.0-perch-371f77202a73-t87e8eefa');
+        expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 1);
+        expect(rig.serve.server.rev, 0);
+      });
+
+      test('a matching phone next to a stale-key one is enough', () async {
+        final rig = await WifiRig.start();
+        await rig.pair(
+            model: 'stale',
+            shellVersionName: '3.50.0-perch-371f77202a73-tdeadbeef');
+        await rig.pair(model: 'fresh');
+        expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
+            reason: rig.errText);
+        expect(rig.serve.server.rev, 1);
+      });
+
+      test('the key follows the project: other plugins, another key', () async {
+        // A project whose manifest adds a permission gets its own generic
+        // shell: a phone with the plain shell no longer matches.
+        final rig = await WifiRig.start();
+        Directory('${rig.projectDir}/android/app/src/main')
+            .createSync(recursive: true);
+        File('${rig.projectDir}/android/app/src/main/AndroidManifest.xml')
+            .writeAsStringSync(
+          '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+          '    <uses-permission android:name="android.permission.CAMERA"/>\n'
+          '    <application android:label="x"/>\n</manifest>\n',
+        );
+        await rig.pair();
+        expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 1);
+        expect(rig.serve.server.rev, 0);
+        expect(rig.errText, contains('perch prepare'));
       });
     });
 
     test('never prints a token or the secret', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       await rig.go(<String>['wifi', 'install', rig.bundle]);
       final all = '${rig.outText}${rig.errText}';
       expect(all, isNot(contains(token)));
@@ -427,7 +586,7 @@ void main() {
 
     Future<(WifiRig, String)> installed() async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
           reason: rig.errText);
       rig.out.clear();
@@ -579,7 +738,7 @@ void main() {
 
     test('nothing published yet: exit 1, run install first', () async {
       final rig = await WifiRig.start();
-      await rig.serve.pair();
+      await rig.pair();
       expect(await rig.go(<String>['wifi', 'run']), 1);
       expect(rig.errText, contains('perch wifi install'));
     });
@@ -615,7 +774,7 @@ void main() {
 
     test('the install-run sequence of the Flutter tool', () async {
       final rig = await WifiRig.start();
-      final token = await rig.serve.pair();
+      final token = await rig.pair();
       // uninstall, install, run: what `flutter run -d perch-wifi` does.
       expect(await rig.go(<String>['wifi', 'uninstall']), 0);
       expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0);

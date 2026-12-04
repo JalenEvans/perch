@@ -38,6 +38,19 @@ import 'support/shell_rig.dart';
 /// is the project's own app, is built from a copy whose manifest is not
 /// touched by it.
 ///
+/// ACCESS_NETWORK_STATE (device acceptance: without it the shell's
+/// `registerDefaultNetworkCallback` threw a SecurityException): a sibling
+/// `String patchNetworkStatePermission(String manifest)` (same file, exported
+/// like `patchLauncherIntent`) adds
+/// `<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>`
+/// as a direct child of `<manifest>` (before `<application>`); nothing else
+/// changes; idempotent; not added again when the manifest (outside comments)
+/// already has it, including a project manifest merged in before; a manifest
+/// with no `<manifest>` element throws `PatchException` with patch `permission`.
+/// `perch shell build` applies it to the GENERIC shell after the launcher
+/// patch; the project shell is untouched. The checked-in shell manifest
+/// (apps/perch_shell/android/app/src/main/AndroidManifest.xml) has it once.
+///
 /// Note for the implementer: the generic shell's output changes, so the
 /// recipe version behind `kShellRecipeVersion` should be bumped, or shells
 /// built before this change are reused without the deep link (the tests do
@@ -90,6 +103,18 @@ void expectOnlyAdditions(String before, String after,
     at = found + 1;
   }
 }
+
+const String netState = 'android.permission.ACCESS_NETWORK_STATE';
+
+List<XmlElement> netPermissions(String manifest) => XmlDocument.parse(manifest)
+    .rootElement
+    .findElements('uses-permission')
+    .where((e) => e.getAttribute('android:name') == netState)
+    .toList();
+
+Matcher get permissionError => throwsA(
+      isA<PatchException>().having((e) => e.patch, 'patch', 'permission'),
+    );
 
 const String minimal = '<manifest>\n'
     '  <application android:label="x">\n'
@@ -481,6 +506,188 @@ void main() {
         projectDir: project.path,
       );
       expect(file.readAsBytesSync(), before);
+    });
+  });
+
+  group('patchNetworkStatePermission', () {
+    for (final sdk in sdks) {
+      group('real ${sdk.version} template', () {
+        late String after;
+        setUp(() => after = patchNetworkStatePermission(sdk.manifest));
+
+        test('adds the permission once, as a child of manifest', () {
+          expect(netPermissions(after), hasLength(1));
+          expect(
+              after.indexOf(netState), lessThan(after.indexOf('<application')));
+        });
+
+        test('nothing else changes', () {
+          expectOnlyAdditions(sdk.manifest, after);
+          expect(after.split('\n').length,
+              greaterThan(sdk.manifest.split('\n').length));
+          XmlDocument.parse(after);
+        });
+
+        test('is idempotent', () {
+          expect(patchNetworkStatePermission(after), after);
+        });
+
+        test('commutes with the other two patches', () {
+          final a = patchNetworkStatePermission(
+              patchLauncherIntent(patchManifestLabel(sdk.manifest)));
+          final b = patchLauncherIntent(
+              patchNetworkStatePermission(patchManifestLabel(sdk.manifest)));
+          expect(netPermissions(a), hasLength(1));
+          expect(netPermissions(b), hasLength(1));
+          expect(perchFilters(a), hasLength(1));
+          expect(perchFilters(b), hasLength(1));
+        });
+      });
+    }
+
+    test('not added when already there', () {
+      final has = minimal.replaceFirst('<application',
+          '<uses-permission android:name="$netState"/>\n  <application');
+      expect(patchNetworkStatePermission(has), has);
+    });
+
+    test('the same permission with other attributes counts as there', () {
+      final has = minimal.replaceFirst('<application',
+          '<uses-permission android:maxSdkVersion="33" android:name="$netState"/>\n  <application');
+      expect(netPermissions(patchNetworkStatePermission(has)), hasLength(1));
+    });
+
+    test('other permissions are kept and do not count', () {
+      final other = minimal.replaceFirst('<application',
+          '<uses-permission android:name="android.permission.INTERNET"/>\n  <application');
+      final patched = patchNetworkStatePermission(other);
+      expect(netPermissions(patched), hasLength(1));
+      expect(patched, contains('android.permission.INTERNET'));
+    });
+
+    test('a similar name (ACCESS_NETWORK_STATE_X) does not count', () {
+      final fake = minimal.replaceFirst('<application',
+          '<uses-permission android:name="${netState}_X"/>\n  <application');
+      expect(netPermissions(patchNetworkStatePermission(fake)), hasLength(1));
+    });
+
+    test('a commented-out permission does not count', () {
+      final commented = minimal.replaceFirst('<application',
+          '<!-- <uses-permission android:name="$netState"/> -->\n  <application');
+      final patched = patchNetworkStatePermission(commented);
+      expect(netPermissions(patched), hasLength(1));
+      expect(patched,
+          contains('<!-- <uses-permission android:name="$netState"/> -->'));
+    });
+
+    test('a manifest with the root on one line and CRLF', () {
+      final crlf = minimal.replaceAll('\n', '\r\n');
+      final patched = patchNetworkStatePermission(crlf);
+      expect(netPermissions(patched), hasLength(1));
+      expect(patchNetworkStatePermission(patched), patched);
+    });
+
+    test('no manifest element is refused', () {
+      for (final bad in <String>['', '<application/>', 'text']) {
+        expect(() => patchNetworkStatePermission(bad), permissionError);
+      }
+    });
+  });
+
+  group('ACCESS_NETWORK_STATE in the generic shell build', () {
+    for (final sdk in buildSdks) {
+      test('SDK ${sdk.version}: the generated manifest has it once', () async {
+        final rig = await ShellRig.create(sdk: sdk);
+        expect(await rig.go(<String>['shell', 'build']), 0,
+            reason: rig.err.toString());
+        final manifest = rig.atBuild[rig.manifestPath]!;
+        expect(netPermissions(manifest), hasLength(1));
+        expect(perchFilters(manifest), hasLength(1));
+        expect(manifest, contains('android:label="Perch"'));
+      });
+    }
+
+    test('a project that has the permission too: still once', () async {
+      final rig = await ShellRig.create();
+      final project = makeProject(
+        const ProjectSpec(
+          manifestExtras: '<uses-permission android:name="$netState"/>\n    ',
+        ),
+      );
+      rig.buildKey = shellBuildKey(
+        shellTemplate,
+        manifestAdditions: manifestAdditions(
+          File('${project.path}/android/app/src/main/AndroidManifest.xml')
+              .readAsStringSync(),
+        ),
+      );
+      expect(
+        await rig.goProject(<String>['shell', 'build', '--shell', 'generic'],
+            projectDir: project.path),
+        0,
+        reason: rig.err.toString(),
+      );
+      expect(netPermissions(rig.atBuild[rig.manifestPath]!), hasLength(1));
+    });
+
+    test('a project with another permission gets both', () async {
+      final rig = await ShellRig.create();
+      final project = makeProject(
+        const ProjectSpec(
+          manifestExtras:
+              '<uses-permission android:name="android.permission.CAMERA"/>\n    ',
+        ),
+      );
+      rig.buildKey = shellBuildKey(
+        shellTemplate,
+        manifestAdditions: manifestAdditions(
+          File('${project.path}/android/app/src/main/AndroidManifest.xml')
+              .readAsStringSync(),
+        ),
+      );
+      await rig.goProject(<String>['shell', 'build', '--shell', 'generic'],
+          projectDir: project.path);
+      final manifest = rig.atBuild[rig.manifestPath]!;
+      expect(netPermissions(manifest), hasLength(1));
+      expect(manifest, contains('android.permission.CAMERA'));
+    });
+
+    test('the project shell does not get it', () async {
+      final rig = await ShellRig.create();
+      final project = makeProject(const ProjectSpec(helper: true));
+      String? built;
+      rig.onProjectBuild = (cwd) => built = File(
+            '$cwd/android/app/src/main/AndroidManifest.xml',
+          ).readAsStringSync();
+      expect(
+        await rig.goProject(<String>['shell', 'build', '--shell', 'project'],
+            projectDir: project.path),
+        0,
+        reason: rig.err.toString(),
+      );
+      expect(built, isNot(contains(netState)));
+    });
+  });
+
+  group('the checked-in shell manifest', () {
+    const path =
+        '../../apps/perch_shell/android/app/src/main/AndroidManifest.xml';
+
+    test('has ACCESS_NETWORK_STATE once', () {
+      final text = File(path).readAsStringSync();
+      expect(netPermissions(text), hasLength(1));
+    });
+
+    test('is the launcher: singleTask and the perch deep link', () {
+      final text = File(path).readAsStringSync();
+      expect(perchFilters(text), hasLength(1));
+      expect(activityOf(text).getAttribute('android:launchMode'), 'singleTask');
+    });
+
+    test('both patches leave it as it is', () {
+      final text = File(path).readAsStringSync();
+      expect(patchNetworkStatePermission(text), text);
+      expect(patchLauncherIntent(text), text);
     });
   });
 }

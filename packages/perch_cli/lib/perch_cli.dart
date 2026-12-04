@@ -104,6 +104,7 @@ export 'src/patch.dart'
         patchApplicationId,
         patchLauncherIntent,
         patchManifestLabel,
+        patchNetworkStatePermission,
         patchMinSdk,
         patchNamespace,
         setGradleJavaHome;

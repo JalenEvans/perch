@@ -16,7 +16,7 @@ class PatchException implements Exception {
   const PatchException(this.patch, this.message);
 
   /// Which patch failed: `applicationId`, `namespace`, `minSdk`, `label`,
-  /// `launcher` or `javaHome`.
+  /// `launcher`, `permission` or `javaHome`.
   final String patch;
 
   /// A human-readable description of the problem.
@@ -274,6 +274,63 @@ String _deepLinkFilter(String indent, String nl) => <String>[
       '$indent    <data android:scheme="perch" android:host="connect"/>',
       '$indent</intent-filter>',
     ].join(nl);
+
+const String _networkState = 'android.permission.ACCESS_NETWORK_STATE';
+
+final RegExp _manifestTag = RegExp(r'<manifest(?=[\s>/])');
+
+final RegExp _networkStatePermission = RegExp(
+  '<uses-permission\\b[^>]*android:name[ \\t]*=[ \\t]*'
+  '("${RegExp.escape(_networkState)}"|\'${RegExp.escape(_networkState)}\')',
+);
+
+/// Adds `<uses-permission android:name="android.permission.ACCESS_NETWORK_
+/// STATE"/>` to the manifest (before `<application>`, on a line of its own),
+/// unless the manifest already has it outside comments. The shell follows
+/// the network with `ConnectivityManager`, which needs it. Everything else
+/// is left as it was; patching twice is patching once.
+///
+/// Throws [PatchException] (`permission`) if there is no `<manifest>`.
+String patchNetworkStatePermission(String manifest) {
+  final comments = _comment.allMatches(manifest).toList();
+  bool inComment(int index) =>
+      comments.any((c) => index >= c.start && index < c.end);
+  Match? first(RegExp pattern, [int start = 0]) {
+    for (final m in pattern.allMatches(manifest, start)) {
+      if (!inComment(m.start)) return m;
+    }
+    return null;
+  }
+
+  final root = first(_manifestTag);
+  if (root == null) {
+    throw const PatchException('permission', 'no <manifest> element found');
+  }
+  if (first(_networkStatePermission) != null) return manifest;
+
+  final nl = manifest.contains('\r\n') ? '\r\n' : '\n';
+  const element = '<uses-permission android:name="$_networkState"/>';
+  final application = first(_applicationTag, root.end);
+  if (application != null) {
+    final indent = _indentOf(manifest, application.start);
+    final lineStart = application.start - indent.length;
+    final ownLine = lineStart == 0 || manifest[lineStart - 1] == '\n';
+    if (ownLine) {
+      // A line of its own, just above <application>, at its indentation.
+      return '${manifest.substring(0, lineStart)}$indent$element$nl'
+          '${manifest.substring(lineStart)}';
+    }
+    return '${manifest.substring(0, application.start)}$element'
+        '${manifest.substring(application.start)}';
+  }
+  // No <application>: right after the <manifest> start tag.
+  final tagEnd = manifest.indexOf('>', root.end);
+  if (tagEnd == -1 || manifest[tagEnd - 1] == '/') {
+    throw const PatchException('permission', 'the <manifest> element is empty');
+  }
+  return '${manifest.substring(0, tagEnd + 1)}$nl    $element'
+      '${manifest.substring(tagEnd + 1)}';
+}
 
 // The key and separator of an active `org.gradle.jvmargs` line.
 final RegExp _jvmArgsKey = RegExp(

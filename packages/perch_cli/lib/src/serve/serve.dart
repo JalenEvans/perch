@@ -299,6 +299,12 @@ class _Device {
   DateTime lastSeen;
   DeviceStatus? status;
 
+  /// Session long polls of this device the server is holding right now.
+  int heldPolls = 0;
+
+  /// When the device was last in touch: now while a poll of it is held.
+  DateTime seenAt(DateTime now) => heldPolls > 0 ? now : lastSeen;
+
   /// Orders statuses by arrival (the clock may not move between two).
   int statusSeq = 0;
 
@@ -395,7 +401,7 @@ class PerchServer {
         PairedDevice(
           info: device.info,
           status: device.status,
-          lastSeen: device.lastSeen,
+          lastSeen: device.seenAt(_config.clock()),
         ),
     ]);
   }
@@ -505,7 +511,7 @@ class PerchServer {
       device.lastSeen = _config.clock();
       if (path == '/v1/session') {
         if (!_method(request, 'GET')) return;
-        return _sessionRequest(request);
+        return _sessionRequest(request, device);
       }
       if (path == '/v1/status') {
         if (!_method(request, 'POST')) return;
@@ -666,11 +672,21 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
     await _send(request, utf8.encode(page));
   }
 
-  Future<void> _sessionRequest(HttpRequest request) async {
+  Future<void> _sessionRequest(HttpRequest request, _Device device) async {
     final since = _sinceParameter(request, required: false);
     if (since == null) return;
     bool ready() => _session != null && _rev != since;
-    if (!ready()) await _waitFor(ready, () => _published.next);
+    if (!ready()) {
+      // A phone parked in this poll is in touch the whole time: it counts as
+      // seen now while held, and as seen when the poll ends.
+      device.heldPolls++;
+      try {
+        await _waitFor(ready, () => _published.next);
+      } finally {
+        device.heldPolls--;
+        device.lastSeen = _config.clock();
+      }
+    }
     final session = _session;
     if (session == null || _rev == since || _closed) {
       return _empty(request, HttpStatus.noContent);
@@ -878,7 +894,8 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
               <String, Object?>{
                 ...device.infoJson,
                 'status': device.status?.toJson(),
-                'lastSeen': device.lastSeen.toUtc().toIso8601String(),
+                'lastSeen':
+                    device.seenAt(_config.clock()).toUtc().toIso8601String(),
               },
           ],
         },

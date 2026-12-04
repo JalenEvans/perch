@@ -55,7 +55,9 @@ String shellTemplateHash(Map<String, String> files) {
 ///
 /// 2: the generic shell's MainActivity is `singleTask` and opens
 /// `perch://connect` links (`patchLauncherIntent`).
-const int kShellRecipeVersion = 2;
+/// 3: the generic shell asks for ACCESS_NETWORK_STATE
+/// (`patchNetworkStatePermission`).
+const int kShellRecipeVersion = 3;
 
 /// The 8-hex-digit key of a shell build: [shellTemplateHash] of the template
 /// [files] plus a synthetic `__recipe__` -> [kShellRecipeVersion] entry, and,

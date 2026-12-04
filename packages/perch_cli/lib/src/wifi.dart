@@ -11,7 +11,7 @@ import 'plugins.dart' show projectId;
 import 'protocol/protocol.dart';
 import 'serve/control_client.dart';
 import 'serve/serve.dart';
-import 'shell_build.dart' show ShellHost, resolveFlutterSdk;
+import 'shell_build.dart' show ShellHost, planGenericShell, resolveFlutterSdk;
 import 'shell_version.dart';
 
 /// The files of a built bundle that are not published: the kernel goes as
@@ -181,15 +181,24 @@ Future<int> _install(
   final sdk = await resolveFlutterSdk(host);
   if (sdk == null) return exitProblem;
   final engine = sdk.engineRev12;
-  final matching = devices.where(
-    (d) => parseShellBuildId(d.shellVersionName)?.engineRev12 == engine,
-  );
+  final project = Directory(host.projectDir).absolute.path;
+  // The generic shell perch would build for this project (the adb flow's
+  // plan): a phone runs the project only with that engine AND that key
+  // (template, recipe, native plugins, manifest additions).
+  final plan = planGenericShell(host, sdk, projectDir: project);
+  if (plan == null) return exitProblem;
+  final wanted = '${sdk.version}-perch-$engine-t${plan.key}';
+  final matching = devices.where((d) {
+    final id = parseShellBuildId(d.shellVersionName);
+    return id != null &&
+        id.engineRev12 == engine &&
+        id.templateHash == plan.key;
+  });
   if (matching.isEmpty) {
-    err.writeln(_mismatch(devices, engine));
+    err.writeln(_mismatch(devices, wanted));
     return exitProblem;
   }
 
-  final project = Directory(host.projectDir).absolute.path;
   final name = _projectName(project);
   final staging = await Directory.systemTemp.createTemp('perch_wifi_');
   try {
@@ -217,15 +226,15 @@ Future<int> _install(
   }
 }
 
-String _mismatch(List<ControlDevice> devices, String engine) {
+String _mismatch(List<ControlDevice> devices, String wanted) {
   final described = devices.map((d) {
     final id = parseShellBuildId(d.shellVersionName);
     return id == null
-        ? '${d.model} (shell ${d.shellVersionName}, not a Perch shell build)'
-        : '${d.model} (shell for engine ${id.engineRev12})';
-  }).join(', ');
-  return 'No paired phone has a Perch shell for this project\'s Flutter '
-      'engine $engine: $described. Install the matching shell once over adb '
+        ? '${d.model} has ${d.shellVersionName} (not a Perch shell build)'
+        : '${d.model} has ${d.shellVersionName}';
+  }).join('; ');
+  return 'No paired phone has the Perch shell this project needs '
+      '($wanted): $described. Install the matching shell once over adb '
       '(USB or adb wireless debugging): run `perch prepare`, then '
       '`flutter run -d perch`. Then open Perch on the phone again.';
 }

@@ -33,8 +33,9 @@ String shellManifestAfterLabel(ShellRig rig) => patchManifestLabel(
           .replaceAll('{{projectName}}', 'perch_shell'),
     );
 
-String shellManifestAfterPatch(ShellRig rig) =>
-    patchLauncherIntent(shellManifestAfterLabel(rig));
+String shellManifestAfterPatch(ShellRig rig) => patchNetworkStatePermission(
+      patchLauncherIntent(shellManifestAfterLabel(rig)),
+    );
 
 List<PinnedPlugin> pinnedFor(Directory project) {
   final plugins = File('${project.path}/.flutter-plugins-dependencies');
@@ -329,10 +330,12 @@ void main() {
       expect(rig.builds.any((c) => c.arguments.first == 'pub'), isFalse);
       expect(
         rig.atBuild[rig.manifestPath],
-        patchLauncherIntent(
-          mergeProjectManifest(
-            shellManifest: shellManifestAfterLabel(rig),
-            projectManifest: projectManifestOf(project),
+        patchNetworkStatePermission(
+          patchLauncherIntent(
+            mergeProjectManifest(
+              shellManifest: shellManifestAfterLabel(rig),
+              projectManifest: projectManifestOf(project),
+            ),
           ),
         ),
       );
