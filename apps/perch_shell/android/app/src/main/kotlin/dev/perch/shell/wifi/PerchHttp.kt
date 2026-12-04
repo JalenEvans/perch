@@ -1,0 +1,202 @@
+package dev.perch.shell.wifi
+
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+/** An HTTP response; header names are lower case, repeated ones joined by `,`. */
+class HttpResponse(val status: Int, val headers: Map<String, String>, val body: ByteArray) {
+    /** The body as UTF-8. */
+    val text: String get() = String(body, Charsets.UTF_8)
+
+    override fun toString(): String = "HttpResponse($status, ${body.size} bytes)"
+}
+
+/**
+ * A minimal HTTP/1.1 client over a plain socket, one request per connection
+ * (`Connection: close`). Android blocks cleartext for its own HTTP clients,
+ * and `perch serve` is plain HTTP on the LAN.
+ *
+ * Blocking: run it off the main thread. Any status is a result (redirects
+ * are not followed); failures are [IOException]s.
+ */
+class PerchHttp(
+    val host: String,
+    val port: Int,
+    private val token: String? = null,
+    private val connectTimeoutMs: Int = 5_000,
+    private val readTimeoutMs: Int = 30_000,
+) {
+    /** `GET [path]`; [readTimeoutMs] replaces the default for this call. */
+    fun get(path: String, readTimeoutMs: Int? = null): HttpResponse =
+        exchange("GET", path, null, readTimeoutMs) { _, input, status, headers ->
+            HttpResponse(status, headers, readBody(input, status, headers))
+        }
+
+    /** `POST [path]` with a JSON body. */
+    fun postJson(path: String, json: String, readTimeoutMs: Int? = null): HttpResponse =
+        exchange("POST", path, json.toByteArray(Charsets.UTF_8), readTimeoutMs) { _, input, status, headers ->
+            HttpResponse(status, headers, readBody(input, status, headers))
+        }
+
+    /**
+     * `GET [path]`, a 200's body streamed into [target] (parent directories
+     * created) and an empty body returned. Any other status leaves [target]
+     * alone and returns its (small) body. A failure half-way leaves [target]
+     * as it was and no temporary file.
+     */
+    fun download(path: String, target: File): HttpResponse =
+        exchange("GET", path, null, null) { _, input, status, headers ->
+            if (status != 200) {
+                return@exchange HttpResponse(status, headers, readBody(input, status, headers))
+            }
+            val parent = target.absoluteFile.parentFile
+            parent.mkdirs()
+            val temp = File(parent, ".${target.name}.part-${System.nanoTime()}")
+            try {
+                FileOutputStream(temp).use { out -> copyBody(input, status, headers, out) }
+                Files.move(
+                    temp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } finally {
+                temp.delete()
+            }
+            HttpResponse(status, headers, ByteArray(0))
+        }
+
+    private fun <T> exchange(
+        method: String,
+        path: String,
+        body: ByteArray?,
+        timeoutMs: Int?,
+        read: (Socket, InputStream, Int, Map<String, String>) -> T,
+    ): T {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+            socket.soTimeout = timeoutMs ?: readTimeoutMs
+            val out = BufferedOutputStream(socket.getOutputStream())
+            val head = StringBuilder()
+                .append("$method $path HTTP/1.1\r\n")
+                .append("Host: $host:$port\r\n")
+                .append("Connection: close\r\n")
+            if (token != null) head.append("Authorization: Bearer $token\r\n")
+            if (body != null) {
+                head.append("Content-Type: application/json; charset=utf-8\r\n")
+                head.append("Content-Length: ${body.size}\r\n")
+            }
+            head.append("\r\n")
+            out.write(head.toString().toByteArray(Charsets.UTF_8))
+            if (body != null) out.write(body)
+            out.flush()
+
+            val input = BufferedInputStream(socket.getInputStream())
+            val statusLine = readLine(input)
+                ?: throw IOException("The server closed the connection without an answer")
+            val match = statusPattern.matchEntire(statusLine)
+                ?: throw IOException("Malformed HTTP status line")
+            val status = match.groupValues[1].toInt()
+            val headers = LinkedHashMap<String, String>()
+            while (true) {
+                val line = readLine(input)
+                    ?: throw IOException("The connection closed in the middle of the headers")
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon <= 0) throw IOException("Malformed HTTP header line")
+                val name = line.substring(0, colon).trim().lowercase()
+                val value = line.substring(colon + 1).trim()
+                headers[name] = headers[name]?.let { "$it,$value" } ?: value
+            }
+            return read(socket, input, status, headers)
+        }
+    }
+
+    private fun readBody(input: InputStream, status: Int, headers: Map<String, String>): ByteArray {
+        val out = ByteArrayOutputStream()
+        copyBody(input, status, headers, out)
+        return out.toByteArray()
+    }
+
+    /** Copies the body, framed by the status and headers, to [out]. */
+    private fun copyBody(input: InputStream, status: Int, headers: Map<String, String>, out: OutputStream) {
+        if (status in 100..199 || status == 204 || status == 304) return
+        val buffer = ByteArray(64 * 1024)
+        val encoding = headers["transfer-encoding"]?.lowercase()
+        if (encoding != null && "chunked" in encoding) {
+            while (true) {
+                val sizeLine = readLine(input) ?: throw IOException("The chunked body ended early")
+                val size = sizeLine.substringBefore(';').trim().toLongOrNull(16)
+                    ?: throw IOException("Malformed chunk size")
+                if (size < 0) throw IOException("Malformed chunk size")
+                if (size == 0L) {
+                    // Trailers, up to the empty line (or the end).
+                    while (true) {
+                        val trailer = readLine(input) ?: break
+                        if (trailer.isEmpty()) break
+                    }
+                    return
+                }
+                copyExactly(input, out, size, buffer)
+                if (readLine(input) == null) throw IOException("The chunked body ended early")
+            }
+        }
+        val length = headers["content-length"]
+        if (length != null) {
+            val size = length.trim().toLongOrNull()
+            if (size == null || size < 0) throw IOException("Malformed Content-Length")
+            copyExactly(input, out, size, buffer)
+            return
+        }
+        // Neither: the body ends when the server closes.
+        while (true) {
+            val n = input.read(buffer)
+            if (n == -1) return
+            out.write(buffer, 0, n)
+        }
+    }
+
+    private fun copyExactly(input: InputStream, out: OutputStream, size: Long, buffer: ByteArray) {
+        var left = size
+        while (left > 0) {
+            val n = input.read(buffer, 0, minOf(buffer.size.toLong(), left).toInt())
+            if (n == -1) throw IOException("The body is shorter than promised")
+            out.write(buffer, 0, n)
+            left -= n
+        }
+    }
+
+    /** One line without its CR LF; null at the end of the stream before any byte. */
+    private fun readLine(input: InputStream): String? {
+        val line = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (line.size() == 0) null else line.toString(Charsets.UTF_8.name())
+            }
+            if (b == '\n'.code) {
+                val bytes = line.toByteArray()
+                val end = if (bytes.isNotEmpty() && bytes.last() == '\r'.code.toByte()) bytes.size - 1 else bytes.size
+                return String(bytes, 0, end, Charsets.UTF_8)
+            }
+            line.write(b)
+            if (line.size() > 64 * 1024) throw IOException("An HTTP line is too long")
+        }
+    }
+
+    override fun toString(): String = "PerchHttp($host:$port)"
+
+    private companion object {
+        val statusPattern = Regex("^HTTP/1\\.[01] ([0-9]{3})(?: .*)?$")
+    }
+}
