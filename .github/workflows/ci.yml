@@ -187,3 +187,64 @@ jobs:
       - name: perch prepare --shell generic
         working-directory: examples/hello
         run: '"$PERCH_BIN" prepare --shell generic'
+
+  # The release jobs below need no Flutter, only Dart.
+  release-consistency:
+    name: release consistency
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - run: cd tool && dart pub get
+
+      # Versions, changelog, LICENSE copies. (The tag is checked at release.)
+      - run: dart run tool/release_check.dart
+
+  publish-dry-run:
+    name: pub publish --dry-run
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      # Exit code 65 (a warning) fails the job.
+      - name: dart pub publish --dry-run
+        working-directory: packages/perch_cli
+        run: |
+          dart pub get
+          dart pub publish --dry-run
+
+  compile:
+    name: compile (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, name: macos-arm64}
+          - {os: macos-15-intel, name: macos-x64}
+          - {os: ubuntu-22.04, name: linux-x64}
+          - {os: ubuntu-24.04-arm, name: linux-arm64}
+          - {os: windows-latest, name: windows-x64}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      # AOT-compile only (nothing is uploaded), to catch problems early.
+      - name: dart compile exe
+        run: |
+          (cd packages/perch_cli && dart pub get)
+          dart compile exe packages/perch_cli/bin/perch.dart -o "$RUNNER_TEMP/perch-compile-check"

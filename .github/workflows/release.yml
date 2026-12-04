@@ -1,0 +1,201 @@
+name: Release
+
+# Pushing a tag v<version> builds the five perch archives, smoke-tests each on
+# its own runner, and creates a DRAFT GitHub release with the archives and
+# SHA256SUMS. Publish the draft by hand. Re-run for an existing tag with
+# workflow_dispatch.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, for example v0.1.0
+        required: true
+        type: string
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    name: verify the tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - run: cd tool && dart pub get
+
+      - name: Release consistency (tag, versions, changelog)
+        run: dart run tool/release_check.dart --tag "$TAG"
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: macos-latest, name: macos-arm64}
+          - {os: macos-15-intel, name: macos-x64}
+          - {os: ubuntu-22.04, name: linux-x64}
+          - {os: ubuntu-24.04-arm, name: linux-arm64}
+          - {os: windows-latest, name: windows-x64}
+    env:
+      NAME: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - name: Compile perch
+        run: |
+          V="${TAG#v}"
+          stage="$RUNNER_TEMP/stage/perch-$V-$NAME"
+          mkdir -p "$stage"
+          exe="$stage/perch"
+          if [ "$RUNNER_OS" = Windows ]; then
+            exe="$exe.exe"
+          fi
+          (cd packages/perch_cli && dart pub get)
+          dart compile exe packages/perch_cli/bin/perch.dart -o "$exe"
+          {
+            echo "V=$V"
+            echo "EXE=$exe"
+          } >> "$GITHUB_ENV"
+
+      # Smoke on the runner that built it.
+      - name: perch --version is the tag's version
+        run: |
+          out="$("$EXE" --version)"
+          echo "$out"
+          if [ "$out" != "perch $V" ]; then
+            echo "::error::expected 'perch $V', got '$out'"
+            exit 1
+          fi
+
+      - name: perch --help
+        run: '"$EXE" --help'
+
+      - name: perch setup --print
+        run: '"$EXE" setup --print'
+
+      # No devices on a runner, so exit 1 is fine; anything else is a crash.
+      - name: perch doctor (must not crash)
+        run: |
+          set +e
+          "$EXE" doctor
+          code=$?
+          set -e
+          echo "perch doctor exited $code"
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+            echo "::error::perch doctor crashed (exit $code)"
+            exit 1
+          fi
+
+      # tar keeps the executable bit.
+      - name: Archive (tar.gz)
+        if: runner.os != 'Windows'
+        run: |
+          asset="perch-$V-$NAME.tar.gz"
+          tar -czf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/stage" "perch-$V-$NAME"
+          echo "ASSET=$RUNNER_TEMP/$asset" >> "$GITHUB_ENV"
+
+      - name: Archive (zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $asset = "$env:RUNNER_TEMP\perch-${env:V}-${env:NAME}.zip"
+          Compress-Archive -Path "$env:RUNNER_TEMP\stage\perch-${env:V}-${env:NAME}" -DestinationPath $asset
+          "ASSET=$asset" >> $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.name }}
+          path: ${{ env.ASSET }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: draft release
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - run: cd tool && dart pub get
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: asset-*
+          merge-multiple: true
+          path: dist
+
+      - name: Checksums
+        run: |
+          V="${TAG#v}"
+          ls -l dist
+          # The five archives, in the format the tool pins; then check them.
+          (cd dist && sha256sum perch-*) > "$RUNNER_TEMP/sums.txt"
+          dart run tool/release_assets.dart checksums "$V" < "$RUNNER_TEMP/sums.txt" > dist/SHA256SUMS
+          cat dist/SHA256SUMS
+          (cd dist && sha256sum -c SHA256SUMS)
+
+      - name: Release notes
+        run: |
+          V="${TAG#v}"
+          dart run tool/release_assets.dart notes "$V" > notes.md
+          cat notes.md
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=()
+          if [[ "$TAG" == *-* ]]; then
+            pre=(--prerelease)
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # A re-run: replace the assets and the notes, keep it a draft.
+            gh release upload "$TAG" dist/* --clobber
+            gh release edit "$TAG" --notes-file notes.md "${pre[@]}"
+          else
+            gh release create "$TAG" dist/* \
+              --draft --verify-tag \
+              --title "perch ${TAG#v}" \
+              --notes-file notes.md \
+              "${pre[@]}"
+          fi
