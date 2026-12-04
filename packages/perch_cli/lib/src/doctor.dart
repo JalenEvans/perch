@@ -404,8 +404,8 @@ Future<_AdbRun> _adb(_TryRun run, String adb) async {
 
 /// The passing adb check [check] of perch's [adb] (whose `adb version` said
 /// [info]), compared with the adb of the PATH (`which adb`, `where adb` on
-/// Windows; its first line). Two adb versions restart each other's server
-/// and drop wireless connections.
+/// Windows; its first line). Two adb versions can restart each other's
+/// server and drop wireless connections.
 ///
 /// - The same binary, once [resolveLinks] has followed any symbolic links
 ///   (`\` and `/` alike, a drive letter's case ignored, the whole path's
@@ -448,8 +448,8 @@ Future<DoctorCheck> _compareWithPathAdb(
       windows ? samePath(a.toLowerCase(), b.toLowerCase()) : samePath(a, b);
   if (same) return check;
 
-  const consequence = "two adb versions restart each other's server and drop "
-      'wireless connections';
+  const consequence = "two adb versions can restart each other's server and "
+      'drop wireless connections';
   final hint = 'Use one adb everywhere: put ${_directoryOf(adb)} first on '
       'your PATH, or remove the other adb ($onPath).';
   final differs =

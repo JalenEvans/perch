@@ -21,7 +21,7 @@ import 'support/platform.dart';
 ///     the same version (`... is a different binary with the same version
 ///     (<v>) ...`); no hint;
 ///   - different versions: WARN, the detail naming both paths AND both
-///     versions, still saying `two adb versions restart each other's server
+///     versions, still saying `two adb versions can restart each other's server
 ///     and drop wireless connections`; a hint;
 ///   - the PATH adb's version cannot be read (it fails, throws, prints
 ///     something else, or does not answer within `doctorTimeout`): the WARN of
@@ -284,7 +284,7 @@ void main() {
       expect(
         line,
         contains(
-          "two adb versions restart each other's server and drop wireless "
+          "two adb versions can restart each other's server and drop wireless "
           'connections',
         ),
       );

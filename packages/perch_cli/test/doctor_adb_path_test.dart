@@ -4,14 +4,14 @@ import 'package:test/test.dart';
 
 import 'doctor_test.dart' show Report, doctor;
 
-/// Two adb binaries on one machine restart each other's server and drop
+/// Two adb binaries on one machine can restart each other's server and drop
 /// wireless connections. `perch doctor`'s adb line therefore compares the adb
 /// perch uses (the resolved one, see adb_resolve_test.dart) with the one the
 /// PATH gives (`which adb`, `where adb` on Windows; the first line of its
 /// output):
 ///
 /// - different binaries: WARN, with the detail `adb on PATH (<x>) differs from
-///   the one perch uses (<y>); two adb versions restart each other's server
+///   the one perch uses (<y>); two adb versions can restart each other's server
 ///   and drop wireless connections` and a fix hint; the exit code stays 0;
 /// - the same binary (`\` and `/` alike, the case of a drive letter ignored;
 ///   on Windows the whole path is compared ignoring case), or no adb on the
@@ -67,7 +67,7 @@ void main() {
       expect(
         r.line('adb'),
         contains(
-          "two adb versions restart each other's server and drop wireless "
+          "two adb versions can restart each other's server and drop wireless "
           'connections',
         ),
       );

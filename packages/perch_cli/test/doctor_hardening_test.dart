@@ -128,9 +128,14 @@ void main() {
     });
 
     test('the whole run takes less than twice the timeout', () async {
+      // One flutter timeout, not two stacked: a stacked pair would take 2 x
+      // the timeout or more. The timeout is long so that a loaded machine's
+      // scheduling noise (tens of milliseconds) is far below the margin;
+      // 'only one flutter call is made' above is the exact check.
+      const slow = Duration(seconds: 2);
       final watch = Stopwatch()..start();
-      await doctor(doctorTimeout: timeout, hang: isFlutter);
-      expect(watch.elapsed, lessThan(timeout * 2));
+      await doctor(doctorTimeout: slow, hang: isFlutter);
+      expect(watch.elapsed, lessThan(slow * 2));
     });
 
     test('another FAIL still makes the exit code 1', () async {
