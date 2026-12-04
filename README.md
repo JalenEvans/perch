@@ -7,7 +7,17 @@ starts with the **Perch Dev Client**, a prebuilt shell app that loads your
 Flutter code over the network using JIT on Android and iOS, so you can iterate
 on a device without a cable or a native rebuild.
 
-> **Status:** early skeleton. Only the Android flow below works so far.
+> **Status:** 0.1.0, Android only. Hot reload and hot restart work on Android
+> 11+ with Flutter 3.10+; iOS isn't supported yet. See the
+> [changelog](CHANGELOG.md).
+
+## Install
+
+Download a `perch` binary from
+[GitHub Releases](https://github.com/JalenEvans/perch/releases), or build it from
+source. See the [getting started guide](docs/getting-started.md) for install
+options (including the macOS and Windows first-run warnings), prerequisites,
+wireless adb and troubleshooting.
 
 ## Layout
 
@@ -29,10 +39,10 @@ committed.
   3.44.1. The shell is built on demand with your project's own SDK (see below).
 - Dart packages (`perch_protocol`, `perch_cli`): verified on the same three
   Flutter versions (Dart 3.0+)
-- Hosts: macOS, Linux and Windows. CI is configured to run the full test suite
-  on macOS, Linux and Windows × Flutter 3.10.6/3.29.3/3.50.0 and to build the
-  generic shell on each OS (with 3.50.0). Device runs (`flutter run -d perch`) are verified on macOS
-  only (an emulator and a physical Galaxy). On Linux and Windows the host logic
+- Hosts: macOS, Linux and Windows. CI runs the full test suite on macOS, Linux
+  and Windows × Flutter 3.10.6/3.29.3/3.50.0 and builds the generic shell on
+  each OS (with 3.50.0); it has run green on all 12 jobs. Device runs
+  (`flutter run -d perch`) are verified on macOS only (an emulator and a physical Galaxy). On Linux and Windows the host logic
   is covered by tests and CI builds, not yet by a device run.
 - iOS 15+ is the target, but iOS isn't supported yet
 
@@ -41,13 +51,7 @@ committed.
 Verified on an API 30 emulator and on a physical Galaxy S-series phone (Android
 17) over wireless adb.
 
-1. Get a `perch` binary, either compiled:
-
-   ```sh
-   dart compile exe packages/perch_cli/bin/perch.dart -o <dir>/perch
-   ```
-
-   or on your PATH via `dart pub global activate --source path packages/perch_cli`.
+1. Get a `perch` binary (see [Install](#install)).
 
 2. Register the device:
 
@@ -168,10 +172,9 @@ tool limitation). Read the error above it and press `q`.
 
 ### Physical devices
 
-USB works. For wireless adb, enable Wireless debugging on the phone and pair
-once with `adb pair <ip>:<port> <code>`. The device then shows up as
-`adb-<id>._adb-tls-connect._tcp`; pass that to `perch setup --serial`. Verified
-on a Galaxy S-series phone with Android 17 over wireless adb.
+USB and wireless adb both work (wireless verified on a Galaxy S-series phone with
+Android 17). Pairing steps are in the
+[getting started guide](docs/getting-started.md#wireless-adb).
 
 ### Host tools and Windows notes
 
@@ -210,7 +213,7 @@ data). It also removes pushed assets. The pushed kernel survives
 
 ## Development
 
-Requires [FVM](https://fvm.app). Each package must pass on Flutter 3.10.6,
+See [CONTRIBUTING.md](CONTRIBUTING.md). Requires [FVM](https://fvm.app). Each package must pass on Flutter 3.10.6,
 3.29.3 and 3.50.0:
 
 ```sh
