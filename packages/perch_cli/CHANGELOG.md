@@ -1,0 +1,41 @@
+# Changelog
+
+## 0.1.0
+
+Initial release.
+
+### Features
+
+- Wireless dev loop for Flutter on Android 11 (API 30)+: `flutter run -d perch`
+  with hot reload and hot restart, app `print()` output and engine logs in the
+  `flutter run` console.
+- Works with Flutter 3.10 and newer (verified on 3.10.6, 3.29.3 and 3.50.0). The
+  shell is built on demand with your project's own SDK and cached in
+  `~/.perch/shells`.
+- Two shells:
+  - **Generic shell**: shared per Flutter engine and plugin set; compiles your
+    project's native Android plugins and merges their permissions, queries and
+    meta-data.
+  - **Project shell**: a debug build of a copy of your app (your
+    `applicationId`, activity, native code and manifest) with the Perch loader
+    injected, chosen automatically when the generic shell can't carry your
+    project. Your source tree is never modified.
+- Product flavors for the project shell (`--flavor`), and `--shell
+  generic|project|auto` to override the automatic choice.
+- Project assets and fonts, served from the pushed `flutter_assets`.
+- Commands: `perch setup` (registers the Flutter custom device), `perch doctor`
+  (PASS/WARN/FAIL checks with fix hints), `perch prepare` (builds the shell up
+  front with live progress) and `perch shell build`.
+- USB and wireless adb, including physical devices.
+- macOS, Linux and Windows hosts. Automatic JDK 17 selection for older Gradle,
+  and adb discovery beyond the `PATH`.
+- The Perch Dev Client app: logo, splash and an idle "listening" animation while
+  it waits for a connection.
+
+### Known limitations
+
+- iOS isn't supported yet.
+- Plugins that need Play Store services, v1 embedding, deferred components and
+  pub workspaces aren't supported.
+- Device runs are verified on macOS; Linux and Windows are covered by tests and
+  CI builds.

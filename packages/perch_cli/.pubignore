@@ -1,0 +1,17 @@
+# A .pubignore replaces .gitignore for this directory, so it lists what
+# .gitignore kept out too.
+
+# Tests and their fixtures need not ship.
+test/
+
+# Repo-only scripts (they regenerate lib/src/*.g.dart from the repo).
+tool/
+
+# Generated and local files.
+.dart_tool/
+build/
+pubspec.lock
+coverage/
+.idea/
+*.iml
+.DS_Store
