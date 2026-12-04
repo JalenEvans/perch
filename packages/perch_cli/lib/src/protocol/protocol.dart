@@ -156,19 +156,37 @@ class DeviceInfo {
 /// `POST /v1/pair`: a device asks to pair with the code it was shown.
 class PairRequest {
   /// Creates a pairing request.
-  const PairRequest({required this.code, required this.device});
+  const PairRequest({
+    required this.code,
+    required this.attemptId,
+    required this.device,
+  });
 
   /// Reads a pairing request; throws [ProtocolException].
   factory PairRequest.fromJson(Object? json) {
     final f = _message(json, 'PairRequest');
+    final code = f.string('code');
+    final attemptId = f._required('attemptId');
+    if (attemptId is! String) f.fail('"attemptId" must be a string');
+    if (!isValidAttemptId(attemptId)) {
+      // Not echoed: it is a capability.
+      f.fail('"attemptId" must be 16 to 64 characters of A-Z, a-z, 0-9, _ '
+          'and -');
+    }
     return PairRequest(
-      code: f.string('code'),
+      code: code,
+      attemptId: attemptId,
       device: DeviceInfo._read(f.object('device')),
     );
   }
 
   /// The code as the user typed or scanned it; the server judges it.
   final String code;
+
+  /// The phone's own random id of this pairing attempt ([isValidAttemptId]),
+  /// the same on every try: a try whose answer was lost asks again with it
+  /// and gets the same token back.
+  final String attemptId;
 
   /// The device asking.
   final DeviceInfo device;
@@ -177,15 +195,19 @@ class PairRequest {
   Map<String, Object?> toJson() => <String, Object?>{
         'protocolVersion': protocolVersion,
         'code': code,
+        'attemptId': attemptId,
         'device': device.toJson(),
       };
 
   @override
   bool operator ==(Object other) =>
-      other is PairRequest && other.code == code && other.device == device;
+      other is PairRequest &&
+      other.code == code &&
+      other.attemptId == attemptId &&
+      other.device == device;
 
   @override
-  int get hashCode => Object.hash(code, device);
+  int get hashCode => Object.hash(code, attemptId, device);
 
   @override
   String toString() => 'PairRequest(${device.model})';
@@ -720,3 +742,8 @@ final RegExp _projectId = RegExp(r'^[A-Za-z0-9._-]{1,64}$');
 /// underscores and hyphens, not only dots.
 bool isSafeProjectId(String id) =>
     _projectId.hasMatch(id) && id.replaceAll('.', '').isNotEmpty;
+
+final RegExp _attemptId = RegExp(r'^[A-Za-z0-9_-]{16,64}$');
+
+/// Whether [id] is a pairing attempt id: 16..64 letters, digits, `_` and `-`.
+bool isValidAttemptId(String id) => _attemptId.hasMatch(id);

@@ -1,6 +1,7 @@
 {
   "protocolVersion": 1,
   "code": "K7MQ3X",
+  "attemptId": "attempt-0123456789ab",
   "device": {
     "model": "SM-S936U",
     "androidSdk": 36,

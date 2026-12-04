@@ -15,9 +15,32 @@ import org.junit.Test
  * The launcher's conversations with `perch serve` (`wifi/LauncherClient.kt`),
  * as top-level functions over [PerchHttp]; blocking.
  *
- * - `pair(host, port, code, device, connectTimeoutMs = 5000, readTimeoutMs =
- *   10000): PairOutcome` is `POST /v1/pair` with a `PairRequest` (the code
- *   normalized; no `Authorization`). `PairOutcome.Paired(session:
+ * - `pair(host, port, code, device, attemptId, connectTimeoutMs = 5000,
+ *   readTimeoutMs = 10000, attempts = 3, backoff = Backoff(500, 2000), sleep =
+ *   { Thread.sleep(it) }, gate: NetworkGate? = null, gateTimeoutMs = 10000):
+ *   PairOutcome` is `POST /v1/pair` with a `PairRequest` (the code normalized,
+ *   the [attemptId]; no `Authorization`). The [attemptId] must be valid
+ *   (`isValidAttemptId`, else `IllegalArgumentException` and nothing is sent);
+ *   `newAttemptId(random = SecureRandom())` makes one (22 characters:
+ *   16 random bytes, unpadded base64url).
+ *
+ *   THE RETRY (device bug: a request fired just after the app restarted
+ *   reached the server, but the answer never came back and the single-use code
+ *   was burnt): when a try fails with an `IOException` (refused, reset, closed
+ *   without an answer, truncated, no answer in time) the SAME request (same
+ *   attemptId, same code) is sent again, up to [attempts] tries in all, with
+ *   `sleep(backoff.nextDelayMs())` between tries (500, 1000, 2000 ms by
+ *   default; none before the first try, none after the last, none on
+ *   success). The server answers a repeated attempt with the same token. A
+ *   try that gets an HTTP answer is never retried: 200, 403, 410, 429 and the
+ *   others end it. After the last failed try the outcome is `unreachable`.
+ *
+ *   `NetworkGate` (see NetworkGateTest.kt): when a [gate] is given, a try may
+ *   start only after `gate.awaitReady(gateTimeoutMs)`, which is asked before
+ *   EVERY try; when it says no, no request is sent and the outcome is
+ *   `Failed("unreachable")`.
+ *
+ *   Outcomes: `PairOutcome.Paired(session:
  *   PairedSession)` (lastRev 0) on 200; `PairOutcome.Failed(error)` with
  *   `wrong_code` for 403 (and for a code that is not even a code: nothing is
  *   sent), `expired` for 410, `locked` for 429, `unreachable` for any
@@ -40,6 +63,8 @@ import org.junit.Test
 class LauncherClientTest {
     private val servers = mutableListOf<FakeHttpServer>()
     private val device = DeviceInfo("SM-S936U", 36, "3.50.0-perch-371f77202a73-t65d7b7ea")
+    private val attempt = "attempt-0123456789ab"
+    private val sleeps = mutableListOf<Long>()
 
     @After
     fun tearDown() {
@@ -52,8 +77,19 @@ class LauncherClientTest {
     private fun json(status: Int, text: String, reason: String = "OK") =
         Reply.Plain(status, text.toByteArray(), mapOf("Content-Type" to "application/json"), reason = reason)
 
-    private fun doPair(s: FakeHttpServer, code: String = "k7m-q3x", readTimeoutMs: Int = 5_000) =
-        pair("127.0.0.1", s.port, code, device, connectTimeoutMs = 2_000, readTimeoutMs = readTimeoutMs)
+    private fun doPair(
+        s: FakeHttpServer,
+        code: String = "k7m-q3x",
+        readTimeoutMs: Int = 5_000,
+        attempts: Int = 3,
+        backoff: Backoff = Backoff(500, 2_000),
+        gate: NetworkGate? = null,
+        attemptId: String = attempt,
+    ) = pair(
+        "127.0.0.1", s.port, code, device, attemptId,
+        connectTimeoutMs = 2_000, readTimeoutMs = readTimeoutMs,
+        attempts = attempts, backoff = backoff, sleep = { sleeps.add(it) }, gate = gate,
+    )
 
     // -- pair --------------------------------------------------------------
 
@@ -66,7 +102,7 @@ class LauncherClientTest {
         assertEquals("/v1/pair", sent.path)
         assertEquals("application/json", sent.header("content-type")?.substringBefore(';')?.trim())
         assertNull(sent.header("authorization"))
-        assertEquals(PairRequest("K7MQ3X", device), PairRequest.fromJson(sent.bodyText))
+        assertEquals(PairRequest("K7MQ3X", attempt, device), PairRequest.fromJson(sent.bodyText))
     }
 
     @Test
@@ -131,14 +167,19 @@ class LauncherClientTest {
 
     @Test
     fun noServerIsUnreachable() {
-        val outcome = pair("127.0.0.1", closedPort(), "K7MQ3X", device, connectTimeoutMs = 1_000, readTimeoutMs = 1_000)
+        val outcome = pair(
+            "127.0.0.1", closedPort(), "K7MQ3X", device, attempt,
+            connectTimeoutMs = 1_000, readTimeoutMs = 1_000, sleep = { sleeps.add(it) },
+        )
         assertEquals(PairOutcome.Failed("unreachable"), outcome)
+        assertEquals(listOf(500L, 1_000L), sleeps)
     }
 
     @Test
     fun aResetIsUnreachable() {
         val s = server { Reply.Reset }
         assertEquals(PairOutcome.Failed("unreachable"), doPair(s))
+        assertEquals("every try was made", 3, s.requests.size)
     }
 
     @Test
@@ -146,13 +187,15 @@ class LauncherClientTest {
         val s = server { Reply.Hang }
         val started = System.nanoTime()
         assertEquals(PairOutcome.Failed("unreachable"), doPair(s, readTimeoutMs = 400))
-        assertTrue((System.nanoTime() - started) / 1_000_000 < 5_000)
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 10_000)
+        assertEquals(3, s.requests.size)
     }
 
     @Test
     fun aTruncatedAnswerIsUnreachable() {
         val s = server { Reply.Truncated(100, "short".toByteArray()) }
         assertEquals(PairOutcome.Failed("unreachable"), doPair(s))
+        assertEquals(3, s.requests.size)
     }
 
     @Test
@@ -162,6 +205,7 @@ class LauncherClientTest {
             assertEquals(code, PairOutcome.Failed("wrong_code"), doPair(s, code = code))
         }
         assertEquals(0, s.requests.size)
+        assertEquals(emptyList<Long>(), sleeps)
     }
 
     @Test
@@ -178,6 +222,286 @@ class LauncherClientTest {
         val s = server { json(500, """{"error":"x","message":"oops","token":"tok-secret-7f3a"}""") }
         val outcome = doPair(s) as PairOutcome.Failed
         assertFalse(outcome.error.contains("tok-secret-7f3a"))
+    }
+
+    // -- the retry (a reply that never arrived) ---------------------------
+
+    private fun flaky(first: List<Reply>, then: Reply): FakeHttpServer {
+        var n = 0
+        return server {
+            val i = n++
+            if (i < first.size) first[i] else then
+        }
+    }
+
+    private val replayed get() = json(200, PairResponse("tok-replayed-token", "dev-laptop").toJson().toString())
+
+    private fun bodies(s: FakeHttpServer) = s.requests.map { it.bodyText }
+
+    @Test
+    fun aDroppedReplyIsAskedAgainWithTheSameAttemptId() {
+        val s = flaky(listOf(Reply.Drop), replayed)
+        val outcome = doPair(s) as PairOutcome.Paired
+        assertEquals("tok-replayed-token", outcome.session.token)
+        assertEquals(2, s.requests.size)
+        val first = PairRequest.fromJson(s.requests[0].bodyText)
+        val second = PairRequest.fromJson(s.requests[1].bodyText)
+        assertEquals(attempt, first.attemptId)
+        assertEquals(first, second)
+        assertEquals(bodies(s)[0], bodies(s)[1])
+        assertEquals(listOf(500L), sleeps)
+    }
+
+    @Test
+    fun everyKindOfLostReplyIsRetried() {
+        for (lost in listOf<Reply>(
+            Reply.Drop,
+            Reply.Reset,
+            Reply.Truncated(100, "short".toByteArray()),
+            Reply.TruncatedChunked("{\"tok".toByteArray()),
+            Reply.Raw("garbage\r\n\r\n".toByteArray()),
+            Reply.Raw(ByteArray(0)),
+        )) {
+            sleeps.clear()
+            val s = flaky(listOf(lost), replayed)
+            assertTrue("${lost.javaClass.simpleName}: ${doPair(s)}", sleeps.isNotEmpty() && s.requests.size == 2)
+        }
+    }
+
+    @Test
+    fun noAnswerInTimeIsRetried() {
+        val s = flaky(listOf(Reply.Hang), replayed)
+        assertTrue(doPair(s, readTimeoutMs = 300) is PairOutcome.Paired)
+        assertEquals(2, s.requests.size)
+    }
+
+    @Test
+    fun twoLostRepliesAreStillRecovered() {
+        val s = flaky(listOf(Reply.Drop, Reply.Drop), replayed)
+        assertTrue(doPair(s) is PairOutcome.Paired)
+        assertEquals(3, s.requests.size)
+        assertEquals(listOf(500L, 1_000L), sleeps)
+        assertEquals(setOf(bodies(s)[0]), bodies(s).toSet())
+    }
+
+    @Test
+    fun threeLostRepliesGiveUp() {
+        val s = server { Reply.Drop }
+        assertEquals(PairOutcome.Failed("unreachable"), doPair(s))
+        assertEquals(3, s.requests.size)
+        assertEquals("no wait after the last try", listOf(500L, 1_000L), sleeps)
+        assertEquals(1, bodies(s).toSet().size)
+    }
+
+    @Test
+    fun theNumberOfTriesIsConfigurable() {
+        val one = server { Reply.Drop }
+        assertEquals(PairOutcome.Failed("unreachable"), doPair(one, attempts = 1))
+        assertEquals(1, one.requests.size)
+        assertEquals(emptyList<Long>(), sleeps)
+
+        val four = server { Reply.Drop }
+        assertEquals(PairOutcome.Failed("unreachable"), doPair(four, attempts = 4))
+        assertEquals(4, four.requests.size)
+        assertEquals(listOf(500L, 1_000L, 2_000L), sleeps)
+    }
+
+    @Test
+    fun theBackoffIsConfigurable() {
+        val s = server { Reply.Drop }
+        doPair(s, attempts = 4, backoff = Backoff(10, 20))
+        assertEquals(listOf(10L, 20L, 20L), sleeps)
+    }
+
+    @Test
+    fun noWaitBeforeTheFirstTryOrAfterASuccess() {
+        val s = server { replayed }
+        doPair(s)
+        assertEquals(emptyList<Long>(), sleeps)
+        assertEquals(1, s.requests.size)
+    }
+
+    @Test
+    fun anHttpAnswerIsNeverRetried() {
+        for (status in listOf(200, 400, 403, 410, 429, 500, 503)) {
+            sleeps.clear()
+            val s = server { json(status, """{"error":"x"}""") }
+            doPair(s)
+            assertEquals("status $status", 1, s.requests.size)
+            assertEquals(emptyList<Long>(), sleeps)
+        }
+    }
+
+    @Test
+    fun aWrongCodeAfterALostReplyIsWrongCode() {
+        val s = flaky(listOf(Reply.Drop), json(403, """{"error":"wrong_code"}""", reason = "Forbidden"))
+        assertEquals(PairOutcome.Failed("wrong_code"), doPair(s))
+        assertEquals(2, s.requests.size)
+    }
+
+    @Test
+    fun theOtherStatusesAfterALostReplyAreMappedToo() {
+        for ((status, error) in listOf(410 to "expired", 429 to "locked")) {
+            val s = flaky(listOf(Reply.Reset), json(status, """{"error":"$error"}""", reason = "x"))
+            assertEquals(PairOutcome.Failed(error), doPair(s))
+        }
+    }
+
+    @Test
+    fun theRetriedRequestHasTheNormalizedCode() {
+        val s = flaky(listOf(Reply.Drop), replayed)
+        doPair(s, code = " k7m-q3x ")
+        for (request in s.requests) {
+            assertEquals("K7MQ3X", PairRequest.fromJson(request.bodyText).code)
+            assertNull(request.header("authorization"))
+        }
+    }
+
+    // -- Dart's exact bytes ------------------------------------------------
+
+    @Test
+    fun dartsExactAnswerIsRead() {
+        for (split in listOf(false, true)) {
+            val s = server {
+                Reply.DartJson(200, "OK", PairResponse("tok-from-dart", "dev-laptop").toJson().toString(), split)
+            }
+            val outcome = doPair(s)
+            assertEquals("split=$split", "tok-from-dart", (outcome as PairOutcome.Paired).session.token)
+            assertEquals(1, s.requests.size)
+        }
+    }
+
+    @Test
+    fun dartsErrorAnswersAreRead() {
+        for ((status, reason, error) in listOf(
+            Triple(403, "Forbidden", "wrong_code"),
+            Triple(410, "Gone", "expired"),
+            Triple(429, "Too Many Requests", "locked"),
+        )) {
+            for (split in listOf(false, true)) {
+                val s = server { Reply.DartJson(status, reason, """{"error":"$error"}""", split) }
+                assertEquals("$status split=$split", PairOutcome.Failed(error), doPair(s))
+                assertEquals(1, s.requests.size)
+            }
+        }
+    }
+
+    @Test
+    fun dartsBadRequestMessageIsShown() {
+        val s = server { Reply.DartJson(400, "Bad Request", """{"error":"bad_request","message":"attemptId is missing"}""") }
+        assertEquals(PairOutcome.Failed("attemptId is missing"), doPair(s))
+    }
+
+    @Test
+    fun aLostReplyThenDartsAnswerIsRecovered() {
+        val s = flaky(
+            listOf(Reply.Drop),
+            Reply.DartJson(200, "OK", PairResponse("tok-from-dart", "dev-laptop").toJson().toString()),
+        )
+        assertEquals("tok-from-dart", (doPair(s) as PairOutcome.Paired).session.token)
+    }
+
+    // -- the attempt id ----------------------------------------------------
+
+    @Test
+    fun anInvalidAttemptIdIsRefusedBeforeAnythingIsSent() {
+        val s = server { replayed }
+        for (id in listOf("", "short", "a".repeat(65), "attempt 0123456789ab", "attempt/0123456789ab")) {
+            try {
+                doPair(s, attemptId = id)
+                fail("expected an IllegalArgumentException for \"$id\"")
+            } catch (e: IllegalArgumentException) {
+                // good
+            }
+        }
+        assertEquals(0, s.requests.size)
+    }
+
+    @Test
+    fun newAttemptIdsAreValidAndDifferent() {
+        val ids = (1..200).map { newAttemptId() }
+        for (id in ids) {
+            assertTrue(id, isValidAttemptId(id))
+            assertEquals(id, 22, id.length)
+        }
+        assertEquals(200, ids.toSet().size)
+    }
+
+    @Test
+    fun anAttemptIdFollowsItsRandom() {
+        assertEquals(newAttemptId(java.util.Random(42)), newAttemptId(java.util.Random(42)))
+        assertFalse(newAttemptId(java.util.Random(1)) == newAttemptId(java.util.Random(2)))
+    }
+
+    @Test
+    fun theAttemptIdIsNeverInAnOutcome() {
+        val secret = "attempt-secret-id-7777"
+        for (reply in listOf<Reply>(
+            replayed,
+            json(403, """{"error":"wrong_code"}"""),
+            json(500, """{"error":"x","message":"oops"}"""),
+            Reply.Drop,
+        )) {
+            val s = server { reply }
+            val outcome = doPair(s, attemptId = secret)
+            assertFalse(outcome.toString(), outcome.toString().contains(secret))
+        }
+    }
+
+    // -- the network gate --------------------------------------------------
+
+    private class Clock {
+        var now = 0L
+        val slept = mutableListOf<Long>()
+        fun sleep(ms: Long) {
+            slept.add(ms)
+            now += ms
+        }
+    }
+
+    private fun gateOf(clock: Clock, resumed: () -> Boolean, network: () -> Boolean) =
+        NetworkGate(resumed, network, now = { clock.now }, sleep = clock::sleep, pollMs = 50)
+
+    @Test
+    fun aReadyGateLetsTheRequestThrough() {
+        val clock = Clock()
+        val s = server { replayed }
+        assertTrue(doPair(s, gate = gateOf(clock, { true }, { true })) is PairOutcome.Paired)
+        assertEquals(emptyList<Long>(), clock.slept)
+        assertEquals(1, s.requests.size)
+    }
+
+    @Test
+    fun aGateThatNeverOpensIsUnreachableAndSendsNothing() {
+        val clock = Clock()
+        val s = server { replayed }
+        val outcome = doPair(s, gate = gateOf(clock, { true }, { false }))
+        assertEquals(PairOutcome.Failed("unreachable"), outcome)
+        assertEquals(0, s.requests.size)
+        assertTrue(clock.now >= 10_000)
+    }
+
+    @Test
+    fun theGateIsWaitedFor() {
+        val clock = Clock()
+        val s = server { replayed }
+        val gate = gateOf(clock, { true }, { clock.now >= 300 })
+        assertTrue(doPair(s, gate = gate) is PairOutcome.Paired)
+        assertEquals(1, s.requests.size)
+        assertTrue(clock.now in 300..400)
+    }
+
+    @Test
+    fun theGateIsAskedBeforeEveryTry() {
+        val clock = Clock()
+        var open = true
+        val s = server {
+            open = false // the app goes to the background after the first try
+            Reply.Drop
+        }
+        val outcome = doPair(s, gate = gateOf(clock, { open }, { true }))
+        assertEquals(PairOutcome.Failed("unreachable"), outcome)
+        assertEquals("the second try never started", 1, s.requests.size)
     }
 
     // -- pollSession -------------------------------------------------------

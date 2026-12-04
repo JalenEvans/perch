@@ -357,6 +357,94 @@ class PerchHttpTest {
         }
     }
 
+    // -- Dart's exact bytes ------------------------------------------------
+
+    @Test
+    fun dartsJsonAnswerIsRead() {
+        for (split in listOf(false, true)) {
+            val s = server { Reply.DartJson(200, "OK", """{"token":"abc","serverName":"dev-laptop"}""", split) }
+            val r = client(s).postJson("/v1/pair", "{}")
+            assertEquals("split=$split", 200, r.status)
+            assertEquals("""{"token":"abc","serverName":"dev-laptop"}""", r.text)
+        }
+    }
+
+    @Test
+    fun dartsHeadersAreLowerCaseAndAllThere() {
+        val s = server { Reply.DartJson(200, "OK", "{}") }
+        val r = client(s).get("/")
+        assertEquals("close", r.headers["connection"])
+        assertEquals("application/json; charset=utf-8", r.headers["content-type"])
+        assertEquals("SAMEORIGIN", r.headers["x-frame-options"])
+        assertEquals("1; mode=block", r.headers["x-xss-protection"])
+        assertEquals("nosniff", r.headers["x-content-type-options"])
+        assertEquals("chunked", r.headers["transfer-encoding"])
+    }
+
+    @Test
+    fun dartsErrorStatusesAreResults() {
+        for ((status, reason) in listOf(
+            400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden", 404 to "Not Found",
+            410 to "Gone", 429 to "Too Many Requests", 500 to "Internal Server Error",
+        )) {
+            val s = server { Reply.DartJson(status, reason, """{"error":"x"}""") }
+            val r = client(s).get("/")
+            assertEquals(status, r.status)
+            assertEquals("""{"error":"x"}""", r.text)
+        }
+    }
+
+    @Test
+    fun dartsNoContentAnswerReturnsAtOnce() {
+        val s = server { Reply.Dart204 }
+        val started = System.nanoTime()
+        val r = client(s, readTimeoutMs = 10_000).get("/v1/session?since=1")
+        assertEquals(204, r.status)
+        assertEquals(0, r.body.size)
+        assertEquals("0", r.headers["content-length"])
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 2_000)
+    }
+
+    @Test
+    fun dartsAnswerToADownloadIsStreamed() {
+        val target = File(tmp.root, "dart.bin")
+        val s = server { Reply.DartJson(200, "OK", "file bytes as json") }
+        assertEquals(200, client(s).download("/f", target).status)
+        assertEquals("file bytes as json", target.readText())
+    }
+
+    @Test
+    fun aLargeDartAnswerInOneChunk() {
+        val text = "{\"p\":\"" + "x".repeat(300_000) + "\"}"
+        val s = server { Reply.DartJson(200, "OK", text) }
+        assertEquals(text, client(s).get("/").text)
+    }
+
+    @Test
+    fun aServerThatClosesWithoutAnswerIsAnIoException() {
+        val s = server { Reply.Drop }
+        try {
+            client(s).postJson("/v1/pair", "{}")
+            fail("expected an IOException")
+        } catch (e: IOException) {
+            // good
+        }
+        assertEquals("the request did arrive", 1, s.requests.size)
+    }
+
+    @Test
+    fun aDroppedReplyToADownloadLeavesNothing() {
+        val dir = tmp.newFolder("dropped")
+        val s = server { Reply.Drop }
+        try {
+            client(s).download("/f", File(dir, "x.bin"))
+            fail("expected an IOException")
+        } catch (e: IOException) {
+            // good
+        }
+        assertEquals(0, dir.list()!!.size)
+    }
+
     // -- download ----------------------------------------------------------
 
     @Test

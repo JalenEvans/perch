@@ -45,6 +45,7 @@ class PerchServeConfig {
     this.serverName = 'perch',
     this.stateFile,
     this.pairingTtl = const Duration(minutes: 10),
+    this.pairReplayWindow = const Duration(minutes: 5),
     this.maxPairingAttempts = 5,
     this.longPollTimeout = const Duration(seconds: 25),
     DateTime Function()? clock,
@@ -74,6 +75,10 @@ class PerchServeConfig {
 
   /// How long a pairing code is valid.
   final Duration pairingTtl;
+
+  /// How long after a code was used the same pairing attempt (`attemptId`)
+  /// may ask again and get the same answer (for an answer that was lost).
+  final Duration pairReplayWindow;
 
   /// Wrong codes allowed before pairing locks until a new code is issued.
   final int maxPairingAttempts;
@@ -274,6 +279,17 @@ class PairedDevice {
   String toString() => 'PairedDevice(${info.model})';
 }
 
+/// A pairing code that was used: by which attempt, what it was answered, and
+/// when (the replay window counts from then).
+class _UsedCode {
+  _UsedCode(this.code, this.attemptId, this.response, this.usedAt);
+
+  final String code;
+  final String attemptId;
+  final PairResponse response;
+  final DateTime usedAt;
+}
+
 /// A paired device.
 class _Device {
   _Device(this.token, this.info, this.lastSeen);
@@ -329,6 +345,9 @@ class PerchServer {
   int _wrongTries = 0;
 
   final List<_Device> _devices = <_Device>[];
+
+  /// The codes used in the last pairReplayWindow, for answers that were lost.
+  final List<_UsedCode> _usedCodes = <_UsedCode>[];
   int _statusSeq = 0;
 
   _Session? _session;
@@ -543,6 +562,15 @@ class PerchServer {
       return _error(request, HttpStatus.badRequest, 'bad_request', e.message);
     }
 
+    // A try whose answer was lost: the same attempt asks again with the code
+    // it used, and gets the same answer. Before the lockout and expiry checks
+    // (it is not a new try); nothing is counted, logged or rotated.
+    final code = parsePairingCode(pair.code);
+    final replay = code == null ? null : _replayOf(code, pair.attemptId);
+    if (replay != null) {
+      return _json(request, HttpStatus.ok, replay.toJson());
+    }
+
     final max = _config.maxPairingAttempts;
     if (_wrongTries >= max) {
       return _error(request, HttpStatus.tooManyRequests, 'locked',
@@ -552,7 +580,6 @@ class PerchServer {
       return _error(request, HttpStatus.gone, 'expired',
           'The code expired; show a new code with perch.');
     }
-    final code = parsePairingCode(pair.code);
     if (code == null || !tokensEqual(code, _code!)) {
       _wrongTries++;
       _config.log(
@@ -565,16 +592,31 @@ class PerchServer {
     }
 
     final token = generateToken(_config.random);
-    _devices.add(_Device(token, pair.device, _config.clock()));
+    final now = _config.clock();
+    _devices.add(_Device(token, pair.device, now));
+    final response = PairResponse(token: token, serverName: _config.serverName);
+    _usedCodes.add(_UsedCode(code, pair.attemptId, response, now));
     issuePairingCode();
     _config.log(
       'Paired ${pair.device.model} (Android SDK ${pair.device.androidSdk})',
     );
-    return _json(
-      request,
-      HttpStatus.ok,
-      PairResponse(token: token, serverName: _config.serverName).toJson(),
+    return _json(request, HttpStatus.ok, response.toJson());
+  }
+
+  /// The answer an earlier pairing with [code] by [attemptId] got, if it was
+  /// within the replay window; null otherwise. Old records are dropped.
+  PairResponse? _replayOf(String code, String attemptId) {
+    final now = _config.clock();
+    _usedCodes.removeWhere(
+      (u) => now.difference(u.usedAt) > _config.pairReplayWindow,
     );
+    for (final used in _usedCodes) {
+      if (tokensEqual(used.code, code) &&
+          tokensEqual(used.attemptId, attemptId)) {
+        return used.response;
+      }
+    }
+    return null;
   }
 
   bool get _expired =>

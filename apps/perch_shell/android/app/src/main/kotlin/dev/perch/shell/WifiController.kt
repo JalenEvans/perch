@@ -8,6 +8,8 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +22,7 @@ import dev.perch.shell.wifi.DeviceState
 import dev.perch.shell.wifi.DeviceStatus
 import dev.perch.shell.wifi.LaunchFlags
 import dev.perch.shell.wifi.Mode
+import dev.perch.shell.wifi.NetworkGate
 import dev.perch.shell.wifi.PairOutcome
 import dev.perch.shell.wifi.PairedSession
 import dev.perch.shell.wifi.PerchHttp
@@ -33,6 +36,7 @@ import dev.perch.shell.wifi.engineRevOf
 import dev.perch.shell.wifi.isSafeProjectId
 import dev.perch.shell.wifi.lastVmServiceUri
 import dev.perch.shell.wifi.launcherStateMap
+import dev.perch.shell.wifi.newAttemptId
 import dev.perch.shell.wifi.pair
 import dev.perch.shell.wifi.pollSession
 import io.flutter.plugin.common.BinaryMessenger
@@ -40,6 +44,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.IOException
+import java.security.SecureRandom
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -78,7 +83,90 @@ class WifiController(
     // check, so a quick pause/resume never runs two.
     @Volatile private var generation = 0
 
+    // The default network and whether this app may use it (Android blocks an
+    // app for a moment, e.g. right after it restarted itself). Written by the
+    // ConnectivityManager callback, read by the gate.
+    @Volatile private var defaultNetwork: Network? = null
+    @Volatile private var blockedKnown = false
+    @Volatile private var blocked = true
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
+    /** Requests start only when the activity is resumed and the network usable. */
+    private val gate = NetworkGate(
+        isResumed = { resumed },
+        isNetworkAvailable = { defaultNetwork != null && blockedKnown && !blocked },
+    )
+
     private var sensorListener: SensorEventListener? = null
+
+    init {
+        if (usesWifi) trackNetwork()
+    }
+
+    /** Follows the default network and its blocked status (API 29+). */
+    private fun trackNetwork() {
+        val manager = activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                defaultNetwork = network
+                // onBlockedStatusChanged follows at once; until then, unknown.
+                blockedKnown = false
+            }
+
+            override fun onBlockedStatusChanged(network: Network, isBlocked: Boolean) {
+                if (network != defaultNetwork) return
+                blocked = isBlocked
+                blockedKnown = true
+                Log.i(TAG, if (isBlocked) "Network blocked for this app" else "Network available")
+            }
+
+            override fun onLost(network: Network) {
+                if (network == defaultNetwork) {
+                    defaultNetwork = null
+                    blockedKnown = false
+                    Log.i(TAG, "Network lost")
+                }
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: RuntimeException) {
+            // Without the callback the gate never opens; better to not gate.
+            Log.w(TAG, "Could not follow the network state", e)
+            defaultNetwork = null
+        }
+    }
+
+    private fun stopTrackingNetwork() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        try {
+            (activity.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)
+                ?.unregisterNetworkCallback(callback)
+        } catch (e: RuntimeException) {
+            // Already gone.
+        }
+    }
+
+    /** The gate when network state is followed; null (no gating) otherwise. */
+    private fun gateOrNull(): NetworkGate? = if (networkCallback != null) gate else null
+
+    /**
+     * Waits (up to [GATE_MS]) until a request may start, logging the wait
+     * (never a token or attempt id). True when it may.
+     */
+    private fun awaitNetwork(what: String): Boolean {
+        val g = gateOrNull() ?: return true
+        if (g.canStart()) return true
+        Log.i(TAG, "Waiting for the network before $what")
+        val started = System.currentTimeMillis()
+        val ready = g.awaitReady(GATE_MS)
+        val waited = System.currentTimeMillis() - started
+        Log.i(TAG, if (ready) "Network ready for $what after $waited ms" else "No network for $what after $waited ms")
+        return ready
+    }
     private var menuShowing = false
 
     private val usesWifi get() = mode != Mode.Adb
@@ -177,7 +265,18 @@ class WifiController(
 
     private fun pairWith(host: String, port: Int, code: String): Map<String, Any?> {
         val device = DeviceInfo(Build.MODEL ?: "Android", Build.VERSION.SDK_INT, shellVersion)
-        return when (val outcome = pair(host, port, code, device)) {
+        // One attempt id for this user (or deep-link) pairing attempt: every
+        // retry inside pair() sends it, so a lost answer comes back.
+        val attemptId = newAttemptId(SecureRandom())
+        // The deep link pairs right after a (re)start: wait for the network
+        // first instead of firing into a blocked one.
+        awaitNetwork("pairing")
+        val outcome = pair(
+            host, port, code, device, attemptId,
+            gate = gateOrNull(),
+            gateTimeoutMs = GATE_MS,
+        )
+        return when (outcome) {
             is PairOutcome.Paired -> {
                 sessions.save(outcome.session)
                 lastError = null
@@ -257,6 +356,7 @@ class WifiController(
     fun onDestroy() {
         generation++
         calls.shutdown()
+        stopTrackingNetwork()
         detach()
     }
 
@@ -283,6 +383,12 @@ class WifiController(
         var statusSent = false
         while (current(gen)) {
             val session = sessions.session() ?: break
+            // The first requests after a (re)start, or after a failure, wait
+            // for the network instead of firing into a blocked one.
+            if (!statusSent && !awaitNetwork("talking to ${session.serverName}")) {
+                sleep(backoff.nextDelayMs())
+                continue
+            }
             val http = PerchHttp(session.host, session.port, session.token, CONNECT_MS, POLL_READ_MS)
             try {
                 if (!statusSent) {
@@ -471,6 +577,9 @@ class WifiController(
         private const val LAUNCHER_PROJECT = "launcher"
 
         private const val CONNECT_MS = 5_000
+
+        // How long a request waits for the network after a (re)start.
+        private const val GATE_MS = 15_000L
 
         // perch serve holds a session poll up to 25 s.
         private const val POLL_READ_MS = 35_000

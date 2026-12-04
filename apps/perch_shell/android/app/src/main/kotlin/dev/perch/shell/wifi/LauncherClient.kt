@@ -1,6 +1,9 @@
 package dev.perch.shell.wifi
 
 import java.io.IOException
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.Random
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -22,24 +25,62 @@ sealed class PairOutcome {
 }
 
 /**
+ * A fresh pairing attempt id: 16 bytes of [random], unpadded base64url (22
+ * characters, [isValidAttemptId]).
+ */
+fun newAttemptId(random: Random = SecureRandom()): String {
+    val bytes = ByteArray(16)
+    random.nextBytes(bytes)
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+}
+
+/**
  * `POST /v1/pair` to [host]:[port] with [code] (anything [parsePairingCode]
- * reads) for [device].
+ * reads) for [device], as the pairing attempt [attemptId].
+ *
+ * A try that fails with an [IOException] (refused, reset, closed without an
+ * answer, truncated, no answer in time) may have reached the server and lost
+ * only its answer, so the SAME request is sent again, up to [attempts] tries,
+ * with `sleep(backoff.nextDelayMs())` between them; the server answers a
+ * repeated attempt with the same token. A try that gets an HTTP answer is
+ * never repeated. With a [gate], every try waits for
+ * `gate.awaitReady(gateTimeoutMs)` first; a gate that stays shut ends it
+ * (nothing more is sent) as `unreachable`.
+ *
+ * Throws [IllegalArgumentException] for an invalid [attemptId] (nothing is
+ * sent).
  */
 fun pair(
     host: String,
     port: Int,
     code: String,
     device: DeviceInfo,
+    attemptId: String,
     connectTimeoutMs: Int = 5_000,
     readTimeoutMs: Int = 10_000,
+    attempts: Int = 3,
+    backoff: Backoff = Backoff(500, 2_000),
+    sleep: (Long) -> Unit = { Thread.sleep(it) },
+    gate: NetworkGate? = null,
+    gateTimeoutMs: Long = 10_000,
 ): PairOutcome {
+    require(isValidAttemptId(attemptId)) { "Not a valid pairing attempt id" }
     val normalized = parsePairingCode(code) ?: return PairOutcome.Failed("wrong_code")
     val http = PerchHttp(host, port, null, connectTimeoutMs, readTimeoutMs)
-    val response = try {
-        http.postJson("/v1/pair", PairRequest(normalized, device).toJson().toString())
-    } catch (e: IOException) {
-        return PairOutcome.Failed("unreachable")
+    // One body for every try: the server must see the very same attempt.
+    val body = PairRequest(normalized, attemptId, device).toJson().toString()
+    var response: HttpResponse? = null
+    for (attempt in 1..attempts.coerceAtLeast(1)) {
+        if (attempt > 1) sleep(backoff.nextDelayMs())
+        if (gate != null && !gate.awaitReady(gateTimeoutMs)) break
+        try {
+            response = http.postJson("/v1/pair", body)
+            break
+        } catch (e: IOException) {
+            // The answer may be lost, not the pairing: ask again.
+        }
     }
+    if (response == null) return PairOutcome.Failed("unreachable")
     return when (response.status) {
         200 -> try {
             val answer = PairResponse.fromJson(response.text)

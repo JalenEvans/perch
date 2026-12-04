@@ -37,6 +37,9 @@ import 'package:test/test.dart';
 ///
 /// Names that become paths (PR1/PR5): `bool isSafeAssetPath(String)`,
 /// `bool isSha256Hex(String)`, `bool isSafeProjectId(String)`.
+///
+/// Pairing attempts: `bool isValidAttemptId(String)`: 16..64 characters of
+/// `A-Za-z0-9_-` (the id a phone makes once per pairing attempt).
 class SeqRandom implements Random {
   SeqRandom(this.values);
   final List<int> values;
@@ -479,6 +482,43 @@ void main() {
         '...',
       ]) {
         expect(isSafeProjectId(id), isFalse, reason: id);
+      }
+    });
+  });
+
+  group('isValidAttemptId', () {
+    test('16 to 64 characters of letters, numbers, underscore and hyphen', () {
+      for (final id in <String>[
+        'a' * 16,
+        'a' * 64,
+        'AbC_dEf-0123456789',
+        'x7Qk2v9LmN0pRtUwYz_-Ab',
+        '0' * 20,
+        '-' * 16,
+        '_' * 16,
+      ]) {
+        expect(isValidAttemptId(id), isTrue, reason: id);
+      }
+    });
+
+    test('nothing else', () {
+      for (final id in <String>[
+        '',
+        'a',
+        'a' * 15,
+        'a' * 65,
+        '${'a' * 63} ',
+        ' ${'a' * 16}',
+        '${'a' * 15}.',
+        '${'a' * 15}/',
+        '${'a' * 15}=',
+        '${'a' * 15}+',
+        '${'a' * 15}\n',
+        '${'a' * 15}\u00e9',
+        '${'a' * 15}\u0000',
+      ]) {
+        expect(isValidAttemptId(id), isFalse,
+            reason: id.replaceAll('\n', r'\n'));
       }
     });
   });

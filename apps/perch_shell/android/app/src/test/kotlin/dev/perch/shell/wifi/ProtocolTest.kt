@@ -22,7 +22,10 @@ import org.junit.Test
  *   included, optional fields that are null are left out) and a companion
  *   `fun fromJson(text: String)`:
  *   `DeviceInfo(model: String, androidSdk: Int, shellVersionName: String)`,
- *   `PairRequest(code: String, device: DeviceInfo)`,
+ *   `PairRequest(code: String, attemptId: String, device: DeviceInfo)` (the
+ *   `attemptId` is the phone's own random id of one pairing attempt: 16..64
+ *   characters of `A-Za-z0-9_-`, see `isValidAttemptId`; the golden file has
+ *   it, a missing or invalid one is a `ProtocolException` naming it),
  *   `PairResponse(token: String, serverName: String)`,
  *   `FileDigest(sha256: String, size: Long)`,
  *   `AssetEntry(path: String, sha256: String, size: Long)`,
@@ -109,6 +112,7 @@ class ProtocolTest {
     fun pairRequestMatchesTheGoldenFile() {
         val message = PairRequest(
             "K7MQ3X",
+            "attempt-0123456789ab",
             DeviceInfo("SM-S936U", 36, "3.50.0-perch-371f77202a73-t65d7b7ea"),
         )
         assertTrue(jsonEquals(message.toJson(), Fixtures.json("pair_request")))
@@ -159,7 +163,7 @@ class ProtocolTest {
     @Test
     fun theVersionIsInEveryObject() {
         for (json in listOf(
-            PairRequest("K7MQ3X", DeviceInfo("m", 30, "v")).toJson(),
+            PairRequest("K7MQ3X", "attempt-0123456789ab", DeviceInfo("m", 30, "v")).toJson(),
             PairResponse("t", "s").toJson(),
             manifest().toJson(),
             DeviceStatus("p", 1, DeviceState.RUNNING).toJson(),
@@ -248,7 +252,7 @@ class ProtocolTest {
 
     @Test
     fun aMissingFieldIsNamed() {
-        for (field in listOf("code", "device")) {
+        for (field in listOf("code", "attemptId", "device")) {
             val json = copyOf(Fixtures.json("pair_request")).also { it.remove(field) }
             assertRejected(field) { PairRequest.fromJson(json.toString()) }
         }
@@ -272,6 +276,53 @@ class ProtocolTest {
         assertRejected("androidSdk") { PairRequest.fromJson(sdk.toString()) }
         val token = copyOf(Fixtures.json("pair_response")).also { it.put("token", JSONArray()) }
         assertRejected("token") { PairResponse.fromJson(token.toString()) }
+    }
+
+    @Test
+    fun theAttemptIdMustBeAString() {
+        for (value in listOf<Any?>(7, JSONObject.NULL, true, JSONArray(listOf("x")), 1.5)) {
+            val json = copyOf(Fixtures.json("pair_request")).also { it.put("attemptId", value) }
+            assertRejected("attemptId") { PairRequest.fromJson(json.toString()) }
+        }
+    }
+
+    @Test
+    fun theAttemptIdIsSixteenToSixtyFourSafeCharacters() {
+        for (bad in listOf(
+            "", "short", "a".repeat(15), "a".repeat(65), "attempt 0123456789ab",
+            "attempt/0123456789ab", "attempt.0123456789ab", "attempt=0123456789ab",
+            "attempt-0123456789\u00e9", "attempt-0123456789a\n", "../../../../etc/passwd",
+        )) {
+            val json = copyOf(Fixtures.json("pair_request")).also { it.put("attemptId", bad) }
+            assertRejected("attemptId") { PairRequest.fromJson(json.toString()) }
+        }
+        for (good in listOf(
+            "a".repeat(16), "a".repeat(64), "AbC_dEf-0123456789",
+            "Zz9_-Zz9_-Zz9_-Zz9_-", "x7Qk2v9LmN0pRtUwYz_-Ab",
+        )) {
+            val json = copyOf(Fixtures.json("pair_request")).also { it.put("attemptId", good) }
+            assertEquals(good, PairRequest.fromJson(json.toString()).attemptId)
+        }
+    }
+
+    @Test
+    fun theAttemptIdValidator() {
+        for (id in listOf("a".repeat(16), "a".repeat(64), "AbC_dEf-0123456789", "-".repeat(16), "_".repeat(16))) {
+            assertTrue(id, isValidAttemptId(id))
+        }
+        for (id in listOf(
+            "", "a", "a".repeat(15), "a".repeat(65), "${"a".repeat(63)} ", " ${"a".repeat(16)}",
+            "${"a".repeat(15)}.", "${"a".repeat(15)}/", "${"a".repeat(15)}=", "${"a".repeat(15)}\n",
+            "${"a".repeat(15)}\u00e9", "${"a".repeat(15)}\u0000",
+        )) {
+            assertFalse(id.replace("\n", "\\n"), isValidAttemptId(id))
+        }
+    }
+
+    @Test
+    fun aDifferentAttemptIdIsADifferentRequest() {
+        val a = PairRequest.fromJson(Fixtures.text("pair_request"))
+        assertNotEquals(a, a.copy(attemptId = "another-attempt-0001"))
     }
 
     @Test

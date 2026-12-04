@@ -115,6 +115,29 @@ sealed class Reply {
     /** Closes the connection with a TCP reset. */
     object Reset : Reply()
 
+    /**
+     * Reads the request and closes the connection (a normal close, no bytes):
+     * the reply "was lost", for a server that did act on the request.
+     */
+    object Drop : Reply()
+
+    /**
+     * Dart's `HttpServer` answer to `response.write(json)`, byte for byte as
+     * captured from a real `dart:io` server (a request with `Connection:
+     * close`): the headers in Dart's order, `transfer-encoding: chunked` with
+     * ONE chunk, and the connection closed right after `0\r\n\r\n`. With
+     * [split] the head, the chunk and the end go in separate writes.
+     */
+    class DartJson(
+        val status: Int,
+        val reason: String,
+        val json: String,
+        val split: Boolean = false,
+    ) : Reply()
+
+    /** Dart's `204 No Content`: `content-length: 0`, closes right after. */
+    object Dart204 : Reply()
+
     /** Reads the request and never answers. */
     object Hang : Reply()
 }
@@ -260,6 +283,43 @@ class FakeHttpServer(private val handler: (FakeRequest) -> Reply) : Closeable {
             }
             Reply.Reset -> {
                 client.setSoLinger(true, 0)
+                client.close()
+            }
+            Reply.Drop -> client.close()
+            is Reply.DartJson -> {
+                val body = reply.json.toByteArray(Charsets.UTF_8)
+                val head = "HTTP/1.1 ${reply.status} ${reply.reason}\r\n" +
+                    "connection: close\r\n" +
+                    "content-type: application/json; charset=utf-8\r\n" +
+                    "x-frame-options: SAMEORIGIN\r\n" +
+                    "x-xss-protection: 1; mode=block\r\n" +
+                    "transfer-encoding: chunked\r\n" +
+                    "x-content-type-options: nosniff\r\n\r\n"
+                val chunk = "${body.size.toString(16)}\r\n".toByteArray() + body + "\r\n".toByteArray()
+                val end = "0\r\n\r\n".toByteArray()
+                if (reply.split) {
+                    for (piece in listOf(head.toByteArray(), chunk, end)) {
+                        out.write(piece)
+                        out.flush()
+                        Thread.sleep(5)
+                    }
+                } else {
+                    out.write(head.toByteArray() + chunk + end)
+                    out.flush()
+                }
+                client.close()
+            }
+            Reply.Dart204 -> {
+                out.write(
+                    ("HTTP/1.1 204 No Content\r\n" +
+                        "connection: close\r\n" +
+                        "content-type: text/plain; charset=utf-8\r\n" +
+                        "x-frame-options: SAMEORIGIN\r\n" +
+                        "x-xss-protection: 1; mode=block\r\n" +
+                        "x-content-type-options: nosniff\r\n" +
+                        "content-length: 0\r\n\r\n").toByteArray(),
+                )
+                out.flush()
                 client.close()
             }
             Reply.Hang -> {

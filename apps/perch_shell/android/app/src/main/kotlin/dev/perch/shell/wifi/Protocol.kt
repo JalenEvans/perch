@@ -140,20 +140,41 @@ data class DeviceInfo(val model: String, val androidSdk: Int, val shellVersionNa
     }
 }
 
-/** `POST /v1/pair`: a device asks to pair with the code it was shown. */
-data class PairRequest(val code: String, val device: DeviceInfo) {
+/**
+ * `POST /v1/pair`: a device asks to pair with the code it was shown.
+ * [attemptId] is the phone's own random id of this pairing attempt
+ * ([isValidAttemptId]), the same on every try: a try whose answer was lost
+ * asks again with it and gets the same token back.
+ */
+data class PairRequest(val code: String, val attemptId: String, val device: DeviceInfo) {
     fun toJson(): JSONObject = JSONObject()
         .put("protocolVersion", PROTOCOL_VERSION)
         .put("code", code)
+        .put("attemptId", attemptId)
         .put("device", device.toJson())
+
+    // Never the attempt id: it is a capability.
+    override fun toString(): String = "PairRequest(${device.model})"
 
     companion object {
         fun fromJson(text: String): PairRequest {
             val f = message(text, "PairRequest")
-            return PairRequest(f.string("code"), DeviceInfo.read(f.obj("device")))
+            val code = f.string("code")
+            if (!f.json.has("attemptId")) f.fail("missing field \"attemptId\"")
+            val attemptId = f.raw("attemptId") as? String
+                ?: f.fail("\"attemptId\" must be a string")
+            if (!isValidAttemptId(attemptId)) {
+                f.fail("\"attemptId\" must be 16 to 64 characters of A-Z, a-z, 0-9, _ and -")
+            }
+            return PairRequest(code, attemptId, DeviceInfo.read(f.obj("device")))
         }
     }
 }
+
+private val attemptIdPattern = Regex("^[A-Za-z0-9_-]{16,64}$")
+
+/** Whether [id] is a pairing attempt id: 16..64 letters, digits, `_` and `-`. */
+fun isValidAttemptId(id: String): Boolean = attemptIdPattern.matches(id)
 
 /** The answer to a successful pairing: the device's session token. */
 data class PairResponse(val token: String, val serverName: String) {

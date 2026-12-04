@@ -131,15 +131,20 @@ class ServeCli {
 
   Uri main(String path) => Uri.parse('http://127.0.0.1:$port$path');
 
+  static int _attempts = 0;
+
   Future<String> pair({
     String model = 'SM-S936U',
     String? code,
+    String? attemptId,
   }) async {
     final response = await sendHttp(
       'POST',
       main('/v1/pair'),
       json: PairRequest(
         code: code ?? newest[2]!,
+        attemptId: attemptId ??
+            'cli-attempt-${(_attempts++).toString().padLeft(8, '0')}',
         device: DeviceInfo(
           model: model,
           androidSdk: 36,
@@ -524,6 +529,52 @@ void main() {
       final all = '${cli.outText}${cli.errText}';
       expect(all, isNot(contains(token)));
       expect(all, isNot(contains(secret)));
+    });
+  });
+
+  group('a pairing whose answer was lost', () {
+    const attempt = 'cli-lost-answer-0001';
+
+    test('the phone is announced once, however often it asks', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final code = cli.code;
+      final token =
+          await cli.pair(model: 'SM-S936U', code: code, attemptId: attempt);
+      await waitFor(() => cli.outText.contains('Phone paired: SM-S936U'));
+      final again =
+          await cli.pair(model: 'SM-S936U', code: code, attemptId: attempt);
+      expect(again, token);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect('Phone paired: SM-S936U'.allMatches(cli.outText), hasLength(1));
+      await cli.finish();
+    });
+
+    test('no second banner, and the code stays the new one', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final code = cli.code;
+      await cli.pair(code: code, attemptId: attempt);
+      await waitFor(() => cli.banners >= 2);
+      final next = cli.newest[2]!;
+      await cli.pair(code: code, attemptId: attempt);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(cli.banners, 2);
+      expect(cli.newest[2], next);
+      expect(cli.qrCalls, hasLength(2));
+      await cli.finish();
+    });
+
+    test('the replayed token is never printed', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final code = cli.code;
+      final token = await cli.pair(code: code, attemptId: attempt);
+      await cli.pair(code: code, attemptId: attempt);
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect('${cli.outText}${cli.errText}', isNot(contains(token)));
+      expect('${cli.outText}${cli.errText}', isNot(contains(attempt)));
+      await cli.finish();
     });
   });
 

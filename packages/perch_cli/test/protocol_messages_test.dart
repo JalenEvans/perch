@@ -13,7 +13,9 @@ import 'package:test/test.dart';
 ///   `fromJson` for anything that is not a valid message;
 /// - value classes with `toJson()`, `fromJson(Object? json)` and `==`:
 ///   `DeviceInfo({model, androidSdk, shellVersionName})`,
-///   `PairRequest({code, device})`, `PairResponse({token, serverName})`,
+///   `PairRequest({code, attemptId, device})` (`attemptId`: the phone's own
+///   random id of one pairing attempt, 16..64 characters of `A-Za-z0-9_-`;
+///   see `isValidAttemptId`), `PairResponse({token, serverName})`,
 ///   `FileDigest({sha256, size})`, `AssetEntry({path, sha256, size})`,
 ///   `SessionManifest({rev, projectId, projectName, engineRev, kernel,
 ///   assets})`, `DeviceStatus({projectId, rev, state, vmServiceUri, message})`
@@ -86,6 +88,7 @@ void main() {
     test('pair_request', () {
       final message = PairRequest(
         code: 'K7MQ3X',
+        attemptId: 'attempt-0123456789ab',
         device: const DeviceInfo(
           model: 'SM-S936U',
           androidSdk: 36,
@@ -235,7 +238,7 @@ void main() {
 
   group('PairRequest and PairResponse', () {
     test('a missing or mistyped field is an error naming it', () {
-      for (final field in <String>['code', 'device']) {
+      for (final field in <String>['code', 'attemptId', 'device']) {
         final json = copy(golden('pair_request'))..remove(field);
         expect(
             () => PairRequest.fromJson(json), protocolError(contains(field)));
@@ -270,6 +273,76 @@ void main() {
         ),
         protocolError(contains('token')),
       );
+    });
+
+    test('attemptId must be a string', () {
+      for (final value in <Object?>[
+        7,
+        null,
+        true,
+        <String>['x'],
+        1.5
+      ]) {
+        expect(
+          () => PairRequest.fromJson(
+              copy(golden('pair_request'))..['attemptId'] = value),
+          protocolError(contains('attemptId')),
+          reason: '$value',
+        );
+      }
+    });
+
+    test('attemptId is 16 to 64 characters of letters, numbers, _ and -', () {
+      for (final bad in <String>[
+        '',
+        'short',
+        'a' * 15,
+        'a' * 65,
+        'attempt 0123456789ab',
+        'attempt/0123456789ab',
+        'attempt.0123456789ab',
+        'attempt=0123456789ab',
+        'attempt-0123456789\u00e9',
+        'attempt-0123456789a\n',
+        '../../../../etc/passwd',
+      ]) {
+        expect(
+          () => PairRequest.fromJson(
+              copy(golden('pair_request'))..['attemptId'] = bad),
+          protocolError(contains('attemptId')),
+          reason: '"$bad"',
+        );
+      }
+      for (final good in <String>[
+        'a' * 16,
+        'a' * 64,
+        'AbC_dEf-0123456789',
+        'Zz9_-Zz9_-Zz9_-Zz9_-',
+        'x7Qk2v9LmN0pRtUwYz_-Ab',
+      ]) {
+        expect(
+          PairRequest.fromJson(
+                  copy(golden('pair_request'))..['attemptId'] = good)
+              .attemptId,
+          good,
+        );
+      }
+    });
+
+    test('the attempt id is in the JSON, as given', () {
+      const message = PairRequest(
+        code: 'K7MQ3X',
+        attemptId: 'AbC_dEf-0123456789',
+        device: DeviceInfo(model: 'm', androidSdk: 30, shellVersionName: 'v'),
+      );
+      expect(message.toJson()['attemptId'], 'AbC_dEf-0123456789');
+    });
+
+    test('a different attempt id is a different request', () {
+      final a = PairRequest.fromJson(golden('pair_request'));
+      final b = PairRequest.fromJson(
+          copy(golden('pair_request'))..['attemptId'] = 'another-attempt-0001');
+      expect(a, isNot(b));
     });
 
     test('an empty code, token or server name is an error', () {

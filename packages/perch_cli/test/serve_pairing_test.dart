@@ -9,6 +9,28 @@ import 'support/serve_rig.dart';
 /// S1, S2 and the landing page of `perch serve` (PerchServer, see
 /// support/serve_rig.dart for the API).
 ///
+/// A pairing whose answer never arrived (device acceptance bug: the phone's
+/// request reached `perch serve` just after the app restarted, before Android
+/// let the app use the network; the pairing succeeded, the answer was lost and
+/// the single-use code was burnt). The phone now makes an `attemptId` once per
+/// pairing attempt and sends it with every try:
+/// - a request whose code was already used, from the SAME attemptId that
+///   paired with it, within `pairReplayWindow` (a `PerchServeConfig` option,
+///   default 5 minutes) of that pairing, is answered 200 with the very same
+///   `PairResponse` (same token and server name), whatever the code's own
+///   expiry; a replay creates no second device, does not rotate the code
+///   again, is not a wrong try (and is not refused by a lockout), is never
+///   logged with its attempt id, and does not print `Phone paired` again;
+/// - any other request for a used code is what it always was: 403
+///   `wrong_code`, counted as a wrong try (another attemptId, the same one with
+///   another code, a replay after the window);
+/// - a valid current code always pairs normally, whatever the attemptId did
+///   before (a new device, a new token);
+/// - an invalid `attemptId` (missing, not 16..64 characters of `A-Za-z0-9_-`)
+///   is 400 `bad_request` naming `attemptId`, and not a try;
+/// - the attemptId is a capability: it is not in `/control/devices` nor in any
+///   log line.
+///
 /// Pairing, `POST /v1/pair` with a `PairRequest`:
 /// - the right code: 200 with a `PairResponse` (a fresh well-formed token, the
 ///   configured server name), JSON. The code is consumed: the server issues a
@@ -495,6 +517,331 @@ void main() {
       );
       expect(response.status, 404);
       expect(response.error, 'not_found');
+    });
+  });
+
+  group('a pairing whose answer was lost: the same attempt asks again', () {
+    const attempt = 'attempt-lost-answer-0001';
+
+    Future<(ServeRig, String, String)> paired({
+      Duration? window,
+      Duration ttl = const Duration(minutes: 10),
+    }) async {
+      final rig =
+          await ServeRig.start(pairReplayWindow: window, pairingTtl: ttl);
+      final code = rig.server.currentPairingCode;
+      final first = await rig.postPair(code: code, attemptId: attempt);
+      expect(first.status, 200, reason: first.text);
+      return (rig, code, PairResponse.fromJson(first.json).token);
+    }
+
+    Future<List<Object?>> devices(ServeRig rig) async => (await rig.send(
+          'GET',
+          rig.control('/control/devices'),
+          headers: rig.secret,
+        ))
+            .map['devices']! as List<Object?>;
+
+    test('the same token comes back', () async {
+      final (rig, code, token) = await paired();
+      final again = await rig.postPair(code: code, attemptId: attempt);
+      expect(again.status, 200, reason: again.text);
+      final response = PairResponse.fromJson(again.json);
+      expect(response.token, token);
+      expect(response.serverName, 'dev-laptop');
+      expect(again.headers['content-type'], contains('application/json'));
+    });
+
+    test('as often as it asks', () async {
+      final (rig, code, token) = await paired();
+      for (var i = 0; i < 4; i++) {
+        final again = await rig.postPair(code: code, attemptId: attempt);
+        expect(PairResponse.fromJson(again.json).token, token,
+            reason: 'try $i');
+      }
+    });
+
+    test('the code may be typed with a hyphen and in lower case', () async {
+      final (rig, code, token) = await paired();
+      final again = await rig.postPair(
+        code: formatPairingCode(code).toLowerCase(),
+        attemptId: attempt,
+      );
+      expect(PairResponse.fromJson(again.json).token, token);
+    });
+
+    test('the token works', () async {
+      final (rig, code, _) = await paired();
+      final again = PairResponse.fromJson(
+          (await rig.postPair(code: code, attemptId: attempt)).json);
+      await rig.publish();
+      final manifest = await rig.manifest(again.token);
+      expect(manifest.rev, 1);
+    });
+
+    test('no second device is made', () async {
+      final (rig, code, _) = await paired();
+      await rig.postPair(code: code, attemptId: attempt);
+      await rig.postPair(code: code, attemptId: attempt);
+      expect(await devices(rig), hasLength(1));
+    });
+
+    test('the code is not rotated again', () async {
+      final (rig, code, _) = await paired();
+      final next = rig.server.currentPairingCode;
+      expect(next, isNot(code));
+      await rig.postPair(code: code, attemptId: attempt);
+      expect(rig.server.currentPairingCode, next);
+    });
+
+    test('the new code still works after a replay', () async {
+      final (rig, code, _) = await paired();
+      await rig.postPair(code: code, attemptId: attempt);
+      expect((await rig.postPair()).status, 200);
+    });
+
+    test('another attempt id with the used code is a wrong code', () async {
+      final (rig, code, token) = await paired();
+      final other =
+          await rig.postPair(code: code, attemptId: 'another-attempt-0002');
+      expect(other.status, 403);
+      expect(other.error, 'wrong_code');
+      expect(other.text, isNot(contains(token)));
+    });
+
+    test('the same attempt id with another code is a wrong code', () async {
+      final (rig, code, token) = await paired();
+      final wrong = code == 'AAAAAA' ? 'BBBBBB' : 'AAAAAA';
+      final response = await rig.postPair(code: wrong, attemptId: attempt);
+      expect(response.status, 403);
+      expect(response.error, 'wrong_code');
+      expect(response.text, isNot(contains(token)));
+    });
+
+    test('the same attempt id with the NEW code pairs normally', () async {
+      final (rig, _, token) = await paired();
+      final response = await rig.postPair(attemptId: attempt);
+      expect(response.status, 200);
+      expect(PairResponse.fromJson(response.json).token, isNot(token));
+      expect(await devices(rig), hasLength(2));
+    });
+
+    test('a replay of an earlier pairing, after another phone paired',
+        () async {
+      final (rig, code, token) = await paired();
+      final secondToken =
+          await rig.pair(attemptId: 'second-phone-attempt-01', model: 'second');
+      expect(secondToken, isNot(token));
+      final again = await rig.postPair(code: code, attemptId: attempt);
+      expect(PairResponse.fromJson(again.json).token, token);
+      expect(await devices(rig), hasLength(2));
+    });
+
+    test('two phones, each replaying, each get their own token', () async {
+      final rig = await ServeRig.start();
+      final codeA = rig.server.currentPairingCode;
+      final a = PairResponse.fromJson((await rig.postPair(
+              code: codeA, attemptId: 'phone-a-attempt-0001', model: 'a'))
+          .json);
+      final codeB = rig.server.currentPairingCode;
+      final b = PairResponse.fromJson((await rig.postPair(
+              code: codeB, attemptId: 'phone-b-attempt-0001', model: 'b'))
+          .json);
+      expect(
+        PairResponse.fromJson((await rig.postPair(
+                    code: codeA, attemptId: 'phone-a-attempt-0001'))
+                .json)
+            .token,
+        a.token,
+      );
+      expect(
+        PairResponse.fromJson((await rig.postPair(
+                    code: codeB, attemptId: 'phone-b-attempt-0001'))
+                .json)
+            .token,
+        b.token,
+      );
+      expect(a.token, isNot(b.token));
+    });
+
+    group('the window', () {
+      test('5 minutes by default, counted from the pairing', () async {
+        final (rig, code, token) = await paired();
+        rig.clock.advance(const Duration(minutes: 4, seconds: 59));
+        expect(
+          PairResponse.fromJson(
+                  (await rig.postPair(code: code, attemptId: attempt)).json)
+              .token,
+          token,
+        );
+        rig.clock.advance(const Duration(seconds: 2));
+        final late = await rig.postPair(code: code, attemptId: attempt);
+        expect(late.status, 403);
+        expect(late.error, 'wrong_code');
+      });
+
+      test('it is configurable', () async {
+        final (rig, code, token) =
+            await paired(window: const Duration(seconds: 30));
+        rig.clock.advance(const Duration(seconds: 29));
+        expect(
+          PairResponse.fromJson(
+                  (await rig.postPair(code: code, attemptId: attempt)).json)
+              .token,
+          token,
+        );
+        rig.clock.advance(const Duration(seconds: 2));
+        expect(
+            (await rig.postPair(code: code, attemptId: attempt)).status, 403);
+      });
+
+      test('a replay does not extend it', () async {
+        final (rig, code, _) = await paired();
+        rig.clock.advance(const Duration(minutes: 4));
+        expect(
+            (await rig.postPair(code: code, attemptId: attempt)).status, 200);
+        rig.clock.advance(const Duration(minutes: 2));
+        expect(
+            (await rig.postPair(code: code, attemptId: attempt)).status, 403);
+      });
+
+      test('it does not depend on the code\'s own expiry', () async {
+        final (rig, code, token) =
+            await paired(ttl: const Duration(seconds: 30));
+        rig.clock.advance(const Duration(minutes: 2));
+        final again = await rig.postPair(code: code, attemptId: attempt);
+        expect(again.status, 200, reason: again.text);
+        expect(PairResponse.fromJson(again.json).token, token);
+      });
+
+      test('the window is from the use, not from when the code was issued',
+          () async {
+        final rig = await ServeRig.start();
+        rig.clock.advance(const Duration(minutes: 9));
+        final code = rig.server.currentPairingCode;
+        final token = PairResponse.fromJson(
+                (await rig.postPair(code: code, attemptId: attempt)).json)
+            .token;
+        rig.clock.advance(const Duration(minutes: 3));
+        expect(
+          PairResponse.fromJson(
+                  (await rig.postPair(code: code, attemptId: attempt)).json)
+              .token,
+          token,
+        );
+      });
+    });
+
+    group('tries and lockout', () {
+      Future<void> wrong(ServeRig rig, int times) async {
+        final bad =
+            rig.server.currentPairingCode == 'AAAAAA' ? 'BBBBBB' : 'AAAAAA';
+        for (var i = 0; i < times; i++) {
+          expect((await rig.postPair(code: bad)).status, 403);
+        }
+      }
+
+      test('a replay is not a wrong try', () async {
+        final (rig, code, _) = await paired();
+        await wrong(rig, 4);
+        for (var i = 0; i < 3; i++) {
+          expect(
+              (await rig.postPair(code: code, attemptId: attempt)).status, 200);
+        }
+        await wrong(rig, 1); // the fifth wrong try, not the eighth
+        expect((await rig.postPair()).status, 429,
+            reason: 'locked after five wrong tries, replays not counted');
+      });
+
+      test(
+          'after the lockout a replay still works, a try with the new code does not',
+          () async {
+        final (rig, code, token) = await paired();
+        await wrong(rig, 5);
+        expect((await rig.postPair()).status, 429);
+        final again = await rig.postPair(code: code, attemptId: attempt);
+        expect(again.status, 200, reason: again.text);
+        expect(PairResponse.fromJson(again.json).token, token);
+      });
+
+      test('wrong codes still count and lock as before', () async {
+        final rig = await ServeRig.start();
+        await wrong(rig, 5);
+        final response = await rig.postPair();
+        expect(response.status, 429);
+        expect(response.error, 'locked');
+      });
+
+      test('a request for a used code that is no replay counts as a wrong try',
+          () async {
+        final (rig, code, _) = await paired();
+        for (var i = 0; i < 5; i++) {
+          final r = await rig.postPair(
+              code: code, attemptId: 'stranger-attempt-000$i');
+          expect(r.status, 403, reason: 'try $i');
+        }
+        expect((await rig.postPair()).status, 429);
+      });
+    });
+
+    group('the attempt id', () {
+      test('a missing, short, long or odd one is a bad request, not a try',
+          () async {
+        final rig = await ServeRig.start();
+        for (final id in <Object?>[
+          null,
+          '',
+          'short',
+          'a' * 15,
+          'a' * 65,
+          'attempt 0123456789ab',
+          'attempt/0123456789ab',
+          7,
+        ]) {
+          final json = rig.pairRequest().toJson();
+          if (id == null) {
+            json.remove('attemptId');
+          } else {
+            json['attemptId'] = id;
+          }
+          final response =
+              await rig.send('POST', rig.main('/v1/pair'), json: json);
+          expect(response.status, 400, reason: '$id');
+          expect(response.error, 'bad_request');
+          expect(response.map['message'], contains('attemptId'));
+        }
+        expect((await rig.postPair()).status, 200,
+            reason: 'no try was counted');
+      });
+
+      test('it is never in /control/devices', () async {
+        final (rig, _, _) = await paired();
+        final text = (await rig.send(
+          'GET',
+          rig.control('/control/devices'),
+          headers: rig.secret,
+        ))
+            .text;
+        expect(text, isNot(contains(attempt)));
+        expect(text.toLowerCase(), isNot(contains('attempt')));
+      });
+
+      test('it is never logged, nor the token', () async {
+        final (rig, code, token) = await paired();
+        await rig.postPair(code: code, attemptId: attempt);
+        await rig.postPair(code: code, attemptId: 'stranger-attempt-0099');
+        final all = rig.logs.join('\n');
+        expect(all, isNot(contains(attempt)));
+        expect(all, isNot(contains('stranger-attempt-0099')));
+        expect(all, isNot(contains(token)));
+      });
+
+      test('it is never in a landing page', () async {
+        final (rig, _, _) = await paired();
+        final page = await rig.send(
+            'GET', rig.main('/c/${rig.server.currentPairingCode}'));
+        expect(page.text, isNot(contains(attempt)));
+      });
     });
   });
 }

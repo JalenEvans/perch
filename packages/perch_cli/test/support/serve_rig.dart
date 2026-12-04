@@ -14,7 +14,7 @@ import 'package:test/test.dart';
 /// Pinned API (`lib/src/serve/serve.dart`):
 /// - `PerchServeConfig({required String host, int port = 8787, int
 ///   controlPort = 0, String serverName = 'perch', String? stateFile,
-///   Duration pairingTtl = 10 minutes, int maxPairingAttempts = 5, Duration
+///   Duration pairingTtl = 10 minutes, Duration pairReplayWindow = 5 minutes, int maxPairingAttempts = 5, Duration
 ///   longPollTimeout = 25 seconds, DateTime Function()? clock, Random? random,
 ///   void Function(String line)? log})`;
 /// - `PerchServer(PerchServeConfig)` with `Future<void> start()`, `Future<void>
@@ -112,24 +112,31 @@ class ServeRig {
     String host = '127.0.0.1',
     int port = 0,
     String serverName = 'dev-laptop',
+    Duration? pairReplayWindow,
   }) async {
     final tmp = Directory.systemTemp.createTempSync('perch_serve_');
     addTearDown(() => tmp.deleteSync(recursive: true));
     final clock = FakeClock();
     final logs = <String>[];
+    // `pairReplayWindow` (default 5 minutes): how long after a code was used
+    // the same attempt may ask again and get the same token. Passed only when
+    // a test sets it.
+    final named = <Symbol, Object?>{
+      #host: host,
+      #port: port,
+      #serverName: serverName,
+      #stateFile: stateFile,
+      #pairingTtl: pairingTtl,
+      #maxPairingAttempts: maxPairingAttempts,
+      #longPollTimeout: longPollTimeout,
+      #clock: clock.call,
+      #random: random ?? Random(1234),
+      #log: logs.add,
+      if (pairReplayWindow != null) #pairReplayWindow: pairReplayWindow,
+    };
     final server = PerchServer(
-      PerchServeConfig(
-        host: host,
-        port: port,
-        serverName: serverName,
-        stateFile: stateFile,
-        pairingTtl: pairingTtl,
-        maxPairingAttempts: maxPairingAttempts,
-        longPollTimeout: longPollTimeout,
-        clock: clock.call,
-        random: random ?? Random(1234),
-        log: logs.add,
-      ),
+      Function.apply(PerchServeConfig.new, <Object?>[], named)
+          as PerchServeConfig,
     );
     await server.start();
     addTearDown(server.close);
@@ -175,13 +182,21 @@ class ServeRig {
         headers: headers,
       );
 
+  static int _attempts = 0;
+
+  /// A fresh, valid attempt id (a new one for every call).
+  static String nextAttemptId() =>
+      'attempt-${(_attempts++).toString().padLeft(12, '0')}';
+
   PairRequest pairRequest({
     String? code,
+    String? attemptId,
     String model = 'SM-S936U',
     String shellVersionName = '3.50.0-perch-371f77202a73-t65d7b7ea',
   }) =>
       PairRequest(
         code: code ?? server.currentPairingCode,
+        attemptId: attemptId ?? nextAttemptId(),
         device: DeviceInfo(
           model: model,
           androidSdk: 36,
@@ -191,6 +206,7 @@ class ServeRig {
 
   Future<Resp> postPair({
     String? code,
+    String? attemptId,
     String model = 'SM-S936U',
     String? shellVersionName,
   }) =>
@@ -199,6 +215,7 @@ class ServeRig {
         main('/v1/pair'),
         json: pairRequest(
           code: code,
+          attemptId: attemptId,
           model: model,
           shellVersionName:
               shellVersionName ?? '3.50.0-perch-371f77202a73-t65d7b7ea',
@@ -209,9 +226,13 @@ class ServeRig {
   Future<String> pair({
     String model = 'SM-S936U',
     String? shellVersionName,
+    String? attemptId,
   }) async {
-    final response =
-        await postPair(model: model, shellVersionName: shellVersionName);
+    final response = await postPair(
+      model: model,
+      shellVersionName: shellVersionName,
+      attemptId: attemptId,
+    );
     expect(response.status, 200, reason: response.text);
     return PairResponse.fromJson(response.json).token;
   }
