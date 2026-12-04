@@ -58,10 +58,6 @@ Harness harness({
 }
 
 void main() {
-  test('perchVersion is 0.1.0', () {
-    expect(perchVersion, '0.1.0');
-  });
-
   group('--version', () {
     test('prints the version and exits 0', () async {
       final h = harness();

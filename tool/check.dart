@@ -26,28 +26,19 @@ const List<String> _candidates = <String>[
   'tool',
 ];
 
-final RegExp _flutterSdkDependency = RegExp(
-  r'^[ \t]+sdk:[ \t]*flutter(?:[ \t]|\r?$)',
-  multiLine: true,
-);
-
 Future<void> main(List<String> args) async {
-  String? version;
-  String? sdkArg;
-  for (var i = 0; i < args.length; i++) {
-    final arg = args[i];
-    if (arg == '--sdk') {
-      if (i + 1 >= args.length) _usage('--sdk needs a directory');
-      sdkArg = args[++i];
-    } else if (arg.startsWith('-')) {
-      _usage('unknown option $arg');
-    } else if (version == null) {
-      version = arg;
-    } else {
-      _usage('unexpected argument $arg');
-    }
+  final CheckArgs parsed;
+  try {
+    parsed = parseCheckArgs(args);
+  } on VerifyUsageError catch (e) {
+    stderr.writeln('error: ${e.message}');
+    stderr.writeln(
+      'usage: dart run tool/check.dart <flutter-version> [--sdk <dir>]',
+    );
+    exit(e.exitCode);
   }
-  if (version == null) _usage('missing <flutter-version>');
+  final version = parsed.version;
+  final sdkArg = parsed.sdkDir;
 
   final env = Platform.environment;
   final os = Platform.operatingSystem;
@@ -87,9 +78,7 @@ Future<void> main(List<String> args) async {
     final dir = Directory('$root/$package');
     final pubspec = File('${dir.path}/pubspec.yaml');
     if (!pubspec.existsSync()) continue;
-    isFlutter[package] = _flutterSdkDependency.hasMatch(
-      pubspec.readAsStringSync(),
-    );
+    isFlutter[package] = pubspecUsesFlutter(pubspec.readAsStringSync());
     hasTests[package] = _hasTests(Directory('${dir.path}/test'));
   }
   if (isFlutter.isEmpty) {
@@ -118,13 +107,6 @@ Future<void> main(List<String> args) async {
     stdout.writeln('\nAll checks passed on Flutter $version.');
   }
   exit(code);
-}
-
-Never _usage(String problem) {
-  stderr.writeln('error: $problem');
-  stderr.writeln('usage: dart run tool/check.dart <flutter-version> '
-      '[--sdk <dir>]');
-  exit(64);
 }
 
 SdkPaths _pickSdk(

@@ -270,6 +270,186 @@ VerifyArgs parseVerifyArgs(List<String> args) {
   return VerifyArgs(sdkDir: sdkDir, versions: versions);
 }
 
+/// Reads the command line of `tool/release_check.dart`: the value of `--tag`
+/// (passed on as given), or null when there is none.
+///
+/// Throws [VerifyUsageError] for `--tag` without a name (or followed by an
+/// option), an unknown option, or a stray argument.
+String? parseReleaseCheckArgs(List<String> args) {
+  String? tag;
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if (arg == '--tag') {
+      if (i + 1 >= args.length || args[i + 1].startsWith('-')) {
+        throw const VerifyUsageError('--tag needs a tag name');
+      }
+      tag = args[++i];
+    } else if (arg.startsWith('-')) {
+      throw VerifyUsageError('unknown option $arg');
+    } else {
+      throw VerifyUsageError('unexpected argument $arg');
+    }
+  }
+  return tag;
+}
+
+final RegExp _topLevelVersion =
+    RegExp(r'^version:[ \t]*(.*)$', multiLine: true);
+
+/// The top-level `version:` of a pubspec, as written (`0.1.0+3` keeps its
+/// build metadata) but without quotes, comment and padding. Null when there is
+/// none or it is empty. An indented `version:` belongs to something else.
+String? pubspecVersionOf(String pubspecText) {
+  final match = _topLevelVersion.firstMatch(pubspecText);
+  if (match == null) return null;
+  var value = match[1]!.replaceFirst(RegExp(r'\s+#.*$'), '').trim();
+  if (value.length >= 2 &&
+      (value.startsWith('"') && value.endsWith('"') ||
+          value.startsWith("'") && value.endsWith("'"))) {
+    value = value.substring(1, value.length - 1).trim();
+  }
+  return value.isEmpty ? null : value;
+}
+
+final RegExp _perchVersionConst = RegExp(
+  r'''^[ \t]*const\s+(?:String\s+)?perchVersion\s*=\s*(['"])([^'"\r\n]*)\1''',
+  multiLine: true,
+);
+
+/// The string of the `const String perchVersion = '...';` declaration in
+/// [dartSource] (not a commented-out one, and the name must be exact), or null.
+String? perchVersionOf(String dartSource) {
+  final value = _perchVersionConst.firstMatch(dartSource)?[2];
+  return (value == null || value.isEmpty) ? null : value;
+}
+
+/// The parsed command line of `tool/release_assets.dart`.
+class ReleaseAssetsArgs {
+  /// Creates arguments for [command] (`notes` or `checksums`) and [version],
+  /// with the [changelog] file (used by `notes`).
+  const ReleaseAssetsArgs({
+    required this.command,
+    required this.version,
+    this.changelog = 'CHANGELOG.md',
+  });
+
+  /// `notes` or `checksums`.
+  final String command;
+
+  /// The release version, without the `v`.
+  final String version;
+
+  /// The changelog `notes` reads; `CHANGELOG.md` by default.
+  final String changelog;
+}
+
+/// Parses `notes <version> [--changelog <file>]` or `checksums <version>`.
+/// Throws [VerifyUsageError] for bad usage.
+ReleaseAssetsArgs parseReleaseAssetsArgs(List<String> args) {
+  if (args.isEmpty) throw const VerifyUsageError('missing command');
+  final command = args.first;
+  if (command != 'notes' && command != 'checksums') {
+    throw VerifyUsageError('unknown command $command');
+  }
+  String? version;
+  var changelog = 'CHANGELOG.md';
+  for (var i = 1; i < args.length; i++) {
+    final arg = args[i];
+    if (arg == '--changelog') {
+      if (command != 'notes') {
+        throw const VerifyUsageError('--changelog belongs to notes only');
+      }
+      if (i + 1 >= args.length || args[i + 1].startsWith('-')) {
+        throw const VerifyUsageError('--changelog needs a file');
+      }
+      changelog = args[++i];
+    } else if (arg.startsWith('-')) {
+      throw VerifyUsageError('unknown option $arg');
+    } else if (version != null) {
+      throw VerifyUsageError('unexpected argument $arg');
+    } else {
+      version = arg;
+    }
+  }
+  if (version == null) {
+    throw VerifyUsageError('$command needs a <version>');
+  }
+  return ReleaseAssetsArgs(
+    command: command,
+    version: version,
+    changelog: changelog,
+  );
+}
+
+/// The `SHA256SUMS` text for the five archives of [version], from the output
+/// of `sha256sum`. The output must hold exactly those five: a missing archive
+/// or an unexpected file is a [ReleaseError] naming it (a stray file in the
+/// release directory should stop the release, not be published unchecked).
+String checksumsFromSha256sum(String sha256sumOutput, String version) {
+  final digests = parseSha256sumOutput(sha256sumOutput);
+  final expected = assetNames(version);
+  final missing = expected.where((n) => !digests.containsKey(n)).toList();
+  final extra = digests.keys.where((n) => !expected.contains(n)).toList();
+  if (missing.isNotEmpty || extra.isNotEmpty) {
+    throw ReleaseError(
+      'The release assets are not the five archives of $version '
+      '(missing: ${missing.isEmpty ? 'none' : missing.join(', ')}; '
+      'unexpected: ${extra.isEmpty ? 'none' : extra.join(', ')}).',
+    );
+  }
+  return checksumFile(digests);
+}
+
+/// The parsed command line of `tool/check.dart`.
+class CheckArgs {
+  /// Creates arguments with the Flutter [version] and an optional [sdkDir].
+  const CheckArgs({required this.version, this.sdkDir});
+
+  /// The Flutter version to check against.
+  final String version;
+
+  /// The `--sdk` directory, if given.
+  final String? sdkDir;
+}
+
+/// Parses `<flutter-version> [--sdk <dir>]`, in any order. Throws
+/// [VerifyUsageError] for no version, a second version, `--sdk` without a
+/// directory (or followed by an option), or an unknown option.
+CheckArgs parseCheckArgs(List<String> args) {
+  String? version;
+  String? sdkDir;
+  for (var i = 0; i < args.length; i++) {
+    final arg = args[i];
+    if (arg == '--sdk') {
+      if (i + 1 >= args.length || args[i + 1].startsWith('-')) {
+        throw const VerifyUsageError('--sdk needs a directory');
+      }
+      sdkDir = args[++i];
+    } else if (arg.startsWith('-')) {
+      throw VerifyUsageError('unknown option $arg');
+    } else if (version != null) {
+      throw VerifyUsageError('unexpected argument $arg');
+    } else {
+      version = arg;
+    }
+  }
+  if (version == null) {
+    throw const VerifyUsageError('missing <flutter-version>');
+  }
+  return CheckArgs(version: version, sdkDir: sdkDir);
+}
+
+final RegExp _flutterSdkDependency = RegExp(
+  r'^[ \t]+sdk:[ \t]*flutter(?:[ \t]|\r?$)',
+  multiLine: true,
+);
+
+/// Whether a pubspec depends on Flutter: some indented `sdk: flutter` line.
+/// (`sdk: flutter_test`, an SDK constraint, a `flutter:` section and comments
+/// don't count.)
+bool pubspecUsesFlutter(String pubspecText) =>
+    _flutterSdkDependency.hasMatch(pubspecText);
+
 /// One command of a check run.
 class CheckStep {
   /// Creates a step that runs [executable] with [arguments] in
@@ -381,6 +561,225 @@ Future<int> runChecks({
     if (code != 0) return code;
   }
   return 0;
+}
+
+/// Something that cannot be released (a bad tag, a missing changelog entry,
+/// a bad checksum).
+class ReleaseError implements Exception {
+  /// Creates an error with a [message].
+  const ReleaseError(this.message);
+
+  /// What cannot be released, and why.
+  final String message;
+
+  @override
+  String toString() => 'ReleaseError: $message';
+}
+
+/// A release tag, read by [versionFromTag].
+class ReleaseTag {
+  /// Creates a tag with its [version] (no `v`) and whether it is a
+  /// [prerelease].
+  const ReleaseTag({required this.version, required this.prerelease});
+
+  /// The version, without the leading `v`.
+  final String version;
+
+  /// Whether the tag has a `-<prerelease>` part.
+  final bool prerelease;
+}
+
+final RegExp _releaseTag = RegExp(
+  r'^v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
+  r'(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$',
+);
+
+/// Reads [tag], a bare tag name such as `github.ref_name`:
+/// `v<major>.<minor>.<patch>` with an optional `-<prerelease>`.
+///
+/// Throws [ReleaseError] naming [tag] if it is not a release tag.
+ReleaseTag versionFromTag(String tag) {
+  final match = _releaseTag.firstMatch(tag);
+  if (match == null) {
+    throw ReleaseError(
+      'Not a release tag: "$tag" (expected v<major>.<minor>.<patch> with an '
+      'optional -<prerelease>, for example v0.1.0 or v0.2.0-rc.1).',
+    );
+  }
+  return ReleaseTag(version: match[1]!, prerelease: match[2] != null);
+}
+
+/// Null if [tag] is the release of [pubspecVersion] (its `+build` metadata is
+/// ignored); otherwise a message naming both. A [tag] that is not a release
+/// tag gives a message naming the tag.
+String? checkTagMatchesPubspec(String tag, String pubspecVersion) {
+  final ReleaseTag parsed;
+  try {
+    parsed = versionFromTag(tag);
+  } on ReleaseError catch (e) {
+    return e.message;
+  }
+  final plus = pubspecVersion.indexOf('+');
+  final version =
+      plus == -1 ? pubspecVersion : pubspecVersion.substring(0, plus);
+  if (parsed.version != version) {
+    return 'The tag $tag is version ${parsed.version}, but the pubspec says '
+        '$version.';
+  }
+  return null;
+}
+
+final RegExp _changelogHeading = RegExp(r'^## \[?([^\]\s]+)\]?(?:\s.*)?$');
+
+/// The text of the `## <version>` section of [changelog]: from after its
+/// heading to the next `## ` heading or the end of the file, without
+/// surrounding blank lines, with LF line endings. The version must match
+/// exactly. Throws [ReleaseError] if it is missing or its body is empty.
+String releaseNotes(String changelog, String version) {
+  final lines = changelog.replaceAll('\r\n', '\n').split('\n');
+  final start = lines.indexWhere((line) {
+    final match = _changelogHeading.firstMatch(line);
+    return match != null && match[1] == version;
+  });
+  if (start == -1) {
+    throw ReleaseError('The changelog has no "## $version" section.');
+  }
+  var end = start + 1;
+  while (end < lines.length && !lines[end].startsWith('## ')) {
+    end++;
+  }
+  final body = lines.sublist(start + 1, end);
+  while (body.isNotEmpty && body.first.trim().isEmpty) {
+    body.removeAt(0);
+  }
+  while (body.isNotEmpty && body.last.trim().isEmpty) {
+    body.removeLast();
+  }
+  if (body.isEmpty) {
+    throw ReleaseError('The changelog section "## $version" is empty.');
+  }
+  return body.join('\n');
+}
+
+/// The name of the checksums file of a release.
+const String checksumsFileName = 'SHA256SUMS';
+
+final RegExp _sha256 = RegExp(r'^[0-9a-fA-F]{64}$');
+
+/// The text of a `SHA256SUMS` file that `sha256sum -c` reads: one
+/// `<64 lowercase hex>  <name>` line per entry, sorted by name, LF endings, a
+/// final newline. An empty map gives ''.
+///
+/// Throws [ReleaseError] for a digest that is not 64 hex digits, or a name
+/// that is empty or has whitespace or a path separator.
+String checksumFile(Map<String, String> sha256ByName) {
+  for (final entry in sha256ByName.entries) {
+    if (!_sha256.hasMatch(entry.value)) {
+      throw ReleaseError(
+        'Not a SHA-256 digest for "${entry.key}": "${entry.value}".',
+      );
+    }
+    if (entry.key.isEmpty || RegExp(r'[\s/\\]').hasMatch(entry.key)) {
+      throw ReleaseError(
+        'Not a file name for a checksum line: "${entry.key}".',
+      );
+    }
+  }
+  final names = sha256ByName.keys.toList()..sort();
+  final out = StringBuffer();
+  for (final name in names) {
+    out.write('${sha256ByName[name]!.toLowerCase()}  $name\n');
+  }
+  return out.toString();
+}
+
+final RegExp _sha256sumLine = RegExp(r'^([0-9a-fA-F]{64}) [ *](\S+)$');
+
+/// Reads the output of `sha256sum <files>` (`<digest>  <name>`, or
+/// `<digest> *<name>` in binary mode; a leading `./` on a name is dropped)
+/// into a map from name to digest. Blank lines are skipped.
+///
+/// Throws [ReleaseError] for a line of any other shape, or a name that
+/// appears twice.
+Map<String, String> parseSha256sumOutput(String text) {
+  final out = <String, String>{};
+  for (final raw in text.replaceAll('\r\n', '\n').split('\n')) {
+    final line = raw.trimRight();
+    if (line.isEmpty) continue;
+    final match = _sha256sumLine.firstMatch(line);
+    if (match == null) {
+      throw ReleaseError('Not a sha256sum line: "$line".');
+    }
+    var name = match[2]!;
+    if (name.startsWith('./')) name = name.substring(2);
+    if (out.containsKey(name)) {
+      throw ReleaseError('"$name" appears twice in the sha256sum output.');
+    }
+    out[name] = match[1]!;
+  }
+  return out;
+}
+
+/// The five archives of release [version], in order: macOS (arm64, x64),
+/// Linux (x64, arm64) as `.tar.gz`, Windows (x64) as `.zip`.
+List<String> assetNames(String version) {
+  if (version.isEmpty) {
+    throw ArgumentError.value(version, 'version', 'must not be empty');
+  }
+  return <String>[
+    'perch-$version-macos-arm64.tar.gz',
+    'perch-$version-macos-x64.tar.gz',
+    'perch-$version-linux-x64.tar.gz',
+    'perch-$version-linux-arm64.tar.gz',
+    'perch-$version-windows-x64.zip',
+  ];
+}
+
+/// What is inconsistent about a release, as messages; empty when consistent.
+///
+/// Checks that `perchVersion` ([cliVersion]) is the pubspec's version (without
+/// `+build`), that the package's copies of the changelog and LICENSE equal the
+/// repo-root ones (line endings aside), that the changelog has a non-empty
+/// section for the version, and, if [tag] is given, that it is that version's
+/// tag.
+List<String> releaseProblems({
+  required String pubspecVersion,
+  required String cliVersion,
+  required String rootChangelog,
+  required String packageChangelog,
+  required String rootLicense,
+  required String packageLicense,
+  String? tag,
+}) {
+  String lf(String text) => text.replaceAll('\r\n', '\n');
+  final plus = pubspecVersion.indexOf('+');
+  final version =
+      plus == -1 ? pubspecVersion : pubspecVersion.substring(0, plus);
+
+  final problems = <String>[];
+  if (cliVersion != version) {
+    problems.add(
+      'perchVersion is $cliVersion but the pubspec version is $version.',
+    );
+  }
+  if (lf(rootChangelog) != lf(packageChangelog)) {
+    problems.add(
+      'packages/perch_cli/CHANGELOG.md differs from the root CHANGELOG.md.',
+    );
+  }
+  if (lf(rootLicense) != lf(packageLicense)) {
+    problems.add('packages/perch_cli/LICENSE differs from the root LICENSE.');
+  }
+  try {
+    releaseNotes(rootChangelog, version);
+  } on ReleaseError catch (e) {
+    problems.add(e.message);
+  }
+  if (tag != null) {
+    final message = checkTagMatchesPubspec(tag, pubspecVersion);
+    if (message != null) problems.add(message);
+  }
+  return problems;
 }
 
 String _normalizeLineEndings(String text) => text.replaceAll('\r\n', '\n');
