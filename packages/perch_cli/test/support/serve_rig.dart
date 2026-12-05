@@ -214,6 +214,7 @@ class ServeRig {
     String? attemptId,
     String model = 'SM-S936U',
     String shellVersionName = '3.50.0-perch-371f77202a73-t65d7b7ea',
+    String? installId,
   }) =>
       PairRequest(
         code: code ?? server.currentPairingCode,
@@ -222,6 +223,7 @@ class ServeRig {
           model: model,
           androidSdk: 36,
           shellVersionName: shellVersionName,
+          installId: installId,
         ),
       );
 
@@ -230,6 +232,7 @@ class ServeRig {
     String? attemptId,
     String model = 'SM-S936U',
     String? shellVersionName,
+    String? installId,
   }) =>
       send(
         'POST',
@@ -237,6 +240,7 @@ class ServeRig {
         json: pairRequest(
           code: code,
           attemptId: attemptId,
+          installId: installId,
           model: model,
           shellVersionName:
               shellVersionName ?? '3.50.0-perch-371f77202a73-t65d7b7ea',
@@ -248,11 +252,13 @@ class ServeRig {
     String model = 'SM-S936U',
     String? shellVersionName,
     String? attemptId,
+    String? installId,
   }) async {
     final response = await postPair(
       model: model,
       shellVersionName: shellVersionName,
       attemptId: attemptId,
+      installId: installId,
     );
     expect(response.status, 200, reason: response.text);
     return PairResponse.fromJson(response.json).token;

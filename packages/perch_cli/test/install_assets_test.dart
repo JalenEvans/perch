@@ -458,8 +458,7 @@ void main() {
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(),
-        adb(<String>['uninstall', kShellPackage]),
-        adb(<String>['install', rig.apkPath]),
+        adb(<String>['install', '-r', '-d', rig.apkPath]),
         ...kernelFlow(dir),
         ...assetFlow(dir, typicalEntries),
       ]);

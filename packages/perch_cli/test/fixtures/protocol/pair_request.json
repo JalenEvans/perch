@@ -5,6 +5,7 @@
   "device": {
     "model": "SM-S936U",
     "androidSdk": 36,
-    "shellVersionName": "3.50.0-perch-371f77202a73-t65d7b7ea"
+    "shellVersionName": "3.50.0-perch-371f77202a73-t65d7b7ea",
+    "installId": "install-0123456789abcdef"
   }
 }

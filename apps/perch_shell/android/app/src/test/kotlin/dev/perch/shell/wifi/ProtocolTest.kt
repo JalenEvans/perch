@@ -21,7 +21,11 @@ import org.junit.Test
  * - data classes, each with `fun toJson(): JSONObject` (`protocolVersion` is
  *   included, optional fields that are null are left out) and a companion
  *   `fun fromJson(text: String)`:
- *   `DeviceInfo(model: String, androidSdk: Int, shellVersionName: String)`,
+ *   `DeviceInfo(model: String, androidSdk: Int, shellVersionName: String,
+ *   installId: String? = null)` (`installId`: the random id the shell keeps, 16..64
+ *   characters of `A-Za-z0-9_-`, see `isValidInstallId`; optional on the wire:
+ *   absent or JSON null reads as null and `toJson` leaves it out; an invalid one
+ *   is a `ProtocolException` naming `installId`),
  *   `PairRequest(code: String, attemptId: String, device: DeviceInfo)` (the
  *   `attemptId` is the phone's own random id of one pairing attempt: 16..64
  *   characters of `A-Za-z0-9_-`, see `isValidAttemptId`; the golden file has
@@ -120,7 +124,7 @@ class ProtocolTest {
         val message = PairRequest(
             "K7MQ3X",
             "attempt-0123456789ab",
-            DeviceInfo("SM-S936U", 36, "3.50.0-perch-371f77202a73-t65d7b7ea"),
+            DeviceInfo("SM-S936U", 36, "3.50.0-perch-371f77202a73-t65d7b7ea", "install-0123456789abcdef"),
         )
         assertTrue(jsonEquals(message.toJson(), Fixtures.json("pair_request")))
         assertEquals(message, PairRequest.fromJson(Fixtures.text("pair_request")))
@@ -272,6 +276,46 @@ class ProtocolTest {
             val json = copyOf(Fixtures.json("pair_response")).also { it.remove(field) }
             assertRejected(field) { PairResponse.fromJson(json.toString()) }
         }
+    }
+
+    @Test
+    fun anInstallIdIsOptionalAndLeftOutWhenNull() {
+        for (edit in listOf<(JSONObject) -> Unit>(
+            { it.getJSONObject("device").remove("installId") },
+            { it.getJSONObject("device").put("installId", JSONObject.NULL) },
+        )) {
+            val json = copyOf(Fixtures.json("pair_request"))
+            edit(json)
+            val parsed = PairRequest.fromJson(json.toString())
+            assertNull(parsed.device.installId)
+            assertFalse(parsed.toJson().getJSONObject("device").has("installId"))
+            assertEquals("SM-S936U", parsed.device.model)
+        }
+    }
+
+    @Test
+    fun anInstallIdIsSixteenToSixtyFourSafeCharacters() {
+        for (value in listOf<Any?>(
+            "", "short", "a".repeat(15), "a".repeat(65), "install id 0123456789",
+            "install/0123456789abc", "install.0123456789abc", "install-0123456789ab\n", 7, true,
+            JSONArray(),
+        )) {
+            val json = copyOf(Fixtures.json("pair_request"))
+            json.getJSONObject("device").put("installId", value)
+            assertRejected("installId") { PairRequest.fromJson(json.toString()) }
+        }
+        for (good in listOf("a".repeat(16), "a".repeat(64), "Install_ID-0123456789")) {
+            val json = copyOf(Fixtures.json("pair_request"))
+            json.getJSONObject("device").put("installId", good)
+            assertEquals(good, PairRequest.fromJson(json.toString()).device.installId)
+        }
+    }
+
+    @Test
+    fun aDifferentInstallIdIsADifferentRequest() {
+        val a = PairRequest.fromJson(Fixtures.text("pair_request"))
+        assertNotEquals(a, a.copy(device = a.device.copy(installId = "another-install-id-0001")))
+        assertNotEquals(a, a.copy(device = a.device.copy(installId = null)))
     }
 
     @Test

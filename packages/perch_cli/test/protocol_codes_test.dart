@@ -41,6 +41,10 @@ import 'package:test/test.dart';
 /// Shell keys: `bool isValidShellKey(String)`: exactly 8 lower-case hex
 /// characters (the key of a generic shell build, `-t<key>` of its version name).
 ///
+/// Install ids: `bool isValidInstallId(String)`: 16..64 characters of
+/// `A-Za-z0-9_-` (the random id a shell keeps to be recognised when it pairs
+/// again).
+///
 /// Pairing attempts: `bool isValidAttemptId(String)`: 16..64 characters of
 /// `A-Za-z0-9_-` (the id a phone makes once per pairing attempt).
 class SeqRandom implements Random {
@@ -553,6 +557,37 @@ void main() {
       ]) {
         expect(isValidShellKey(key), isFalse,
             reason: key.replaceAll('\n', r'\n'));
+      }
+    });
+  });
+
+  group('isValidInstallId', () {
+    test('16..64 of letters, digits, _ and -', () {
+      for (final id in <String>[
+        'a' * 16,
+        'a' * 64,
+        'install-0123456789abcdef',
+        'Install_ID-0123456789',
+        '0123456789012345',
+      ]) {
+        expect(isValidInstallId(id), isTrue, reason: id);
+      }
+    });
+
+    test('nothing else', () {
+      for (final id in <String>[
+        '',
+        'a' * 15,
+        'a' * 65,
+        'install id 0123456789',
+        'install/0123456789abc',
+        'install.0123456789abc',
+        'install-0123456789ab\n',
+        ' install-0123456789ab',
+        'installé-0123456789ab',
+      ]) {
+        expect(isValidInstallId(id), isFalse,
+            reason: id.replaceAll('\n', r'\n'));
       }
     });
   });

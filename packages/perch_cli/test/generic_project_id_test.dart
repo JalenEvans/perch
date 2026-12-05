@@ -351,9 +351,8 @@ void main() {
       final dir = bundle();
 
       expect(await install(rig, project, dir), 0);
-      expect(rig.runnerArgs[1], <String>['uninstall', pkg]);
-      expect(rig.runnerArgs[2], <String>['install', rig.apkPath]);
-      expect(rig.runnerArgs[3], catCall());
+      expect(rig.runnerArgs[1], <String>['install', '-r', '-d', rig.apkPath]);
+      expect(rig.runnerArgs[2], catCall());
     });
 
     test('--no-auto-shell mismatch exits before reading the id', () async {

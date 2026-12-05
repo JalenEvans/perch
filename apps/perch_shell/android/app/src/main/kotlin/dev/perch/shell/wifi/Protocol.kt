@@ -116,12 +116,25 @@ private fun message(text: String, name: String): Fields {
 // ---------------------------------------------------------------------------
 
 /** The device a pairing request comes from. */
-data class DeviceInfo(val model: String, val androidSdk: Int, val shellVersionName: String) {
+data class DeviceInfo(
+    val model: String,
+    val androidSdk: Int,
+    val shellVersionName: String,
+    /**
+     * The random id this shell made once and keeps ([InstallIdStore]), so that
+     * pairing again replaces the phone on `perch serve` instead of adding it;
+     * null when unknown. Private: kept out of [toString].
+     */
+    val installId: String? = null,
+) {
     /** The JSON object (nested: no `protocolVersion`). */
     fun toJson(): JSONObject = JSONObject()
         .put("model", model)
         .put("androidSdk", androidSdk)
         .put("shellVersionName", shellVersionName)
+        .apply { if (installId != null) put("installId", installId) }
+
+    override fun toString(): String = "DeviceInfo($model, sdk $androidSdk)"
 
     companion object {
         /** Reads the nested `device` object. */
@@ -131,10 +144,17 @@ data class DeviceInfo(val model: String, val androidSdk: Int, val shellVersionNa
         fun fromJson(json: JSONObject): DeviceInfo = read(Fields(json, "DeviceInfo"))
 
         internal fun read(f: Fields): DeviceInfo {
+            val installId = f.raw("installId")?.let {
+                it as? String ?: f.fail("\"installId\" must be a string")
+            }
+            if (installId != null && !isValidInstallId(installId)) {
+                f.fail("\"installId\" must be 16 to 64 characters of A-Z, a-z, 0-9, _ and -")
+            }
             return DeviceInfo(
                 model = f.string("model"),
                 androidSdk = f.int("androidSdk", 1),
                 shellVersionName = f.string("shellVersionName"),
+                installId = installId,
             )
         }
     }

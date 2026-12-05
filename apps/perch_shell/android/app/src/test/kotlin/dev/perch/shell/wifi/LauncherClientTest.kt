@@ -115,6 +115,35 @@ class LauncherClientTest {
     }
 
     @Test
+    fun pairSendsTheInstallIdOfTheDevice() {
+        val s = server { json(200, PairResponse("t", "dev-laptop").toJson().toString()) }
+        val withId = device.copy(installId = "install-0123456789abcdef")
+        pair(
+            "127.0.0.1", s.port, "k7m-q3x", withId, attempt,
+            connectTimeoutMs = 2_000, readTimeoutMs = 5_000, sleep = { sleeps.add(it) },
+        )
+        val sent = PairRequest.fromJson(s.requests.single().bodyText)
+        assertEquals("install-0123456789abcdef", sent.device.installId)
+        assertEquals(withId, sent.device)
+    }
+
+    @Test
+    fun theSameInstallIdIsSentOnEveryTry() {
+        var calls = 0
+        val s = server {
+            calls++
+            if (calls == 1) Reply.Drop else json(200, PairResponse("t", "dev-laptop").toJson().toString())
+        }
+        val withId = device.copy(installId = "install-0123456789abcdef")
+        pair(
+            "127.0.0.1", s.port, "k7m-q3x", withId, attempt,
+            connectTimeoutMs = 2_000, readTimeoutMs = 5_000, sleep = { sleeps.add(it) },
+        )
+        val ids = s.requests.map { PairRequest.fromJson(it.bodyText).device.installId }
+        assertEquals(listOf("install-0123456789abcdef", "install-0123456789abcdef"), ids)
+    }
+
+    @Test
     fun pairedGivesTheSession() {
         val s = server {
             json(200, PairResponse("AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8", "dev-laptop").toJson().toString())

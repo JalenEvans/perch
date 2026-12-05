@@ -358,12 +358,15 @@ class _Device {
     required this.lastSeen,
   });
 
-  /// A device paired now with [token]: only the token's hash is kept.
-  factory _Device.paired(String token, DeviceInfo info, DateTime now) {
+  /// A device paired now with [token]: only the token's hash is kept. [id]
+  /// is the file id of the device it replaces (the same phone pairing again).
+  factory _Device.paired(String token, DeviceInfo info, DateTime now,
+      {String? id}) {
     final hash = sha256Hex(utf8.encode(token));
     return _Device(
       // From the token, but not its hash: unique, and gives nothing away.
-      id: sha256Hex(utf8.encode('perch-device-id:$token')).substring(0, 16),
+      id: id ??
+          sha256Hex(utf8.encode('perch-device-id:$token')).substring(0, 16),
       tokenSha256: hash,
       info: info,
       pairedAt: now,
@@ -389,7 +392,12 @@ class _Device {
   /// Orders statuses by arrival (the clock may not move between two).
   int statusSeq = 0;
 
-  Map<String, Object?> get infoJson => info.toJson();
+  /// What the device said about itself, without its private `installId`.
+  Map<String, Object?> get infoJson => <String, Object?>{
+        'model': info.model,
+        'androidSdk': info.androidSdk,
+        'shellVersionName': info.shellVersionName,
+      };
 }
 
 /// A published session: the manifest and the bytes it names, by SHA-256.
@@ -441,6 +449,12 @@ class PerchServer {
 
   /// How many times pairing locked since the last successful pairing.
   int get pairingLockCount => _lockCount;
+
+  final List<String> _pairedModels = <String>[];
+
+  /// The model of each successful pairing of this run, in order: a phone
+  /// that pairs again (and replaces its entry) is in it again.
+  List<String> get pairedModels => List<String>.unmodifiable(_pairedModels);
 
   /// When the cooldown after the last lock ends; null when there is none or
   /// it is over. Until then every new pairing try is 429, whatever the code.
@@ -752,7 +766,19 @@ class PerchServer {
 
     final token = generateToken(_config.random);
     final now = _config.clock();
-    _devices.add(_Device.paired(token, pair.device, now));
+    // The same phone pairing again (its installId): it replaces its entry,
+    // keeping its place and id; the old token dies with it.
+    final installId = pair.device.installId;
+    final same = installId == null
+        ? -1
+        : _devices.indexWhere((d) => d.info.installId == installId);
+    if (same < 0) {
+      _devices.add(_Device.paired(token, pair.device, now));
+    } else {
+      _devices[same] =
+          _Device.paired(token, pair.device, now, id: _devices[same].id);
+    }
+    _pairedModels.add(pair.device.model);
     final response = PairResponse(token: token, serverName: _config.serverName);
     _usedCodes.add(_UsedCode(code, pair.attemptId, response, now));
     issuePairingCode();
@@ -786,6 +812,7 @@ class PerchServer {
             <String, Object?>{
               'id': d.id,
               ...d.infoJson,
+              if (d.info.installId != null) 'installId': d.info.installId,
               'tokenSha256': d.tokenSha256,
               'pairedAt': d.pairedAt.toUtc().toIso8601String(),
               'lastSeen': d.seenAt(now).toUtc().toIso8601String(),
@@ -836,12 +863,15 @@ class PerchServer {
 
     final ids = <String>{};
     final hashes = <String>{};
+    final installIds = <String>{};
     var skipped = 0;
     for (final entry in list) {
       final device = _deviceOf(entry);
+      final installId = device?.info.installId;
       if (device == null ||
           !ids.add(device.id) ||
-          !hashes.add(device.tokenSha256)) {
+          !hashes.add(device.tokenSha256) ||
+          (installId != null && !installIds.add(installId))) {
         skipped++;
         continue;
       }
@@ -862,6 +892,11 @@ class PerchServer {
     final hash = entry['tokenSha256'];
     final pairedAt = entry['pairedAt'];
     final lastSeen = entry['lastSeen'];
+    final installId = entry['installId'];
+    if (installId != null &&
+        (installId is! String || !isValidInstallId(installId))) {
+      return null;
+    }
     if (id is! String || id.isEmpty) return null;
     if (model is! String || model.isEmpty) return null;
     if (sdk is! int || sdk < 1) return null;
@@ -874,7 +909,12 @@ class PerchServer {
     return _Device(
       id: id,
       tokenSha256: hash,
-      info: DeviceInfo(model: model, androidSdk: sdk, shellVersionName: shell),
+      info: DeviceInfo(
+        model: model,
+        androidSdk: sdk,
+        shellVersionName: shell,
+        installId: installId as String?,
+      ),
       pairedAt: paired,
       lastSeen: seen,
     );

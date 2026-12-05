@@ -17,6 +17,7 @@ import android.util.Log
 import android.view.WindowManager
 import dev.perch.shell.wifi.Backoff
 import dev.perch.shell.wifi.DeviceInfo
+import dev.perch.shell.wifi.InstallIdStore
 import dev.perch.shell.wifi.DeviceState
 import dev.perch.shell.wifi.DeviceStatus
 import dev.perch.shell.wifi.LaunchFlags
@@ -71,6 +72,10 @@ class WifiController(
 ) {
     private val store = ProjectStore(root)
     private val sessions = SessionStore(root)
+
+    // Sent with every pairing: perch serve replaces this phone's entry
+    // instead of adding another one.
+    private val installIds = InstallIdStore(root)
     private val flags = LaunchFlags(root)
     private val main = Handler(Looper.getMainLooper())
     private val calls: ExecutorService = Executors.newSingleThreadExecutor()
@@ -273,7 +278,14 @@ class WifiController(
     }
 
     private fun pairWith(host: String, port: Int, code: String): Map<String, Any?> {
-        val device = DeviceInfo(Build.MODEL ?: "Android", Build.VERSION.SDK_INT, shellVersion)
+        // Off the main thread (pairing blocks on the network): reading or
+        // making the install id touches a file.
+        val device = DeviceInfo(
+            Build.MODEL ?: "Android",
+            Build.VERSION.SDK_INT,
+            shellVersion,
+            installId = installIds.get(),
+        )
         // One attempt id for this user (or deep-link) pairing attempt: every
         // retry inside pair() sends it, so a lost answer comes back.
         val attemptId = newAttemptId(SecureRandom())

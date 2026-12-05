@@ -574,8 +574,8 @@ void main() {
         expect(call.environment?['FLUTTER_ALREADY_LOCKED'], 'true',
             reason: call.arguments.first);
       }
-      expect(rig.runnerArgs[1], <String>['uninstall', 'dev.perch.shell']);
-      expect(rig.runnerArgs[2], <String>['install', rig.apkPath]);
+      expect(rig.runnerArgs[1], <String>['install', '-r', '-d', rig.apkPath]);
+      expect(rig.runnerArgs.any((a) => a.contains('uninstall')), isFalse);
     });
 
     test('a shell built with these plugins matches: no build', () async {

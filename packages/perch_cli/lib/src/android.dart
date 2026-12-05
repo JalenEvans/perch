@@ -793,19 +793,47 @@ Future<String?> _ensureMatchingShell(
   final apk = await ensureShellApk(host, sdk, plan, alreadyLocked: true);
   if (apk == null) return null;
 
-  // Shells built by other Flutter/AGP versions may be signed with a
-  // different debug key, so `install -r` would fail with
-  // INSTALL_FAILED_UPDATE_INCOMPATIBLE. Uninstall first; that fails
-  // harmlessly when no shell is installed, so its result is ignored.
+  // In place first: -r keeps the shell's data (the phone's pairing, cached
+  // projects and recents); -d allows a lower versionCode.
+  final inPlace = <String>['install', '-r', '-d', apk];
+  final ProcessResult result;
   try {
-    await host.runner(
-      'adb',
-      adbArgs(<String>['uninstall', kShellPackage], serial: serial),
+    result = await host.runner('adb', adbArgs(inPlace, serial: serial));
+  } on ProcessException catch (e) {
+    host.err.writeln(
+      'Could not run adb: ${e.message}. '
+      'Make sure adb is installed and on your PATH.',
     );
-  } on ProcessException {
-    // adb itself is missing; the install below reports it.
+    return null;
   }
-  if (await adb(<String>['install', apk]) == null) return null;
+  final output = '${result.stdout}\n${result.stderr}'.trim();
+  // Older adb versions exit 0 and only print the failure.
+  if (result.exitCode != 0 || output.contains('Failure [')) {
+    if (!output.contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) {
+      host.err.writeln(
+        '`adb ${adbArgs(inPlace, serial: serial).join(' ')}` failed with '
+        'exit code ${result.exitCode}.',
+      );
+      if (output.isNotEmpty) host.err.writeln(output);
+      return null;
+    }
+    // A shell signed by another machine (another debug key) can only be
+    // replaced by uninstalling it, which erases its data. The uninstall
+    // fails harmlessly when nothing is installed, so its result is ignored.
+    host.out.writeln(
+      'The Perch shell on the phone was signed by another machine, so its '
+      'data (pairing, cached projects) is reset: reinstalling it.',
+    );
+    try {
+      await host.runner(
+        'adb',
+        adbArgs(<String>['uninstall', kShellPackage], serial: serial),
+      );
+    } on ProcessException {
+      // adb itself is missing; the install below reports it.
+    }
+    if (await adb(<String>['install', apk]) == null) return null;
+  }
   host.out.writeln('Installed the Perch shell from $apk');
   return shellBuildName(sdk, plan.key);
 }

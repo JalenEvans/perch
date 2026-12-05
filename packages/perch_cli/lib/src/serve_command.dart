@@ -194,7 +194,8 @@ Future<int> runServe(
     }
 
     final ttl = config.pairingTtl;
-    var known = remembered.length;
+    // Every successful pairing of this run, a phone pairing again included.
+    var known = server.pairedModels.length;
     var seenLocks = server.pairingLockCount;
     final shown = <int, String>{};
     final stop = terminate ?? Completer<void>().future;
@@ -208,13 +209,18 @@ Future<int> runServe(
       ]);
       if (stopping) break;
 
-      final devices = server.pairedDevices;
-      for (; known < devices.length; known++) {
-        out.writeln('Phone paired: ${devices[known].info.model}');
+      final paired = server.pairedModels;
+      for (; known < paired.length; known++) {
+        out.writeln('Phone paired: ${paired[known]}');
       }
+      final devices = server.pairedDevices;
       for (var i = 0; i < devices.length; i++) {
         final status = devices[i].status;
-        if (status == null) continue;
+        if (status == null) {
+          // No status yet (or a phone that paired again): its next one is new.
+          shown.remove(i);
+          continue;
+        }
         final message = status.message;
         final line = '${devices[i].info.model}: ${status.state.name}'
             '${message == null || message.isEmpty ? '' : ' - $message'}';

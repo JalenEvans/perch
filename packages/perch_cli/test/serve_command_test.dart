@@ -42,6 +42,11 @@ import 'support/wifi_rig.dart' show phoneStatus, waitFor;
 ///   lock (not while polling, and a refused try is not a lock), and not for
 ///   fewer wrong tries. A pairing sets the count of locks back to zero.
 ///
+/// - the same phone pairing again (the same `installId`, serve_install_id_test.dart)
+///   replaces its entry: `perch serve` still says `Phone paired: <model>` at
+///   every pairing, new phone or not (and the full banner for the next code), and
+///   a restarted `perch serve` names it ONCE on `Remembered phones:`.
+///
 /// `perch serve [--host <ip>] [--port <n>] [--forget-devices]`
 /// (lib/src/serve_command.dart).
 ///
@@ -174,6 +179,7 @@ class ServeCli {
     String model = 'SM-S936U',
     String? code,
     String? attemptId,
+    String? installId,
   }) async {
     final response = await sendHttp(
       'POST',
@@ -186,6 +192,7 @@ class ServeCli {
           model: model,
           androidSdk: 36,
           shellVersionName: '3.50.0-perch-371f77202a73-t65d7b7ea',
+          installId: installId,
         ),
       ).toJson(),
     );
@@ -786,6 +793,68 @@ void main() {
       expect(formatCooldown(const Duration(milliseconds: 29500)), '30 s');
       expect(formatCooldown(const Duration(milliseconds: 100)), '1 s');
       expect(formatCooldown(const Duration(seconds: 61)), '61 s');
+    });
+  });
+
+  group('the same phone pairing again', () {
+    const id = 'install-0123456789abcdef';
+
+    /// Pairs and waits for the next banner (the next code).
+    Future<void> pairOnce(ServeCli cli,
+        {String model = 'SM-S936U', String? installId}) async {
+      final before = cli.banners;
+      await cli.pair(model: model, installId: installId);
+      await waitFor(() => cli.banners == before + 1, reason: 'the next banner');
+    }
+
+    test('says Phone paired every time, remembers it once', () async {
+      final first = ServeCli.create();
+      await first.serve();
+      for (var i = 0; i < 3; i++) {
+        await pairOnce(first, installId: id);
+        await waitFor(
+          () =>
+              'Phone paired: SM-S936U'.allMatches(first.outText).length ==
+              i + 1,
+          reason: 'Phone paired line ${i + 1}',
+        );
+      }
+      await first.finish();
+
+      final second = ServeCli.create(sameHomeAs: first);
+      await second.serve();
+      expect('Remembered phones: SM-S936U'.allMatches(second.outText),
+          hasLength(1));
+      expect(second.outText, isNot(contains('SM-S936U, SM-S936U')));
+      await second.finish();
+    });
+
+    test('phones without an installId are remembered each time, as before',
+        () async {
+      final first = ServeCli.create();
+      await first.serve();
+      await pairOnce(first);
+      await pairOnce(first);
+      await first.finish();
+      final second = ServeCli.create(sameHomeAs: first);
+      await second.serve();
+      expect(second.outText, contains('Remembered phones: SM-S936U, SM-S936U'));
+      await second.finish();
+    });
+
+    test('two phones with their own ids are two phones', () async {
+      final first = ServeCli.create();
+      await first.serve();
+      await pairOnce(first,
+          model: 'Pixel 9', installId: 'install-pixel-0123456789');
+      await pairOnce(first, model: 'SM-S936U', installId: id);
+      await pairOnce(first,
+          model: 'Pixel 9', installId: 'install-pixel-0123456789');
+      await first.finish();
+      final second = ServeCli.create(sameHomeAs: first);
+      await second.serve();
+      expect(second.outText, contains('Remembered phones: Pixel 9, SM-S936U'));
+      await second.finish();
     });
   });
 

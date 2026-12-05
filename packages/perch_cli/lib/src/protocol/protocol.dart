@@ -114,14 +114,24 @@ class DeviceInfo {
     required this.model,
     required this.androidSdk,
     required this.shellVersionName,
+    this.installId,
   });
 
   /// Reads the `device` object of a pairing request.
-  factory DeviceInfo._read(_Fields f) => DeviceInfo(
-        model: f.string('model'),
-        androidSdk: f.integer('androidSdk', min: 1),
-        shellVersionName: f.string('shellVersionName'),
-      );
+  factory DeviceInfo._read(_Fields f) {
+    final installId = f.map['installId'];
+    if (installId != null &&
+        (installId is! String || !isValidInstallId(installId))) {
+      f.fail('"installId" must be 16 to 64 characters of A-Z, a-z, 0-9, _ '
+          'and -');
+    }
+    return DeviceInfo(
+      model: f.string('model'),
+      androidSdk: f.integer('androidSdk', min: 1),
+      shellVersionName: f.string('shellVersionName'),
+      installId: installId as String?,
+    );
+  }
 
   /// `Build.MODEL`, e.g. `SM-S936U`.
   final String model;
@@ -132,11 +142,17 @@ class DeviceInfo {
   /// The versionName of the shell APK.
   final String shellVersionName;
 
+  /// The random id the shell made once and keeps in its private files
+  /// ([isValidInstallId]), so that pairing again replaces the phone instead
+  /// of adding it; null for older shells. Private: never logged or returned.
+  final String? installId;
+
   /// The JSON object (nested in a message: no `protocolVersion`).
   Map<String, Object?> toJson() => <String, Object?>{
         'model': model,
         'androidSdk': androidSdk,
         'shellVersionName': shellVersionName,
+        if (installId != null) 'installId': installId,
       };
 
   @override
@@ -144,10 +160,12 @@ class DeviceInfo {
       other is DeviceInfo &&
       other.model == model &&
       other.androidSdk == androidSdk &&
-      other.shellVersionName == shellVersionName;
+      other.shellVersionName == shellVersionName &&
+      other.installId == installId;
 
   @override
-  int get hashCode => Object.hash(model, androidSdk, shellVersionName);
+  int get hashCode =>
+      Object.hash(model, androidSdk, shellVersionName, installId);
 
   @override
   String toString() => 'DeviceInfo($model, sdk $androidSdk)';
@@ -761,6 +779,10 @@ bool isSafeProjectId(String id) =>
     _projectId.hasMatch(id) && id.replaceAll('.', '').isNotEmpty;
 
 final RegExp _attemptId = RegExp(r'^[A-Za-z0-9_-]{16,64}$');
+
+/// Whether [id] is an install id: 16..64 characters of `A-Za-z0-9_-` (the
+/// random id a shell keeps to be recognised when it pairs again).
+bool isValidInstallId(String id) => _attemptId.hasMatch(id);
 
 final RegExp _shellKey = RegExp(r'^[0-9a-f]{8}$');
 

@@ -12,7 +12,11 @@ import 'package:test/test.dart';
 /// - `ProtocolException` (`message`; an `Exception`), thrown by every
 ///   `fromJson` for anything that is not a valid message;
 /// - value classes with `toJson()`, `fromJson(Object? json)` and `==`:
-///   `DeviceInfo({model, androidSdk, shellVersionName})`,
+///   `DeviceInfo({model, androidSdk, shellVersionName, installId?})` (`installId`:
+///   a random id the shell makes once and keeps in its private files, 16..64
+///   characters of `A-Za-z0-9_-`, optional on the wire: absent or JSON null is
+///   null and left out of `toJson`; anything else invalid is an error naming
+///   `installId`; part of the equality),
 ///   `PairRequest({code, attemptId, device})` (`attemptId`: the phone's own
 ///   random id of one pairing attempt, 16..64 characters of `A-Za-z0-9_-`;
 ///   see `isValidAttemptId`), `PairResponse({token, serverName})`,
@@ -94,6 +98,7 @@ void main() {
           model: 'SM-S936U',
           androidSdk: 36,
           shellVersionName: '3.50.0-perch-371f77202a73-t65d7b7ea',
+          installId: 'install-0123456789abcdef',
         ),
       );
       expect(message.toJson(), golden('pair_request'));
@@ -257,6 +262,67 @@ void main() {
           protocolError(contains(field)),
         );
       }
+    });
+
+    test('installId is optional: absent or null is unknown, and left out', () {
+      for (final edit in <void Function(Map<String, Object?>)>[
+        (device) => device.remove('installId'),
+        (device) => device['installId'] = null,
+      ]) {
+        final json = copy(golden('pair_request'));
+        edit(json['device']! as Map<String, Object?>);
+        final parsed = PairRequest.fromJson(json);
+        expect(parsed.device.installId, isNull);
+        expect(
+          (parsed.toJson()['device']! as Map<String, Object?>)
+              .containsKey('installId'),
+          isFalse,
+        );
+        expect(parsed.device.model, 'SM-S936U');
+      }
+    });
+
+    test('installId must be 16..64 of A-Za-z0-9_- when present', () {
+      for (final value in <Object?>[
+        '',
+        'short',
+        'a' * 15,
+        'a' * 65,
+        'install id 0123456789',
+        'install/0123456789abc',
+        'install.0123456789abc',
+        'install-0123456789ab\n',
+        'installé-0123456789ab',
+        7,
+        true,
+        <String>['install-0123456789abcdef'],
+      ]) {
+        final json = copy(golden('pair_request'));
+        (json['device']! as Map<String, Object?>)['installId'] = value;
+        expect(() => PairRequest.fromJson(json),
+            protocolError(contains('installId')),
+            reason: '$value');
+      }
+      for (final good in <String>[
+        'a' * 16,
+        'a' * 64,
+        'Install_ID-0123456789'
+      ]) {
+        final json = copy(golden('pair_request'));
+        (json['device']! as Map<String, Object?>)['installId'] = good;
+        expect(PairRequest.fromJson(json).device.installId, good);
+      }
+    });
+
+    test('a different installId is a different request', () {
+      final a = PairRequest.fromJson(golden('pair_request'));
+      final json = copy(golden('pair_request'));
+      (json['device']! as Map<String, Object?>)['installId'] =
+          'another-install-id-0001';
+      expect(PairRequest.fromJson(json), isNot(a));
+      final none = copy(golden('pair_request'));
+      (none['device']! as Map<String, Object?>).remove('installId');
+      expect(PairRequest.fromJson(none), isNot(a));
     });
 
     test('the types are checked', () {
