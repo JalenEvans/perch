@@ -29,7 +29,8 @@ import org.junit.rules.TemporaryFolder
  *   - `fun get(path: String, readTimeoutMs: Int? = null): HttpResponse`;
  *   - `fun postJson(path: String, json: String, readTimeoutMs: Int? = null):
  *     HttpResponse`;
- *   - `fun download(path: String, target: File): HttpResponse`;
+ *   - `fun download(path: String, target: File, maxBytes: Long? = null):
+ *     HttpResponse`;
  *   (the per-call timeout replaces the default one for that call, for long
  *   polls). Blocking; the caller runs it off the main thread.
  * - the request: `<METHOD> <path> HTTP/1.1` (the path verbatim, query
@@ -51,6 +52,16 @@ import org.junit.rules.TemporaryFolder
  *   the target is not touched and the response carries the (small) body; when
  *   it fails half-way nothing is left: the target is as it was before (an
  *   existing file keeps its content) and no temporary file stays beside it.
+ *
+ * `download(..., maxBytes)` (the declared size of the file; null = no limit): a
+ * 200 whose body is longer than [maxBytes] fails with `class
+ * ResponseTooLargeException(message: String) : IOException` (a `Content-Length`
+ * above it is refused before any byte is read; a chunked or close-delimited
+ * body is cut off as soon as it passes it). Nothing is left (no target, no
+ * temporary file; an existing target keeps its content). A body of exactly
+ * [maxBytes] is fine; a body shorter than promised stays the plain IOException
+ * it was. Other statuses are not limited. No request ever carries an `Origin`
+ * header (the server refuses browser requests by it).
  */
 class PerchHttpTest {
     @get:Rule
@@ -443,6 +454,127 @@ class PerchHttpTest {
             // good
         }
         assertEquals(0, dir.list()!!.size)
+    }
+
+    // -- download: maxBytes ------------------------------------------------
+
+    private fun assertTooLarge(target: File, block: () -> Unit) {
+        try {
+            block()
+            fail("expected a ResponseTooLargeException")
+        } catch (e: ResponseTooLargeException) {
+            assertTrue(e is IOException)
+        }
+        assertFalse("a partial target is left", target.exists())
+        val strays = target.absoluteFile.parentFile.list()?.toList() ?: emptyList()
+        assertEquals("a temporary file is left: $strays", emptyList<String>(), strays)
+    }
+
+    @Test
+    fun aContentLengthAboveTheLimitIsRefusedUpFront() {
+        // It promises a million bytes and sends none: the refusal is the
+        // declared length, not "shorter than promised".
+        val s = server { Reply.Truncated(1_000_000, bytes("x")) }
+        val target = File(tmp.root, "big/a.bin")
+        assertTooLarge(target) { client(s).download("/f", target, maxBytes = 100) }
+    }
+
+    @Test
+    fun aBodyOfExactlyTheLimitIsFine() {
+        val s = server { Reply.Plain(200, ByteArray(100) { 7 }) }
+        val target = File(tmp.root, "exact.bin")
+        assertEquals(200, client(s).download("/f", target, maxBytes = 100).status)
+        assertEquals(100L, target.length())
+    }
+
+    @Test
+    fun oneByteOverTheLimitFails() {
+        val s = server { Reply.Plain(200, ByteArray(101) { 7 }) }
+        val target = File(tmp.root, "over/b.bin")
+        assertTooLarge(target) { client(s).download("/f", target, maxBytes = 100) }
+    }
+
+    @Test
+    fun aChunkedBodyIsCutOffMidStream() {
+        val chunks = List(8) { ByteArray(50) { 1 } }
+        val s = server { Reply.Chunked(200, chunks) }
+        val target = File(tmp.root, "chunked/c.bin")
+        assertTooLarge(target) { client(s).download("/f", target, maxBytes = 120) }
+    }
+
+    @Test
+    fun aChunkedBodyWithinTheLimitIsFine() {
+        val s = server { Reply.Chunked(200, List(4) { ByteArray(50) { 1 } }) }
+        val target = File(tmp.root, "chunked-ok.bin")
+        client(s).download("/f", target, maxBytes = 200)
+        assertEquals(200L, target.length())
+    }
+
+    @Test
+    fun aBodyThatEndsWhenTheServerClosesIsCutOffToo() {
+        val s = server { Reply.UntilClose(200, ByteArray(300) { 2 }) }
+        val target = File(tmp.root, "close/d.bin")
+        assertTooLarge(target) { client(s).download("/f", target, maxBytes = 100) }
+    }
+
+    @Test
+    fun aTooLargeDownloadKeepsAnExistingTarget() {
+        val s = server { Reply.Plain(200, ByteArray(500) { 3 }) }
+        val target = File(tmp.root, "keep3.bin").also { it.writeText("old content") }
+        try {
+            client(s).download("/f", target, maxBytes = 10)
+            fail("expected a ResponseTooLargeException")
+        } catch (e: ResponseTooLargeException) {
+            // good
+        }
+        assertEquals("old content", target.readText())
+        assertEquals(listOf("keep3.bin"), tmp.root.list()!!.filter { it.startsWith("keep3") })
+    }
+
+    @Test
+    fun noLimitMeansNoLimit() {
+        val s = server { Reply.Plain(200, ByteArray(200_000) { 4 }) }
+        val target = File(tmp.root, "free.bin")
+        client(s).download("/f", target)
+        assertEquals(200_000L, target.length())
+    }
+
+    @Test
+    fun anotherStatusIsNotLimited() {
+        val s = server { Reply.Plain(404, ByteArray(2_000) { 5 }, reason = "Not Found") }
+        val target = File(tmp.root, "none.bin")
+        val r = client(s).download("/f", target, maxBytes = 10)
+        assertEquals(404, r.status)
+        assertEquals(2_000, r.body.size)
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun aBodyShorterThanPromisedIsStillThePlainFailure() {
+        val s = server { Reply.Truncated(50, bytes("short")) }
+        val target = File(tmp.root, "short.bin")
+        try {
+            client(s).download("/f", target, maxBytes = 100)
+            fail("expected an IOException")
+        } catch (e: ResponseTooLargeException) {
+            fail("not too large: $e")
+        } catch (e: IOException) {
+            // good
+        }
+        assertFalse(target.exists())
+    }
+
+    @Test
+    fun noRequestCarriesAnOriginHeader() {
+        val s = server { Reply.Plain(200, bytes("x")) }
+        val c = client(s, token = "t")
+        c.get("/a")
+        c.postJson("/b", "{}")
+        c.download("/c", File(tmp.root, "o.bin"), maxBytes = 10)
+        assertEquals(3, s.requests.size)
+        for (request in s.requests) {
+            assertNull(request.header("origin"))
+        }
     }
 
     // -- download ----------------------------------------------------------

@@ -195,6 +195,7 @@ Future<int> runServe(
 
     final ttl = config.pairingTtl;
     var known = remembered.length;
+    var seenLocks = server.pairingLockCount;
     final shown = <int, String>{};
     final stop = terminate ?? Completer<void>().future;
     var stopping = false;
@@ -223,7 +224,22 @@ Future<int> runServe(
         }
       }
 
-      if (server.currentPairingCode != code) {
+      // Five wrong codes locked pairing: say so once, with when it reopens,
+      // and show a fresh code (it pairs once the cooldown is over).
+      final locks = server.pairingLockCount;
+      if (locks < seenLocks) seenLocks = locks; // a pairing reset the count
+      if (locks > seenLocks) {
+        seenLocks = locks;
+        final reopensAt = server.pairingReopensAt;
+        final left =
+            reopensAt == null ? Duration.zero : reopensAt.difference(clock());
+        out.writeln('Pairing is locked after ${config.maxPairingAttempts} '
+            'wrong codes; a new code is shown below (pairing reopens in '
+            '${formatCooldown(left)})');
+        code = server.issuePairingCode();
+        codeShownAt = clock();
+        banner();
+      } else if (server.currentPairingCode != code) {
         // A pairing used the code up: the full banner, for the next phone.
         code = server.currentPairingCode;
         codeShownAt = clock();

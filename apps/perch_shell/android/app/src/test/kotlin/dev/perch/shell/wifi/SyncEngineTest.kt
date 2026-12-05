@@ -42,6 +42,10 @@ import org.junit.rules.TemporaryFolder
  *      root, then `ProjectStore.addToCache` (which verifies the hash). A
  *      status other than 200, a network failure, a hash mismatch or a size
  *      that is not the manifest's is a failure: the file is not kept;
+ *      Each download is limited to the size the manifest declares for that file
+ *      (`PerchHttp.download(path, target, maxBytes = declared size)`): a server
+ *      sending more fails the sync as soon as it passes it, with a message
+ *      containing `larger than` and the declared size, nothing cached or kept;
  *   3. on success: `materialize(manifest)`, `touch(projectId, projectName,
  *      server)`, `setCurrent(projectId)`, then `restart()`, in that order, and
  *      the result is `ok` with the number of files fetched. A NEW revision
@@ -516,6 +520,56 @@ class SyncEngineTest {
         assertFalse(result.ok)
         assertEquals(0, restarts)
         assertNull(store.current())
+    }
+
+    private fun assertOversizedIsRefused(declared: Long, reply: Reply, shaOf: (SessionManifest) -> String) {
+        val m = hello.manifest()
+        val sha = shaOf(m)
+        val hub = hubFor(hello).also { it.overrides[sha] = reply }
+        val (server, http) = serve(hub)
+        val result = engine(http).sync(m)
+        assertFalse(result.ok)
+        val message = result.message!!
+        assertTrue(message, message.contains("larger than"))
+        assertTrue(message, message.contains(declared.toString()))
+        assertEquals(0, restarts)
+        assertNull(store.current())
+        assertFalse(store.isCached(sha))
+        assertNoTemporaryFiles()
+        assertEquals(DeviceState.ERROR, statusPosts(server).last().state)
+    }
+
+    @Test
+    fun aKernelLongerThanDeclaredIsRefusedWhateverTheFraming() {
+        val m = hello.manifest()
+        val size = m.kernel.size
+        val big = ByteArray(1_000_000) { 9 }
+        assertOversizedIsRefused(size, Reply.Plain(200, big)) { it.kernel.sha256 }
+        tearDownStore()
+        assertOversizedIsRefused(size, Reply.Chunked(200, big.toList().chunked(1000).map { it.toByteArray() })) {
+            it.kernel.sha256
+        }
+        tearDownStore()
+        assertOversizedIsRefused(size, Reply.UntilClose(200, big)) { it.kernel.sha256 }
+    }
+
+    @Test
+    fun anAssetLongerThanDeclaredIsRefused() {
+        val m = hello.manifest()
+        val asset = m.assets.first { it.path == "fonts/a.ttf" }
+        assertOversizedIsRefused(asset.size, Reply.Plain(200, ByteArray(100_000) { 1 })) { asset.sha256 }
+    }
+
+    @Test
+    fun aFileOfExactlyTheDeclaredSizeStillSyncs() {
+        val (_, http) = serve(hubFor(hello))
+        assertTrue(engine(http).sync(hello.manifest()).ok)
+    }
+
+    private fun tearDownStore() {
+        store.root.deleteRecursively()
+        restarts = 0
+        store = ProjectStore(File(tmp.root, "perch")) { now }
     }
 
     @Test

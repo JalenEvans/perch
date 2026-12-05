@@ -38,12 +38,30 @@ import 'support/serve_rig.dart';
 /// - wrong code: 403 `{"error": "wrong_code"}`; more than `maxPairingAttempts`
 ///   (5) wrong tries since the code was issued: 429 `{"error": "locked"}` for
 ///   every later try, the right code included, until `issuePairingCode()`;
+///   (the escalating cooldown after a lock is pinned in serve_cooldown_test.dart:
+///   a new code unlocks the count, but pairing stays 429 until it is over);
 /// - a code older than `pairingTtl` (10 min, by the injected clock): 410
 ///   `{"error": "expired"}`;
 /// - the code is read like `parsePairingCode` does (lower case, hyphen);
 /// - bad JSON, a wrong protocolVersion, a missing field: 400
 ///   `{"error": "bad_request", "message": ...}`; a body over 64 KiB: 413; GET:
 ///   405.
+///
+/// Browsers (a web page the user visits could POST to the LAN address):
+/// - `POST /v1/pair` needs `Content-Type: application/json` (any case, a
+///   charset or other parameters allowed, nothing else: no type, `text/plain`,
+///   a form type and `application/jsonp` are all 415 `unsupported_media_type`),
+///   checked after the method (a GET is still 405) and before the body is read;
+///   a 415 is not a try, not logged as a wrong code, and consumes nothing;
+/// - any request to `/v1` or `/v1/...` that carries an `Origin` header (the
+///   phone's client never sends one; browsers do on cross-origin POSTs) is 403
+///   `{"error": "forbidden_origin"}` before anything else (before the
+///   authorization, so also without a token): not a try, nothing consumed or
+///   changed, no `Access-Control-*` header in the answer. Without an `Origin`
+///   everything is as before;
+/// - `bool PerchServer.pairingLocked`: true once `maxPairingAttempts` wrong
+///   tries lock pairing, false again after `issuePairingCode()` (and at the
+///   start); a replay never locks.
 ///
 /// Landing page, `GET /c/<CODE>` (only for the current, unexpired code):
 /// 200 `text/html` with the `intent://connect?host=<host>&port=<port>&code=<CODE>
@@ -204,10 +222,23 @@ void main() {
       expect((await rig.postPair()).status, 429);
     });
 
-    test('issuing a new code unlocks', () async {
+    test('pairingLocked: false, true after five wrong tries, false again',
+        () async {
+      final rig = await ServeRig.start();
+      expect(rig.server.pairingLocked, isFalse);
+      await wrong(rig, 4);
+      expect(rig.server.pairingLocked, isFalse);
+      await wrong(rig, 1);
+      expect(rig.server.pairingLocked, isTrue);
+      rig.server.issuePairingCode();
+      expect(rig.server.pairingLocked, isFalse);
+    });
+
+    test('issuing a new code unlocks (once the cooldown is over)', () async {
       final rig = await ServeRig.start();
       await wrong(rig, 5);
       final code = rig.server.issuePairingCode();
+      rig.clock.advance(const Duration(seconds: 31));
       expect(code, rig.server.currentPairingCode);
       expect((await rig.postPair(code: code)).status, 200);
     });
@@ -269,6 +300,186 @@ void main() {
       rig.server.issuePairingCode();
       rig.clock.advance(const Duration(minutes: 8));
       expect((await rig.postPair()).status, 200);
+    });
+  });
+
+  group('browser requests', () {
+    List<int> pairBody(ServeRig rig, {String? code}) =>
+        utf8.encode(jsonEncode(rig.pairRequest(code: code).toJson()));
+
+    Future<Resp> postAs(ServeRig rig, String? contentType, {String? code}) =>
+        rig.send(
+          'POST',
+          rig.main('/v1/pair'),
+          bodyBytes: pairBody(rig, code: code),
+          headers: <String, String>{
+            if (contentType != null) 'content-type': contentType,
+          },
+        );
+
+    test('application/json pairs, with a charset, in any case', () async {
+      for (final type in <String>[
+        'application/json',
+        'application/json; charset=utf-8',
+        'application/json;charset=UTF-8',
+        'Application/JSON',
+        'APPLICATION/JSON; charset=utf-8',
+      ]) {
+        final rig = await ServeRig.start();
+        final response = await postAs(rig, type);
+        expect(response.status, 200, reason: type);
+      }
+    });
+
+    test('anything else is 415 unsupported_media_type', () async {
+      final rig = await ServeRig.start();
+      for (final type in <String?>[
+        null,
+        'text/plain',
+        'text/plain; charset=utf-8',
+        'application/x-www-form-urlencoded',
+        'multipart/form-data; boundary=x',
+        'application/jsonp',
+        'application/json-patch+json',
+        'application/jsonx',
+        'text/json',
+        '',
+      ]) {
+        final response = await postAs(rig, type);
+        expect(response.status, 415, reason: '$type');
+        expect(response.error, 'unsupported_media_type', reason: '$type');
+      }
+    });
+
+    test('a 415 is not a try and consumes nothing', () async {
+      final rig = await ServeRig.start();
+      final code = rig.server.currentPairingCode;
+      for (var i = 0; i < 8; i++) {
+        expect((await postAs(rig, 'text/plain', code: 'AAAAAA')).status, 415);
+        expect((await postAs(rig, null)).status, 415);
+      }
+      expect(rig.server.pairingLocked, isFalse);
+      expect(rig.server.currentPairingCode, code);
+      expect(rig.server.pairedDevices, isEmpty);
+      expect(rig.logs.where((l) => l.contains('Wrong pairing code')), isEmpty);
+      expect((await postAs(rig, 'application/json')).status, 200);
+    });
+
+    test('a GET is still 405, before the content type', () async {
+      final rig = await ServeRig.start();
+      expect((await rig.send('GET', rig.main('/v1/pair'))).status, 405);
+    });
+
+    test('an Origin on the pairing is 403 forbidden_origin and nothing else',
+        () async {
+      final rig = await ServeRig.start();
+      final code = rig.server.currentPairingCode;
+      for (final origin in <String>[
+        'http://evil.example',
+        'https://evil.example:8443',
+        'null',
+        'http://192.168.1.50:8787',
+      ]) {
+        final response = await rig.send(
+          'POST',
+          rig.main('/v1/pair'),
+          json: rig.pairRequest().toJson(),
+          headers: <String, String>{'origin': origin},
+        );
+        expect(response.status, 403, reason: origin);
+        expect(response.error, 'forbidden_origin', reason: origin);
+        expect(
+          response.headers.keys.where((k) => k.startsWith('access-control')),
+          isEmpty,
+        );
+      }
+      expect(rig.server.currentPairingCode, code, reason: 'not consumed');
+      expect(rig.server.pairedDevices, isEmpty);
+      expect((await rig.postPair()).status, 200);
+    });
+
+    test('an Origin with a wrong code is not a try either', () async {
+      final rig = await ServeRig.start();
+      for (var i = 0; i < 8; i++) {
+        final response = await rig.send(
+          'POST',
+          rig.main('/v1/pair'),
+          json: rig.pairRequest(code: 'AAAAAA').toJson(),
+          headers: <String, String>{'origin': 'http://evil.example'},
+        );
+        expect(response.status, 403);
+        expect(response.error, 'forbidden_origin');
+      }
+      expect(rig.server.pairingLocked, isFalse);
+      expect((await rig.postPair()).status, 200);
+    });
+
+    test('every /v1 route refuses an Origin, with or without a token',
+        () async {
+      final rig = await ServeRig.start();
+      final token = await rig.pair();
+      await rig.publish();
+      const origin = <String, String>{'origin': 'http://evil.example'};
+      final requests = <(String, String, Map<String, String>)>[
+        ('GET', '/v1/session', rig.bearer(token)),
+        ('GET', '/v1/session', const <String, String>{}),
+        ('POST', '/v1/status', rig.bearer(token)),
+        ('GET', '/v1/files/${sha256Of['abc']}', rig.bearer(token)),
+        ('GET', '/v1/files/${sha256Of['abc']}', const <String, String>{}),
+        ('GET', '/v1/nothing', rig.bearer(token)),
+        ('GET', '/v1', const <String, String>{}),
+        ('GET', '/v1/pair', const <String, String>{}),
+      ];
+      for (final (method, path, headers) in requests) {
+        final response = await rig.send(
+          method,
+          rig.main(path),
+          json: method == 'POST'
+              ? const DeviceStatus(
+                      projectId: 'p', rev: 1, state: DeviceState.running)
+                  .toJson()
+              : null,
+          headers: <String, String>{...headers, ...origin},
+        );
+        expect(response.status, 403, reason: '$method $path');
+        expect(response.error, 'forbidden_origin', reason: '$method $path');
+      }
+    });
+
+    test('an Origin changes nothing: the status is not recorded', () async {
+      final rig = await ServeRig.start();
+      final token = await rig.pair();
+      final response = await rig.send(
+        'POST',
+        rig.main('/v1/status'),
+        json: const DeviceStatus(
+                projectId: 'p', rev: 1, state: DeviceState.running)
+            .toJson(),
+        headers: <String, String>{
+          ...rig.bearer(token),
+          'origin': 'http://evil.example',
+        },
+      );
+      expect(response.status, 403);
+      expect(rig.server.pairedDevices.single.status, isNull);
+    });
+
+    test('without an Origin the same requests are as before', () async {
+      final rig = await ServeRig.start();
+      final token = await rig.pair();
+      await rig.publish();
+      expect((await rig.manifest(token)).rev, 1);
+      expect((await rig.send('GET', rig.main('/v1/session'))).status, 401);
+    });
+
+    test('the landing page and the control port are not by Origin', () async {
+      final rig = await ServeRig.start();
+      final landing = await rig.send(
+        'GET',
+        rig.main('/c/${rig.server.currentPairingCode}'),
+        headers: <String, String>{'origin': 'http://evil.example'},
+      );
+      expect(landing.status, 200);
     });
   });
 

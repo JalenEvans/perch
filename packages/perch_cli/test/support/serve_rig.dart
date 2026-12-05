@@ -118,6 +118,8 @@ class ServeRig {
     String serverName = 'dev-laptop',
     Duration? pairReplayWindow,
     String? devicesFile,
+    Duration? pairingLockCooldown,
+    Duration? pairingLockCooldownMax,
   }) async {
     final tmp = Directory.systemTemp.createTempSync('perch_serve_');
     addTearDown(() => tmp.deleteSync(recursive: true));
@@ -138,6 +140,10 @@ class ServeRig {
       #random: random ?? Random(1234),
       #log: logs.add,
       if (pairReplayWindow != null) #pairReplayWindow: pairReplayWindow,
+      if (pairingLockCooldown != null)
+        #pairingLockCooldown: pairingLockCooldown,
+      if (pairingLockCooldownMax != null)
+        #pairingLockCooldownMax: pairingLockCooldownMax,
     };
     // Every server of a test keeps its devices in a file of the test's own
     // (never the real ~/.perch/serve-devices.json). A server that predates the

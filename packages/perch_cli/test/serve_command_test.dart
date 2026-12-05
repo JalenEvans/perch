@@ -27,6 +27,21 @@ import 'support/wifi_rig.dart' show phoneStatus, waitFor;
 ///   `Remembered phones: <model>[, <model>...]` once at the start, and does not
 ///   announce them as `Phone paired`.
 ///
+/// - the lockout: when pairing gets locked (5 wrong codes), `perch serve` prints
+///   ONE line, `Pairing is locked after 5 wrong codes; a new code is shown
+///   below (pairing reopens in 30 s)`, then issues a fresh code
+///   (`PerchServer.issuePairingCode`) and prints the full banner for it
+///   (landing URL, code, QR code), within a polling interval. The new code is
+///   shown at once, but the server answers 429 `locked` until the escalating
+///   cooldown (serve_cooldown_test.dart: 30 s x 2^(k-1), at most 10 min) is
+///   over; the line says how long that is (`formatCooldown(Duration)`,
+///   exported by perch_cli: whole seconds rounded up, `N s` under a minute and
+///   whenever it is not a whole number of minutes, else `N min`: `30 s`, `1
+///   min`, `2 min`, `4 min`...; it is the time left by the server's clock when
+///   the line is printed). The line is plain text on stdout, printed once per
+///   lock (not while polling, and a refused try is not a lock), and not for
+///   fewer wrong tries. A pairing sets the count of locks back to zero.
+///
 /// `perch serve [--host <ip>] [--port <n>] [--forget-devices]`
 /// (lib/src/serve_command.dart).
 ///
@@ -597,6 +612,180 @@ void main() {
       expect('${cli.outText}${cli.errText}', isNot(contains(token)));
       expect('${cli.outText}${cli.errText}', isNot(contains(attempt)));
       await cli.finish();
+    });
+  });
+
+  group('a locked pairing: one clear line and a new code', () {
+    const lockStart = 'Pairing is locked after 5 wrong codes; a new code is '
+        'shown below';
+    String lockLine(String reopens) =>
+        '$lockStart (pairing reopens in $reopens)';
+
+    Future<int> wrongTry(ServeCli cli, String code, int n) async {
+      final response = await sendHttp(
+        'POST',
+        cli.main('/v1/pair'),
+        json: PairRequest(
+          code: code,
+          attemptId: 'cli-wrong-${n.toString().padLeft(8, '0')}',
+          device: const DeviceInfo(
+            model: 'SM-S936U',
+            androidSdk: 36,
+            shellVersionName: '3.50.0-perch-371f77202a73-t65d7b7ea',
+          ),
+        ).toJson(),
+      );
+      return response.status;
+    }
+
+    String wrongCode(ServeCli cli) =>
+        cli.newest[2] == 'AAAAAA' ? 'BBBBBB' : 'AAAAAA';
+
+    var counter = 0;
+
+    Future<void> lock(ServeCli cli) async {
+      final bad = wrongCode(cli);
+      for (var i = 0; i < 5; i++) {
+        expect(await wrongTry(cli, bad, counter++), 403, reason: 'try $i');
+      }
+    }
+
+    int lockLines(ServeCli cli) => lockStart.allMatches(cli.outText).length;
+
+    List<String> lockTexts(ServeCli cli) => cli.outText
+        .split('\n')
+        .where((l) => l.contains(lockStart))
+        .map((l) => l.trim())
+        .toList();
+
+    test('five wrong codes print the line once and a new code', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final first = cli.code;
+      await lock(cli);
+      await waitFor(() => cli.outText.contains(lockStart), reason: 'the line');
+      await waitFor(() => cli.banners == 2, reason: 'the new banner');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(lockLines(cli), 1, reason: 'once, not on every poll');
+      expect(cli.newest[2], isNot(first));
+      expect(cli.outText.indexOf(lockStart),
+          lessThan(cli.outText.lastIndexOf('/c/${cli.newest[2]}')),
+          reason: 'the line comes before the new code');
+      expect(cli.errText, isEmpty);
+      await cli.finish();
+    });
+
+    test('the line says when pairing reopens: 30 s the first time', () async {
+      final cli = ServeCli.create()..terminal = true;
+      await cli.serve();
+      await lock(cli);
+      await waitFor(() => cli.outText.contains(lockStart));
+      expect(lockTexts(cli), <String>[lockLine('30 s')]);
+      await cli.finish();
+    });
+
+    test('the new code is shown at once but pairs only after the cooldown',
+        () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final first = cli.code;
+      await lock(cli);
+      await waitFor(() => cli.banners == 2);
+      final fresh = cli.newest[2]!;
+      expect(fresh, isNot(first));
+      // During the cooldown: 429 whatever the code, and no count.
+      for (var i = 0; i < 8; i++) {
+        expect(await wrongTry(cli, first, counter++), 429);
+        expect(await wrongTry(cli, fresh, counter++), 429);
+      }
+      cli.clock.advance(const Duration(seconds: 31));
+      expect(await wrongTry(cli, first, counter++), 403,
+          reason: 'old: just wrong, and counted from zero');
+      expect(await cli.pair(), isNotEmpty);
+      expect(lockLines(cli), 1, reason: 'the refusals are not locks');
+      await cli.finish();
+    });
+
+    test('the line grows: 30 s, 1 min, 2 min, 4 min', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      var banners = 1;
+      for (final (waitSeconds, text) in <(int, String)>[
+        (31, '30 s'),
+        (61, '1 min'),
+        (121, '2 min'),
+        (241, '4 min'),
+      ]) {
+        await lock(cli);
+        banners++;
+        await waitFor(() => cli.banners == banners, reason: 'banner $banners');
+        expect(lockTexts(cli).last, lockLine(text));
+        cli.clock.advance(Duration(seconds: waitSeconds));
+        // The command may rotate an expired code meanwhile; wait for quiet.
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      expect(lockLines(cli), 4);
+      await cli.finish();
+    });
+
+    test('a pairing starts the cooldown over', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      await lock(cli);
+      await waitFor(() => cli.banners == 2);
+      cli.clock.advance(const Duration(seconds: 31));
+      await lock(cli);
+      await waitFor(() => cli.banners == 3);
+      expect(lockTexts(cli).last, lockLine('1 min'));
+      cli.clock.advance(const Duration(seconds: 61));
+      expect(await cli.pair(), isNotEmpty);
+      await waitFor(() => cli.banners == 4);
+      await lock(cli);
+      await waitFor(() => cli.banners == 5);
+      expect(lockTexts(cli).last, lockLine('30 s'));
+      await cli.finish();
+    });
+
+    test('the line is plain: no escape codes, nothing else on it', () async {
+      final cli = ServeCli.create()..terminal = true;
+      await cli.serve();
+      await lock(cli);
+      await waitFor(() => cli.outText.contains(lockStart));
+      final line = lockTexts(cli).single;
+      expect(line, lockLine('30 s'));
+      expect(line, isNot(contains('\x1b')));
+      await cli.finish();
+    });
+
+    test('four wrong codes print nothing', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final bad = wrongCode(cli);
+      for (var i = 0; i < 4; i++) {
+        await wrongTry(cli, bad, counter++);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(lockLines(cli), 0);
+      expect(cli.banners, 1);
+      await cli.finish();
+    });
+  });
+
+  group('formatCooldown', () {
+    test('seconds under a minute, whole minutes from one', () {
+      expect(formatCooldown(const Duration(seconds: 30)), '30 s');
+      expect(formatCooldown(const Duration(seconds: 1)), '1 s');
+      expect(formatCooldown(const Duration(seconds: 59)), '59 s');
+      expect(formatCooldown(const Duration(seconds: 60)), '1 min');
+      expect(formatCooldown(const Duration(minutes: 4)), '4 min');
+      expect(formatCooldown(const Duration(minutes: 10)), '10 min');
+    });
+
+    test('anything between is whole seconds, rounded up', () {
+      expect(formatCooldown(const Duration(seconds: 90)), '90 s');
+      expect(formatCooldown(const Duration(milliseconds: 29500)), '30 s');
+      expect(formatCooldown(const Duration(milliseconds: 100)), '1 s');
+      expect(formatCooldown(const Duration(seconds: 61)), '61 s');
     });
   });
 

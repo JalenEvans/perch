@@ -26,6 +26,7 @@ import dev.perch.shell.wifi.PairOutcome
 import dev.perch.shell.wifi.PairedSession
 import dev.perch.shell.wifi.PerchHttp
 import dev.perch.shell.wifi.ProjectStore
+import dev.perch.shell.wifi.ScreenAwakePolicy
 import dev.perch.shell.wifi.SessionManifest
 import dev.perch.shell.wifi.SessionPoll
 import dev.perch.shell.wifi.SessionStore
@@ -285,6 +286,7 @@ class WifiController(
             is PairOutcome.Paired -> {
                 sessions.save(outcome.session)
                 lastError = null
+                notePaired(true)
                 Log.i(TAG, "Paired with ${outcome.session.serverName} at $host:$port")
                 main.post {
                     if (resumed) startSession()
@@ -328,7 +330,7 @@ class WifiController(
         sessions.clear()
         generation++
         lastError = null
-        main.post { keepScreenOn(false) }
+        notePaired(false)
         pushState()
     }
 
@@ -353,7 +355,10 @@ class WifiController(
     fun onResume() {
         resumed = true
         if (!usesWifi) return
-        if (sessions.session() != null) startSession() else keepScreenOn(false)
+        val paired = sessions.session() != null
+        awake.setPaired(paired)
+        if (paired) startSession()
+        refreshScreen()
         if (mode is Mode.Wifi) startShake()
     }
 
@@ -370,18 +375,45 @@ class WifiController(
         detach()
     }
 
-    private fun keepScreenOn(on: Boolean) {
-        if (on) {
+    // The screen stays on only while the session is live: paired and in
+    // contact with perch serve within the policy's window.
+    private val awake = ScreenAwakePolicy(System::currentTimeMillis)
+    private val recheckScreen = Runnable { refreshScreen() }
+
+    /** Sets FLAG_KEEP_SCREEN_ON from [awake], and looks again when it lapses. Main thread. */
+    private fun refreshScreen() {
+        if (!usesWifi) return
+        main.removeCallbacks(recheckScreen)
+        val left = awake.awakeForMs()
+        if (left != null) {
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            main.postDelayed(recheckScreen, left + 1)
         } else {
             activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
+    /** A successful exchange with perch serve (a poll answer, a status, a sync). */
+    private fun noteContact() {
+        awake.contact()
+        main.post { refreshScreen() }
+    }
+
+    /** A network error or an unexpected answer: not a contact. */
+    private fun noteFailure() {
+        awake.failure()
+        main.post { refreshScreen() }
+    }
+
+    private fun notePaired(paired: Boolean) {
+        awake.setPaired(paired)
+        main.post { refreshScreen() }
+    }
+
     // -- the session worker --------------------------------------------------
 
     private fun startSession() {
-        keepScreenOn(true)
+        refreshScreen()
         val mine = ++generation
         Thread({ runSession(mine) }, "perch-session").apply { isDaemon = true }.start()
     }
@@ -406,8 +438,12 @@ class WifiController(
                     statusSent = true
                 }
                 when (val poll = pollSession(http, session.lastRev, POLL_READ_MS)) {
-                    is SessionPoll.NoChange -> backoff.reset()
+                    is SessionPoll.NoChange -> {
+                        noteContact()
+                        backoff.reset()
+                    }
                     is SessionPoll.Changed -> {
+                        noteContact()
                         backoff.reset()
                         if (!current(gen)) break
                         if (!take(poll.manifest, http, session)) sleep(backoff.nextDelayMs())
@@ -417,18 +453,20 @@ class WifiController(
                         sessions.clear()
                         lastError = "${session.serverName} no longer knows this phone " +
                             "(perch serve was restarted?). Connect again."
-                        main.post { keepScreenOn(false) }
+                        notePaired(false)
                         pushState()
                         break
                     }
                     is SessionPoll.Failed -> {
                         Log.w(TAG, poll.message)
+                        noteFailure()
                         sleep(backoff.nextDelayMs())
                     }
                 }
             } catch (e: IOException) {
                 // Not reachable now (a locked phone, another network): just
                 // try again later, without telling anyone.
+                noteFailure()
                 statusSent = false
                 sleep(backoff.nextDelayMs())
             }
@@ -454,6 +492,7 @@ class WifiController(
             restart()
         }
         val result = engineSync.sync(manifest)
+        if (result.ok) noteContact() else noteFailure()
         if (result.ok) {
             // Already current (no restart): remember it was taken.
             sessions.markRev(manifest.rev)
@@ -480,9 +519,11 @@ class WifiController(
 
     private fun post(http: PerchHttp, status: DeviceStatus) {
         try {
-            http.postJson("/v1/status", status.toJson().toString())
+            val response = http.postJson("/v1/status", status.toJson().toString())
+            if (response.status in 200..299) noteContact() else noteFailure()
         } catch (e: IOException) {
             // The next status (after a reconnect) will tell.
+            noteFailure()
         }
     }
 
@@ -575,7 +616,15 @@ class WifiController(
 
     // -- restart ---------------------------------------------------------------
 
-    /** A fresh process from the launch intent (the next start resolves the mode). */
+    /**
+     * A fresh process from the launch intent (the next start resolves the mode).
+     *
+     * Call it only while the activity is resumed: Android blocks activity
+     * starts from the background, so a restart then would just kill the
+     * process. Today the network gate guarantees it (the session worker and
+     * syncs only run between onResume and onPause; onPause bumps
+     * [generation]); keep that true for any new caller.
+     */
     private fun restart() {
         Log.i(TAG, "Restarting")
         val intent = activity.packageManager.getLaunchIntentForPackage(activity.packageName)

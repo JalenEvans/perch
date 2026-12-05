@@ -13,6 +13,34 @@ import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
+/** A download whose body is longer than the size it may have. */
+class ResponseTooLargeException(message: String) : IOException(message) {
+    constructor(maxBytes: Long) : this("The file is larger than the $maxBytes bytes it should have")
+}
+
+/** Passes writes to [out] until more than [maxBytes] in all would be written. */
+private class LimitedOutputStream(private val out: OutputStream, private val maxBytes: Long) :
+    OutputStream() {
+    private var written = 0L
+
+    private fun reserve(n: Int) {
+        if (written + n > maxBytes) throw ResponseTooLargeException(maxBytes)
+        written += n
+    }
+
+    override fun write(b: Int) {
+        reserve(1)
+        out.write(b)
+    }
+
+    override fun write(b: ByteArray, off: Int, len: Int) {
+        reserve(len)
+        out.write(b, off, len)
+    }
+
+    override fun flush() = out.flush()
+}
+
 /** An HTTP response; header names are lower case, repeated ones joined by `,`. */
 class HttpResponse(val status: Int, val headers: Map<String, String>, val body: ByteArray) {
     /** The body as UTF-8. */
@@ -54,16 +82,26 @@ class PerchHttp(
      * alone and returns its (small) body. A failure half-way leaves [target]
      * as it was and no temporary file.
      */
-    fun download(path: String, target: File): HttpResponse =
+    fun download(path: String, target: File, maxBytes: Long? = null): HttpResponse =
         exchange("GET", path, null, null) { _, input, status, headers ->
             if (status != 200) {
                 return@exchange HttpResponse(status, headers, readBody(input, status, headers))
             }
+            // A promised length above the limit is refused before any byte.
+            val promised = headers["content-length"]?.trim()?.toLongOrNull()
+            if (maxBytes != null && promised != null && promised > maxBytes) {
+                throw ResponseTooLargeException(maxBytes)
+            }
             val parent = target.absoluteFile.parentFile
-            parent.mkdirs()
+            parent?.mkdirs()
             val temp = File(parent, ".${target.name}.part-${System.nanoTime()}")
             try {
-                FileOutputStream(temp).use { out -> copyBody(input, status, headers, out) }
+                FileOutputStream(temp).use { file ->
+                    // Chunked and close-delimited bodies are cut off as soon
+                    // as they pass the limit.
+                    val out = if (maxBytes == null) file else LimitedOutputStream(file, maxBytes)
+                    copyBody(input, status, headers, out)
+                }
                 Files.move(
                     temp.toPath(),
                     target.toPath(),

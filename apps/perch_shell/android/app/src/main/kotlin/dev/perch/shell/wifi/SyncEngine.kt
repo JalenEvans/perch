@@ -62,7 +62,8 @@ class SyncEngine(
             }
             for ((sha256, size) in missing) {
                 val target = File(staging, sha256)
-                val response = http.download("/v1/files/$sha256", target)
+                // Never more than the manifest declares for the file.
+                val response = http.download("/v1/files/$sha256", target, maxBytes = size)
                 if (response.status != 200) {
                     target.delete()
                     return fail(

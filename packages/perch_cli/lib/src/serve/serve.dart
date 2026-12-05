@@ -28,6 +28,14 @@ class ServeException implements Exception {
   String toString() => 'ServeException: $message';
 }
 
+/// [duration] for people: whole seconds rounded up, `N min` when that is a
+/// whole number of minutes (one or more), else `N s`: `30 s`, `1 min`, `90 s`.
+String formatCooldown(Duration duration) {
+  final seconds = (duration.inMilliseconds + 999) ~/ 1000;
+  if (seconds >= 60 && seconds % 60 == 0) return '${seconds ~/ 60} min';
+  return '$seconds s';
+}
+
 /// How a [PerchServer] runs.
 class PerchServeConfig {
   /// Creates a configuration.
@@ -48,6 +56,8 @@ class PerchServeConfig {
     this.pairingTtl = const Duration(minutes: 10),
     this.pairReplayWindow = const Duration(minutes: 5),
     this.maxPairingAttempts = 5,
+    this.pairingLockCooldown = const Duration(seconds: 30),
+    this.pairingLockCooldownMax = const Duration(minutes: 10),
     this.longPollTimeout = const Duration(seconds: 25),
     DateTime Function()? clock,
     Random? random,
@@ -108,6 +118,13 @@ class PerchServeConfig {
 
   /// Wrong codes allowed before pairing locks until a new code is issued.
   final int maxPairingAttempts;
+
+  /// The cooldown after the first lock; it doubles with each further lock
+  /// (since the last successful pairing), up to [pairingLockCooldownMax].
+  final Duration pairingLockCooldown;
+
+  /// The longest cooldown after a lock.
+  final Duration pairingLockCooldownMax;
 
   /// How long `GET /v1/session` and `GET /control/status` wait for news.
   final Duration longPollTimeout;
@@ -414,6 +431,39 @@ class PerchServer {
   DateTime _codeIssued = DateTime.utc(0);
   int _wrongTries = 0;
 
+  /// Locks since the last successful pairing, and the end of the cooldown.
+  int _lockCount = 0;
+  DateTime? _reopensAt;
+
+  /// Whether `maxPairingAttempts` wrong codes locked pairing (until
+  /// [issuePairingCode]).
+  bool get pairingLocked => _wrongTries >= _config.maxPairingAttempts;
+
+  /// How many times pairing locked since the last successful pairing.
+  int get pairingLockCount => _lockCount;
+
+  /// When the cooldown after the last lock ends; null when there is none or
+  /// it is over. Until then every new pairing try is 429, whatever the code.
+  DateTime? get pairingReopensAt {
+    final at = _reopensAt;
+    if (at == null || !_config.clock().isBefore(at)) return null;
+    return at;
+  }
+
+  /// Counts a lock and starts its cooldown: `pairingLockCooldown` x
+  /// 2^(locks - 1), at most `pairingLockCooldownMax`.
+  void _lock() {
+    _lockCount++;
+    final base = _config.pairingLockCooldown;
+    final max = _config.pairingLockCooldownMax;
+    var cooldown = base;
+    for (var i = 1; i < _lockCount && cooldown < max; i++) {
+      cooldown *= 2;
+    }
+    if (cooldown > max) cooldown = max;
+    _reopensAt = _config.clock().add(cooldown);
+  }
+
   final List<_Device> _devices = <_Device>[];
 
   /// The codes used in the last pairReplayWindow, for answers that were lost.
@@ -569,6 +619,13 @@ class PerchServer {
 
   Future<void> _handleDevice(HttpRequest request) async {
     final path = request.uri.path;
+    // The phone's client never sends an Origin; a browser does, for a web
+    // page that POSTs to the LAN address. Refused before anything else: not
+    // a try, nothing recorded, no CORS headers.
+    if ((path == '/v1' || path.startsWith('/v1/')) &&
+        request.headers.value('origin') != null) {
+      return _error(request, HttpStatus.forbidden, 'forbidden_origin');
+    }
     if (path == '/v1/pair') return _pair(request);
     if (path == '/c' || path.startsWith('/c/')) return _landing(request);
     if (path == '/v1' || path.startsWith('/v1/')) {
@@ -628,6 +685,17 @@ class PerchServer {
 
   Future<void> _pair(HttpRequest request) async {
     if (!_method(request, 'POST')) return;
+    // Browsers can send a "simple" cross-origin POST (text/plain, forms)
+    // without a preflight; only JSON pairs. Not a try, nothing read.
+    final contentType = request.headers.value(HttpHeaders.contentTypeHeader);
+    final mime = contentType?.split(';').first.trim().toLowerCase();
+    if (mime != 'application/json') {
+      return _error(
+          request,
+          HttpStatus.unsupportedMediaType,
+          'unsupported_media_type',
+          'Pairing needs Content-Type: application/json.');
+    }
     final json = await _readJson(request);
     if (json == null) return;
     final PairRequest pair;
@@ -646,6 +714,18 @@ class PerchServer {
       return _json(request, HttpStatus.ok, replay.toJson());
     }
 
+    // The cooldown after a lock: refused whatever the code (a fresh one too),
+    // not a try. Checked before the code's expiry.
+    final reopensAt = pairingReopensAt;
+    if (reopensAt != null) {
+      final left = reopensAt.difference(_config.clock());
+      request.response.headers.set(
+        HttpHeaders.retryAfterHeader,
+        '${(left.inMilliseconds + 999) ~/ 1000}',
+      );
+      return _error(request, HttpStatus.tooManyRequests, 'locked',
+          'Too many wrong codes; try again in ${formatCooldown(left)}.');
+    }
     final max = _config.maxPairingAttempts;
     if (_wrongTries >= max) {
       return _error(request, HttpStatus.tooManyRequests, 'locked',
@@ -657,6 +737,7 @@ class PerchServer {
     }
     if (code == null || !tokensEqual(code, _code!)) {
       _wrongTries++;
+      if (_wrongTries >= max) _lock();
       _config.log(
         _wrongTries >= max
             ? 'Wrong pairing code ($_wrongTries of $max); pairing is locked '
@@ -665,6 +746,9 @@ class PerchServer {
       );
       return _error(request, HttpStatus.forbidden, 'wrong_code');
     }
+    // A pairing ends the escalation.
+    _lockCount = 0;
+    _reopensAt = null;
 
     final token = generateToken(_config.random);
     final now = _config.clock();
