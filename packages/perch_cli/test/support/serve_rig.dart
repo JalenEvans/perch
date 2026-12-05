@@ -14,7 +14,8 @@ import 'package:test/test.dart';
 /// Pinned API (`lib/src/serve/serve.dart`):
 /// - `PerchServeConfig({required String host, int port = 8787, int
 ///   controlPort = 0, String serverName = 'perch', String? stateFile,
-///   Duration pairingTtl = 10 minutes, Duration pairReplayWindow = 5 minutes, int maxPairingAttempts = 5, Duration
+///   Duration pairingTtl = 10 minutes, Duration pairReplayWindow = 5 minutes,
+///   String? devicesFile (default: `~/.perch/serve-devices.json`; null: not kept), int maxPairingAttempts = 5, Duration
 ///   longPollTimeout = 25 seconds, DateTime Function()? clock, Random? random,
 ///   void Function(String line)? log})`;
 /// - `PerchServer(PerchServeConfig)` with `Future<void> start()`, `Future<void>
@@ -96,12 +97,15 @@ Future<Resp> sendHttp(
 }
 
 class ServeRig {
-  ServeRig._(this.server, this.clock, this.logs, this.tmp);
+  ServeRig._(this.server, this.clock, this.logs, this.tmp, this.devicesFile);
 
   final PerchServer server;
   final FakeClock clock;
   final List<String> logs;
   final Directory tmp;
+
+  /// The file the server keeps its paired devices in (`devicesFile`).
+  final String devicesFile;
 
   static Future<ServeRig> start({
     Duration pairingTtl = const Duration(minutes: 10),
@@ -113,6 +117,7 @@ class ServeRig {
     int port = 0,
     String serverName = 'dev-laptop',
     Duration? pairReplayWindow,
+    String? devicesFile,
   }) async {
     final tmp = Directory.systemTemp.createTempSync('perch_serve_');
     addTearDown(() => tmp.deleteSync(recursive: true));
@@ -134,13 +139,23 @@ class ServeRig {
       #log: logs.add,
       if (pairReplayWindow != null) #pairReplayWindow: pairReplayWindow,
     };
-    final server = PerchServer(
-      Function.apply(PerchServeConfig.new, <Object?>[], named)
-          as PerchServeConfig,
-    );
+    // Every server of a test keeps its devices in a file of the test's own
+    // (never the real ~/.perch/serve-devices.json). A server that predates the
+    // option is built without it.
+    final devices = devicesFile ?? '${tmp.path}/serve-devices.json';
+    PerchServeConfig build(Map<Symbol, Object?> arguments) =>
+        Function.apply(PerchServeConfig.new, <Object?>[], arguments)
+            as PerchServeConfig;
+    PerchServeConfig config;
+    try {
+      config = build(<Symbol, Object?>{...named, #devicesFile: devices});
+    } on NoSuchMethodError {
+      config = build(named);
+    }
+    final server = PerchServer(config);
     await server.start();
     addTearDown(server.close);
-    return ServeRig._(server, clock, logs, tmp);
+    return ServeRig._(server, clock, logs, tmp, devices);
   }
 
   Uri main(String path, [Map<String, String>? query]) => Uri(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:args/args.dart';
@@ -26,11 +27,16 @@ ArgParser buildServeParser() => ArgParser()
     'port',
     help: 'The port phones connect to (0: any free port).',
     defaultsTo: '$defaultServePort',
+  )
+  ..addFlag(
+    'forget-devices',
+    negatable: false,
+    help: 'Forget the phones paired before (they must pair again).',
   );
 
 /// Usage text for `perch serve`.
 String serveUsage(ArgParser parser) => '''
-Usage: perch serve [--host <address>] [--port <n>]
+Usage: perch serve [--host <address>] [--port <n>] [--forget-devices]
 
 Serves Flutter apps to Perch on phones over Wi-Fi. Leave it running; open
 Perch on the phone and scan the QR code it shows, then use
@@ -106,10 +112,31 @@ Future<int> runServe(
     return exitProblem;
   }
 
+  // Same home as serve.json, so it can't fail here.
+  final devicesPath = serveDevicesPath(
+    environment: environment,
+    operatingSystem: operatingSystem,
+  );
+  var forgotten = false;
+  if (results['forget-devices'] as bool) {
+    final file = File(devicesPath);
+    try {
+      if (file.existsSync()) {
+        file.deleteSync();
+        forgotten = true;
+      }
+    } on FileSystemException catch (e) {
+      err.writeln('Could not delete $devicesPath: '
+          '${e.osError?.message ?? e.message}.');
+      return exitProblem;
+    }
+  }
+
   final config = PerchServeConfig(
     host: host,
     port: port,
     stateFile: statePath,
+    devicesFile: devicesPath,
     clock: clock,
     random: random,
   );
@@ -135,6 +162,9 @@ Future<int> runServe(
       ..writeln(
           'perch serve is running on http://${server.host}:${server.port}')
       ..writeln('Press Ctrl-C to stop.');
+    if (forgotten) {
+      out.writeln('Forgot the remembered phones: each must pair again.');
+    }
     var code = server.currentPairingCode;
     var codeShownAt = clock();
     void banner() {
@@ -156,8 +186,15 @@ Future<int> runServe(
 
     banner();
 
+    // The phones of earlier runs: named once, never "paired" again.
+    final remembered = server.pairedDevices;
+    if (remembered.isNotEmpty) {
+      out.writeln('Remembered phones: '
+          '${remembered.map((d) => d.info.model).join(', ')}');
+    }
+
     final ttl = config.pairingTtl;
-    var known = 0;
+    var known = remembered.length;
     final shown = <int, String>{};
     final stop = terminate ?? Completer<void>().future;
     var stopping = false;
@@ -186,12 +223,17 @@ Future<int> runServe(
         }
       }
 
-      // A pairing uses the code up; an old code expires: show the new one.
-      if (clock().difference(codeShownAt) >= ttl) server.issuePairingCode();
       if (server.currentPairingCode != code) {
+        // A pairing used the code up: the full banner, for the next phone.
         code = server.currentPairingCode;
         codeShownAt = clock();
         banner();
+      } else if (clock().difference(codeShownAt) >= ttl) {
+        // The code expired unused: one quiet line, not the whole banner.
+        code = server.issuePairingCode();
+        codeShownAt = clock();
+        out.writeln('New pairing code: ${formatPairingCode(code)} '
+            '(${server.landingUrl})');
       }
     }
     out.writeln('Stopping perch serve.');

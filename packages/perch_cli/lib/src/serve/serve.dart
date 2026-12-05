@@ -44,6 +44,7 @@ class PerchServeConfig {
     this.controlPort = 0,
     this.serverName = 'perch',
     this.stateFile,
+    String? devicesFile = _defaultDevicesFile,
     this.pairingTtl = const Duration(minutes: 10),
     this.pairReplayWindow = const Duration(minutes: 5),
     this.maxPairingAttempts = 5,
@@ -51,11 +52,36 @@ class PerchServeConfig {
     DateTime Function()? clock,
     Random? random,
     void Function(String line)? log,
-  })  : clock = clock ?? DateTime.now,
+  })  : devicesFile = identical(devicesFile, _defaultDevicesFile)
+            ? _homeDevicesFile()
+            : devicesFile,
+        clock = clock ?? DateTime.now,
         random = random ?? Random.secure(),
         log = log ?? _noLog;
 
   static void _noLog(String line) {}
+
+  // Stands for "not given" (null means: keep no file).
+  static const String _defaultDevicesFile = '\u0000default';
+
+  /// `serveDevicesPath` of this machine; null without a home (the devices
+  /// then live in memory only).
+  static String? _homeDevicesFile() {
+    try {
+      return serveDevicesPath(
+        environment: Platform.environment,
+        operatingSystem: Platform.operatingSystem,
+      );
+    } on ServeException {
+      return null;
+    }
+  }
+
+  /// Where the paired devices are kept (`serve-devices.json`: their info and
+  /// the SHA-256 of their tokens, never a token), so a restarted server still
+  /// knows them; null: kept in memory only. Default: `serveDevicesPath` of
+  /// this machine.
+  final String? devicesFile;
 
   /// The address devices reach.
   final String host;
@@ -154,6 +180,21 @@ String serveStatePath({
     );
   }
   return '$home/.perch/serve.json';
+}
+
+/// `<home>/.perch/serve-devices.json`, the phones `perch serve` remembers:
+/// `HOME`, or `USERPROFILE` on Windows (any case there). Throws
+/// [ServeException] naming the variable when it is not set.
+String serveDevicesPath({
+  required Map<String, String> environment,
+  required String operatingSystem,
+}) {
+  final state = serveStatePath(
+    environment: environment,
+    operatingSystem: operatingSystem,
+  );
+  return '${state.substring(0, state.length - 'serve.json'.length)}'
+      'serve-devices.json';
 }
 
 // ---------------------------------------------------------------------------
@@ -292,10 +333,33 @@ class _UsedCode {
 
 /// A paired device.
 class _Device {
-  _Device(this.token, this.info, this.lastSeen);
+  _Device({
+    required this.id,
+    required this.tokenSha256,
+    required this.info,
+    required this.pairedAt,
+    required this.lastSeen,
+  });
 
-  final String token;
+  /// A device paired now with [token]: only the token's hash is kept.
+  factory _Device.paired(String token, DeviceInfo info, DateTime now) {
+    final hash = sha256Hex(utf8.encode(token));
+    return _Device(
+      // From the token, but not its hash: unique, and gives nothing away.
+      id: sha256Hex(utf8.encode('perch-device-id:$token')).substring(0, 16),
+      tokenSha256: hash,
+      info: info,
+      pairedAt: now,
+      lastSeen: now,
+    );
+  }
+
+  final String id;
+
+  /// SHA-256 (lower-case hex) of the device's bearer token.
+  final String tokenSha256;
   final DeviceInfo info;
+  final DateTime pairedAt;
   DateTime lastSeen;
   DeviceStatus? status;
 
@@ -453,6 +517,8 @@ class PerchServer {
 
     _secret = generateToken(_config.random);
     issuePairingCode();
+    // The phones of earlier runs (only once the ports are ours).
+    await _loadDevices();
 
     final stateFile = _config.stateFile;
     if (stateFile != null) {
@@ -546,9 +612,12 @@ class PerchServer {
       _error(request, HttpStatus.unauthorized, 'unauthorized');
       return null;
     }
+    // Devices keep only the hash of their token (also those read from the
+    // devices file): compare hashes, without stopping at a difference.
+    final presented = sha256Hex(utf8.encode(token));
     _Device? found;
     for (final device in _devices) {
-      if (tokensEqual(device.token, token)) found = device;
+      if (tokensEqual(device.tokenSha256, presented)) found = device;
     }
     if (found == null) {
       _config.log('Refused a request with a token this server did not issue');
@@ -599,14 +668,132 @@ class PerchServer {
 
     final token = generateToken(_config.random);
     final now = _config.clock();
-    _devices.add(_Device(token, pair.device, now));
+    _devices.add(_Device.paired(token, pair.device, now));
     final response = PairResponse(token: token, serverName: _config.serverName);
     _usedCodes.add(_UsedCode(code, pair.attemptId, response, now));
     issuePairingCode();
     _config.log(
       'Paired ${pair.device.model} (Android SDK ${pair.device.androidSdk})',
     );
+    // Remembered before the phone gets its token, so a restart right after
+    // still knows it.
+    await _saveDevices();
     return _json(request, HttpStatus.ok, response.toJson());
+  }
+
+  // -------------------------------------------------------------------------
+  // The devices file
+  // -------------------------------------------------------------------------
+
+  // Writes run one at a time, each with the whole current list.
+  Future<void> _devicesWrites = Future<void>.value();
+  int _tempFiles = 0;
+
+  /// Writes the devices file (when there is one); a failure is logged, the
+  /// pairing still stands for this run.
+  Future<void> _saveDevices() {
+    final path = _config.devicesFile;
+    if (path == null) return Future<void>.value();
+    return _devicesWrites = _devicesWrites.then((_) async {
+      final now = _config.clock();
+      final json = <String, Object?>{
+        'devices': <Object?>[
+          for (final d in _devices)
+            <String, Object?>{
+              'id': d.id,
+              ...d.infoJson,
+              'tokenSha256': d.tokenSha256,
+              'pairedAt': d.pairedAt.toUtc().toIso8601String(),
+              'lastSeen': d.seenAt(now).toUtc().toIso8601String(),
+            },
+        ],
+      };
+      try {
+        await _writePrivate(
+          path,
+          '${const JsonEncoder.withIndent('  ').convert(json)}\n',
+          tempSuffix: '${_tempFiles++}',
+        );
+      } on FileSystemException catch (e) {
+        _config.log('Could not save the paired phones to $path: '
+            '${e.osError?.message ?? e.message}');
+      }
+    });
+  }
+
+  /// Reads the devices file into [_devices]. Missing: none, silently.
+  /// Unreadable: none, with a warning naming it. Bad entries are skipped
+  /// (with a warning), the good ones kept. Never throws.
+  Future<void> _loadDevices() async {
+    final path = _config.devicesFile;
+    if (path == null) return;
+    void warn(String what) => _config.log(
+        'Ignoring $what in $path; phones not remembered there pair again.');
+
+    final type = await FileSystemEntity.type(path);
+    if (type == FileSystemEntityType.notFound) return;
+    if (type != FileSystemEntityType.file) {
+      return warn('something that is not a file');
+    }
+    final Object? json;
+    try {
+      final text = await File(path).readAsString();
+      if (text.trim().isEmpty) return warn('an empty file');
+      json = jsonDecode(text);
+    } on FileSystemException {
+      return warn('a file that cannot be read');
+    } on FormatException {
+      return warn('a file that is not JSON');
+    }
+    if (json is! Map) return warn('a file that is not a JSON object');
+    if (!json.containsKey('devices')) return;
+    final list = json['devices'];
+    if (list is! List) return warn('a file whose "devices" is not a list');
+
+    final ids = <String>{};
+    final hashes = <String>{};
+    var skipped = 0;
+    for (final entry in list) {
+      final device = _deviceOf(entry);
+      if (device == null ||
+          !ids.add(device.id) ||
+          !hashes.add(device.tokenSha256)) {
+        skipped++;
+        continue;
+      }
+      _devices.add(device);
+    }
+    if (skipped > 0) {
+      warn('$skipped unusable ${skipped == 1 ? 'entry' : 'entries'}');
+    }
+  }
+
+  /// One entry of the devices file, or null when it is not valid.
+  static _Device? _deviceOf(Object? entry) {
+    if (entry is! Map) return null;
+    final id = entry['id'];
+    final model = entry['model'];
+    final sdk = entry['androidSdk'];
+    final shell = entry['shellVersionName'];
+    final hash = entry['tokenSha256'];
+    final pairedAt = entry['pairedAt'];
+    final lastSeen = entry['lastSeen'];
+    if (id is! String || id.isEmpty) return null;
+    if (model is! String || model.isEmpty) return null;
+    if (sdk is! int || sdk < 1) return null;
+    if (shell is! String || shell.isEmpty) return null;
+    if (hash is! String || !isSha256Hex(hash)) return null;
+    if (pairedAt is! String || lastSeen is! String) return null;
+    final paired = DateTime.tryParse(pairedAt);
+    final seen = DateTime.tryParse(lastSeen);
+    if (paired == null || seen == null) return null;
+    return _Device(
+      id: id,
+      tokenSha256: hash,
+      info: DeviceInfo(model: model, androidSdk: sdk, shellVersionName: shell),
+      pairedAt: paired,
+      lastSeen: seen,
+    );
   }
 
   /// The answer an earlier pairing with [code] by [attemptId] got, if it was
@@ -1110,23 +1297,35 @@ ServeException _bindError(
   );
 }
 
-/// Writes `serve.json` owner-only: into a temp file made private first, then
-/// renamed over the target, so the secret is never in a readable file.
-Future<void> _writeStateFile(String path, int port, String secret) async {
+/// Writes `serve.json` owner-only (see [_writePrivate]).
+Future<void> _writeStateFile(String path, int port, String secret) =>
+    _writePrivate(
+      path,
+      '${jsonEncode(<String, Object?>{'port': port, 'secret': secret})}\n',
+    );
+
+/// Writes [text] to [path] owner-only (0600 on POSIX), atomically: into a
+/// temp file beside it, made private before anything is written, then renamed
+/// over the target. No temp file stays, also after a failure.
+Future<void> _writePrivate(
+  String path,
+  String text, {
+  String tempSuffix = '',
+}) async {
   final file = File(path);
   await file.parent.create(recursive: true);
-  final temp = File('$path.$pid.tmp');
-  await temp.writeAsString('');
-  if (!Platform.isWindows) {
-    final chmod = await Process.run('chmod', <String>['600', temp.path]);
-    if (chmod.exitCode != 0) {
-      await temp.delete();
-      throw FileSystemException('could not make it private', temp.path);
+  final temp = File('$path.$pid$tempSuffix.tmp');
+  try {
+    await temp.writeAsString('');
+    if (!Platform.isWindows) {
+      final chmod = await Process.run('chmod', <String>['600', temp.path]);
+      if (chmod.exitCode != 0) {
+        throw FileSystemException('could not make it private', temp.path);
+      }
     }
+    await temp.writeAsString(text, flush: true);
+    await temp.rename(path);
+  } finally {
+    if (await temp.exists()) await temp.delete();
   }
-  await temp.writeAsString(
-    '${jsonEncode(<String, Object?>{'port': port, 'secret': secret})}\n',
-    flush: true,
-  );
-  await temp.rename(path);
 }

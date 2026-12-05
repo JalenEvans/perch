@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:perch_cli/perch_cli.dart';
@@ -12,7 +13,22 @@ import 'support/serve_rig.dart';
 import 'support/shell_rig.dart' show noDirectories, noFiles;
 import 'support/wifi_rig.dart' show phoneStatus, waitFor;
 
-/// `perch serve [--host <ip>] [--port <n>]` (lib/src/serve_command.dart).
+/// UPDATES (device acceptance):
+/// - the code rotation: when the code EXPIRES (a code is `pairingTtl`, 10
+///   minutes, old by the injected `clock`) and no phone paired, `perch serve`
+///   prints exactly ONE line, `New pairing code: ABC-234 (http://<host>:<port>/
+///   c/ABC234)`, not the banner and no QR code. The full banner (landing URL on
+///   its own line, code, QR code) is printed at the start and after each
+///   successful pairing (the code is used up);
+/// - `--forget-devices`: deletes the file of remembered phones
+///   (`<HOME>/.perch/serve-devices.json`, `serveDevicesPath(...)`) before
+///   starting and prints that phones must pair again; without it a restarted
+///   `perch serve` remembers its phones (their tokens still work) and says
+///   `Remembered phones: <model>[, <model>...]` once at the start, and does not
+///   announce them as `Phone paired`.
+///
+/// `perch serve [--host <ip>] [--port <n>] [--forget-devices]`
+/// (lib/src/serve_command.dart).
 ///
 /// Long running (`isLongRunningCommand`): it starts a `PerchServer` and prints,
 /// to stdout,
@@ -49,15 +65,19 @@ import 'support/wifi_rig.dart' show phoneStatus, waitFor;
 /// plus the existing `environment`,
 /// `terminate`, `clock`.
 class ServeCli {
-  ServeCli._(this.tmp);
+  ServeCli._(this.tmp, this._home);
 
-  static ServeCli create() {
+  /// A `perch serve` run; [sameHomeAs] shares the home directory (and so the
+  /// remembered phones) with an earlier run.
+  static ServeCli create({ServeCli? sameHomeAs}) {
     final tmp = Directory.systemTemp.createTempSync('perch_serve_cli_');
     addTearDown(() => tmp.deleteSync(recursive: true));
-    return ServeCli._(tmp);
+    return ServeCli._(tmp, sameHomeAs?.home);
   }
 
   final Directory tmp;
+  final String? _home;
+  final FakeClock clock = FakeClock();
   final StringBuffer out = StringBuffer();
   final StringBuffer err = StringBuffer();
   final Completer<void> stop = Completer<void>();
@@ -67,7 +87,8 @@ class ServeCli {
   Map<String, String> extraEnv = const <String, String>{};
   Future<int>? _result;
 
-  String get home => '${tmp.path}/home';
+  String get home => _home ?? '${tmp.path}/home';
+  String get devicesPath => '$home/.perch/serve-devices.json';
   String get statePath => '$home/.perch/serve.json';
   String get outText => out.toString();
   String get errText => err.toString();
@@ -87,6 +108,7 @@ class ServeCli {
       listDir: noDirectories,
       fileExists: noFiles,
       environment: <String, String>{'HOME': home, ...extraEnv},
+      clock: clock.call,
       stdoutIsTerminal: terminal,
       terminate: stop.future,
       serveStatusInterval: const Duration(milliseconds: 50),
@@ -575,6 +597,306 @@ void main() {
       expect('${cli.outText}${cli.errText}', isNot(contains(token)));
       expect('${cli.outText}${cli.errText}', isNot(contains(attempt)));
       await cli.finish();
+    });
+  });
+
+  group('the code expires: one quiet line', () {
+    String rotationLine(ServeCli cli) => cli.outText
+        .split('\n')
+        .lastWhere((l) => l.contains('New pairing code:'));
+
+    int lineCount(ServeCli cli) => cli.outText.split('\n').length;
+
+    Future<void> expire(ServeCli cli,
+        [Duration by = const Duration(minutes: 10, seconds: 1)]) async {
+      cli.clock.advance(by);
+    }
+
+    test('a new code is one line with the code and its landing URL', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final first = cli.code;
+      final before = lineCount(cli);
+      await expire(cli);
+      await waitFor(() => cli.outText.contains('New pairing code:'),
+          reason: 'the rotation line');
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      final next = cli.newest[2]!;
+      expect(next, isNot(first));
+      expect(
+        rotationLine(cli).trim(),
+        'New pairing code: ${formatPairingCode(next)} '
+        '(http://127.0.0.1:${cli.port}/c/$next)',
+      );
+      expect(lineCount(cli), before + 1, reason: 'exactly one new line');
+      await cli.finish();
+    });
+
+    test('no banner and no QR code again', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      await expire(cli);
+      await waitFor(() => cli.outText.contains('New pairing code:'));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(cli.banners, 1);
+      expect(cli.qrCalls, hasLength(1));
+      expect('To connect a phone'.allMatches(cli.outText), hasLength(1));
+      await cli.finish();
+    });
+
+    test('the line is plain text on stdout, whatever the mode', () async {
+      for (final terminal in <bool>[true, false]) {
+        final cli = ServeCli.create()..terminal = terminal;
+        await cli.serve();
+        await expire(cli);
+        await waitFor(() => cli.outText.contains('New pairing code:'));
+        final line = rotationLine(cli);
+        expect(line, isNot(contains('\x1b')));
+        expect(line, isNot(contains('QR-ART')));
+        expect(cli.errText, isEmpty);
+        await cli.finish();
+      }
+    });
+
+    test('the new code pairs, the old one does not', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final old = cli.code;
+      await expire(cli);
+      await waitFor(() => cli.outText.contains('New pairing code:'));
+      final response = await sendHttp(
+        'POST',
+        cli.main('/v1/pair'),
+        json: PairRequest(
+          code: old,
+          attemptId: 'rotation-old-code-0001',
+          device: const DeviceInfo(
+            model: 'm',
+            androidSdk: 36,
+            shellVersionName: '3.50.0-perch-371f77202a73-t65d7b7ea',
+          ),
+        ).toJson(),
+      );
+      expect(response.status, 403);
+      expect(isWellFormedToken(await cli.pair()), isTrue);
+      await cli.finish();
+    });
+
+    test('just before the expiry nothing changes, at it the code rotates',
+        () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      cli.clock.advance(const Duration(minutes: 9, seconds: 59));
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(cli.outText, isNot(contains('New pairing code:')));
+      cli.clock.advance(const Duration(seconds: 2));
+      await waitFor(() => cli.outText.contains('New pairing code:'));
+      await cli.finish();
+    });
+
+    test('one line per rotation, never repeated while it waits', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      await expire(cli);
+      await waitFor(
+          () => 'New pairing code:'.allMatches(cli.outText).length == 1);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect('New pairing code:'.allMatches(cli.outText), hasLength(1));
+      await expire(cli);
+      await waitFor(
+          () => 'New pairing code:'.allMatches(cli.outText).length == 2);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect('New pairing code:'.allMatches(cli.outText), hasLength(2));
+      expect(cli.banners, 1);
+      await cli.finish();
+    });
+
+    test('a pairing still prints the full banner', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      await expire(cli);
+      await waitFor(() => cli.outText.contains('New pairing code:'));
+      await cli.pair();
+      await waitFor(() => cli.banners >= 2,
+          reason: 'the banner after a pairing');
+      expect(cli.qrCalls, hasLength(2));
+      expect(
+          cli.qrCalls.last, 'http://127.0.0.1:${cli.port}/c/${cli.newest[2]}');
+      await cli.finish();
+    });
+
+    test('after a pairing the clock for the next code starts again', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      cli.clock.advance(const Duration(minutes: 8));
+      await cli.pair();
+      await waitFor(() => cli.banners >= 2);
+      cli.clock.advance(const Duration(minutes: 8));
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(cli.outText, isNot(contains('New pairing code:')),
+          reason: 'the code is 8 minutes old, not 16');
+      cli.clock.advance(const Duration(minutes: 3));
+      await waitFor(() => cli.outText.contains('New pairing code:'));
+      await cli.finish();
+    });
+  });
+
+  group('remembered phones', () {
+    test('a restarted perch serve accepts the old token', () async {
+      final first = ServeCli.create();
+      await first.serve();
+      final token = await first.pair(model: 'SM-S936U');
+      expect(await first.finish(), 130);
+
+      final second = ServeCli.create(sameHomeAs: first);
+      await second.serve();
+      final probe = await sendHttp(
+        'POST',
+        second.main('/v1/status'),
+        json: phoneStatus().toJson(),
+        headers: <String, String>{'authorization': 'Bearer $token'},
+      );
+      expect(probe.status, 204, reason: probe.text);
+      await second.finish();
+    });
+
+    test('they are named once, and not announced as newly paired', () async {
+      final first = ServeCli.create();
+      await first.serve();
+      await first.pair(model: 'SM-S936U');
+      await waitFor(() => first.banners >= 2);
+      await first.pair(model: 'Pixel 9');
+      await first.finish();
+
+      final second = ServeCli.create(sameHomeAs: first);
+      await second.serve();
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect('Remembered phones: SM-S936U, Pixel 9'.allMatches(second.outText),
+          hasLength(1));
+      expect(second.outText, isNot(contains('Phone paired')));
+      await second.finish();
+    });
+
+    test('nothing remembered: no such line', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(cli.outText, isNot(contains('Remembered phones')));
+      await cli.finish();
+    });
+
+    test('a new phone after a restart is announced as usual', () async {
+      final first = ServeCli.create();
+      await first.serve();
+      await first.pair(model: 'SM-S936U');
+      await first.finish();
+
+      final second = ServeCli.create(sameHomeAs: first);
+      await second.serve();
+      await second.pair(model: 'Pixel 9');
+      await waitFor(() => second.outText.contains('Phone paired: Pixel 9'));
+      expect(second.outText, isNot(contains('Phone paired: SM-S936U')));
+      await second.finish();
+    });
+
+    test('--forget-devices deletes the file and says phones pair again',
+        () async {
+      final first = ServeCli.create();
+      await first.serve();
+      final token = await first.pair();
+      await first.finish();
+      expect(File(first.devicesPath).existsSync(), isTrue);
+
+      final second = ServeCli.create(sameHomeAs: first);
+      await second.serve(<String>['--forget-devices']);
+      expect(second.outText.toLowerCase(), contains('pair again'));
+      expect(second.outText, isNot(contains('Remembered phones')));
+      final probe = await sendHttp(
+        'POST',
+        second.main('/v1/status'),
+        json: phoneStatus().toJson(),
+        headers: <String, String>{'authorization': 'Bearer $token'},
+      );
+      expect(probe.status, 403, reason: 'the server does not know that token');
+      await second.finish();
+    });
+
+    test('--forget-devices with nothing to forget just starts', () async {
+      final cli = ServeCli.create();
+      await cli.serve(<String>['--forget-devices']);
+      expect(cli.landing, isNotEmpty);
+      expect(cli.errText, isEmpty);
+      await cli.finish();
+    });
+
+    test('--forget-devices forgets before the first pairing of the run',
+        () async {
+      final first = ServeCli.create();
+      await first.serve();
+      await first.pair();
+      await first.finish();
+
+      final second = ServeCli.create(sameHomeAs: first);
+      await second.serve(<String>['--forget-devices']);
+      await second.pair(model: 'Pixel 9');
+      await second.finish();
+      final devices = jsonDecode(File(second.devicesPath).readAsStringSync())
+          as Map<String, Object?>;
+      expect((devices['devices']! as List), hasLength(1));
+    });
+
+    test('the flag is in the usage and does not take a value', () async {
+      final help = ServeCli.create();
+      expect(await help.start(<String>['serve', '--forget-devices=yes']), 64);
+      expect(help.errText, contains('forget-devices'));
+    });
+
+    test('isLongRunningCommand knows the flag', () {
+      expect(
+          isLongRunningCommand(<String>['serve', '--forget-devices']), isTrue);
+    });
+
+    test('a pairing writes the devices file', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      await cli.pair();
+      expect(File(cli.devicesPath).existsSync(), isTrue);
+      await cli.finish();
+    });
+  });
+
+  group('serveDevicesPath', () {
+    test('is <home>/.perch/serve-devices.json', () {
+      expect(
+        serveDevicesPath(
+          environment: <String, String>{'HOME': '/home/me'},
+          operatingSystem: 'linux',
+        ),
+        '/home/me/.perch/serve-devices.json',
+      );
+    });
+
+    test('on Windows it is USERPROFILE, in any case', () {
+      final path = serveDevicesPath(
+        environment: <String, String>{
+          'UserProfile': r'C:\Users\me',
+          'HOME': '/x'
+        },
+        operatingSystem: 'windows',
+      );
+      expect(path, startsWith(r'C:\Users\me'));
+      expect(path, endsWith('.perch/serve-devices.json'));
+    });
+
+    test('no home: a ServeException naming the variable', () {
+      expect(
+        () => serveDevicesPath(
+          environment: const <String, String>{},
+          operatingSystem: 'linux',
+        ),
+        throwsA(isA<ServeException>()
+            .having((e) => e.message, 'message', contains('HOME'))),
+      );
     });
   });
 
