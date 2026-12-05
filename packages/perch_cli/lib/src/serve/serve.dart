@@ -318,6 +318,13 @@ Future<List<LanInterface>> systemLanInterfaces() async => <LanInterface>[
 /// The largest request body accepted (pairing, status, publish).
 const int _maxBody = 64 * 1024;
 
+/// Before a 413, the rest of an over-long body is read and dropped, up to
+/// this many bytes in all and for at most [_drainTimeout]: on Windows,
+/// closing a socket with unread data sends a reset, and the client never sees
+/// the answer. Never unbounded.
+const int _maxDrain = 1024 * 1024;
+const Duration _drainTimeout = Duration(seconds: 3);
+
 /// What [PerchServer.pairedDevices] tells about a paired device (never its
 /// token).
 class PairedDevice {
@@ -1303,16 +1310,48 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
   /// answering 413 (over 64 KiB) or 400 (not JSON).
   Future<_Box?> _readJson(HttpRequest request) async {
     final builder = BytesBuilder(copy: false);
-    var tooLarge = request.contentLength > _maxBody;
-    if (!tooLarge) {
-      await for (final chunk in request) {
-        builder.add(chunk);
-        if (builder.length > _maxBody) {
-          tooLarge = true;
-          break;
-        }
-      }
+    var tooLarge = false;
+    var received = 0;
+    final done = Completer<void>();
+    Timer? drainTimer;
+    late final StreamSubscription<List<int>> subscription;
+    void finish() {
+      drainTimer?.cancel();
+      if (!done.isCompleted) done.complete();
     }
+
+    void stop() {
+      unawaited(subscription.cancel().catchError((Object _) {}));
+      finish();
+    }
+
+    // Over the limit: keep reading (and dropping) the rest, bounded.
+    void startDraining() {
+      tooLarge = true;
+      builder.clear();
+      drainTimer = Timer(_drainTimeout, stop);
+    }
+
+    subscription = request.listen(
+      (chunk) {
+        received += chunk.length;
+        if (!tooLarge) {
+          builder.add(chunk);
+          if (builder.length > _maxBody) startDraining();
+        }
+        if (tooLarge && received >= _maxDrain) stop();
+      },
+      onError: (Object error, StackTrace stack) {
+        drainTimer?.cancel();
+        // While draining an error changes nothing: the answer is 413.
+        if (tooLarge) return finish();
+        if (!done.isCompleted) done.completeError(error, stack);
+      },
+      onDone: finish,
+      cancelOnError: true,
+    );
+    if (request.contentLength > _maxBody) startDraining();
+    await done.future;
     if (tooLarge) {
       request.response.persistentConnection = false;
       await _error(request, HttpStatus.requestEntityTooLarge, 'too_large',

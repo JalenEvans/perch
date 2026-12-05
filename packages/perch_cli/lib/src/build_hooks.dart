@@ -75,7 +75,19 @@ String? _rootPath(String rootUri, String projectDir) {
     return null;
   }
   if (uri.scheme == 'file') {
-    return normalizePath(uri.toFilePath(windows: false));
+    // A network share (file://server/share): not a pub cache, skipped.
+    if (uri.hasAuthority && uri.authority.isNotEmpty) return null;
+    // Decoded by hand: toFilePath depends on the platform, and throws for
+    // some roots.
+    final String path;
+    try {
+      path = Uri.decodeComponent(uri.path);
+    } on ArgumentError {
+      return null;
+    }
+    // file:///C:/x has the path /C:/x: the drive comes first on Windows.
+    final drive = RegExp('^/[A-Za-z]:/').hasMatch(path);
+    return normalizePath(drive ? path.substring(1) : path);
   }
   if (uri.hasScheme) return null;
   try {

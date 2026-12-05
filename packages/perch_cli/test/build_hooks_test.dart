@@ -248,6 +248,64 @@ void main() {
       expect(found(json, <String>{'/p/jni/hook/build.dart'}), <String>['jni']);
     });
 
+    test('a Windows drive root keeps its drive: no leading slash', () {
+      const root =
+          'C:/Users/x/AppData/Local/Pub/Cache/hosted/pub.dev/jni-1.0.1';
+      expect(
+        found(
+          pkgConfig(<String, String>{'jni': 'file:///$root'}),
+          <String>{'$root/hook/build.dart'},
+        ),
+        <String>['jni'],
+      );
+      expect(
+        found(
+          pkgConfig(<String, String>{'jni': 'file:///$root'}),
+          <String>{'/$root/hook/build.dart'},
+        ),
+        isEmpty,
+        reason: 'not /C:/...',
+      );
+    });
+
+    test('a lower-case drive letter too, with or without a trailing slash', () {
+      expect(
+        found(
+          pkgConfig(<String, String>{
+            'a': 'file:///c:/pkgs/a',
+            'b': 'file:///c:/pkgs/b/',
+          }),
+          <String>{'c:/pkgs/a/hook/build.dart', 'c:/pkgs/b/hook/build.dart'},
+        ),
+        <String>['a', 'b'],
+      );
+    });
+
+    test('a percent-encoded drive path is decoded', () {
+      expect(
+        found(
+          pkgConfig(<String, String>{'a': 'file:///D:/My%20Pkgs/a'}),
+          <String>{'D:/My Pkgs/a/hook/build.dart'},
+        ),
+        <String>['a'],
+      );
+    });
+
+    test('a root with an authority (file://server/share/pkg) is skipped', () {
+      late List<String> result;
+      expect(
+        () => result = found(
+          pkgConfig(<String, String>{
+            'unc': 'file://server/share/pkg',
+            'good': 'file:///p/good',
+          }),
+          <String>{'/p/good/hook/build.dart', '/share/pkg/hook/build.dart'},
+        ),
+        returnsNormally,
+      );
+      expect(result, <String>['good']);
+    });
+
     test('a percent-encoded root is decoded', () {
       expect(
         found(

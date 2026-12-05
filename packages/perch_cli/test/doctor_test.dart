@@ -86,6 +86,10 @@ const List<String> checkNames = <String>[
 
 /// Runs `perch doctor` with fakes for everything outside the process.
 /// [handler] overrides single commands (return null to keep the default).
+/// [path] with `/` separators: the code under test normalizes paths to `/`,
+/// whatever the platform, while the temp directory has native ones.
+String _slashes(String path) => path.replaceAll('\\', '/');
+
 Future<Report> doctor({
   ProcessResult? Function(String executable, List<String> args)? handler,
   Map<String, String>? environment,
@@ -189,7 +193,7 @@ Future<Report> doctor({
         (File(path).existsSync() ? File(path).readAsStringSync() : null),
     #fileExists: (String path) =>
         exist.contains(path) ||
-        (path.startsWith(tmp.path) &&
+        (_slashes(path).startsWith(_slashes(tmp.path)) &&
             (File(path).existsSync() || Directory(path).existsSync())),
   };
   // `listDir` (M7) and `resolveLinks` (M8) are seams of `run`. Each is passed
