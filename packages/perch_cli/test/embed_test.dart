@@ -197,4 +197,101 @@ void main() {
       expect(offenders, isEmpty);
     });
   });
+
+  group('tool/embed_shell.dart reads the shell Kotlin', () {
+    // Runs the real script in a throwaway repo laid out like this one, so the
+    // test needs no change to apps/perch_shell. The script finds its repo
+    // from its own location, so the copy writes into the throwaway repo.
+    late Directory repo;
+    late Map<String, String> embedded;
+
+    void put(String path, String text) => File('${repo.path}/$path')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(text);
+
+    setUpAll(() {
+      repo = Directory.systemTemp.createTempSync('perch_embed_');
+      const shell = 'apps/perch_shell';
+      const main = '$shell/android/app/src/main/kotlin/dev/perch/shell';
+      put('$shell/pubspec.yaml', 'name: perch_shell\n');
+      put('$shell/analysis_options.yaml', '# none\n');
+      put('$shell/lib/main.dart', 'void main() {}\n');
+      put('$main/Top.kt', 'class Top\n');
+      put('$main/sync/Nested.kt', 'class Nested\n');
+      put('$main/sync/deep/er/Deeper.kt', 'class Deeper\r\nval x = 1\r\n');
+      put('$main/sync/notes.txt', 'not kotlin\n');
+      put(
+        '$shell/android/app/src/test/kotlin/dev/perch/shell/TopTest.kt',
+        'class TopTest\n',
+      );
+      put(
+        '$shell/android/app/src/test/kotlin/dev/perch/shell/sync/NestedTest.kt',
+        'class NestedTest\n',
+      );
+      put(
+        '$shell/android/app/src/androidTest/kotlin/dev/perch/shell/Instr.kt',
+        'class Instr\n',
+      );
+      Directory('${repo.path}/packages/perch_cli/lib/src')
+          .createSync(recursive: true);
+      Directory('${repo.path}/packages/perch_cli/tool').createSync();
+      final script = File(
+          '${repo.path}/packages/perch_cli/tool/embed_shell.dart')
+        ..writeAsStringSync(File('tool/embed_shell.dart').readAsStringSync());
+
+      final result = Process.runSync(
+        Platform.resolvedExecutable,
+        <String>[
+          '--packages=${File('.dart_tool/package_config.json').absolute.path}',
+          script.path,
+        ],
+      );
+      expect(result.exitCode, 0, reason: '${result.stdout}${result.stderr}');
+      final generated = File(
+        '${repo.path}/packages/perch_cli/lib/src/shell_template.g.dart',
+      ).readAsStringSync();
+      embedded = decodeShellTemplate(extract(generated));
+    });
+
+    tearDownAll(() => repo.deleteSync(recursive: true));
+
+    const kt = 'android/app/src/main/kotlin/dev/perch/shell';
+
+    test('a .kt in a subfolder of src/main is embedded', () {
+      expect(embedded['$kt/Top.kt'], 'class Top\n');
+      expect(embedded['$kt/sync/Nested.kt'], 'class Nested\n');
+    });
+
+    test('at any depth, with line endings normalized', () {
+      expect(
+          embedded['$kt/sync/deep/er/Deeper.kt'], 'class Deeper\nval x = 1\n');
+    });
+
+    test('only .kt files are taken from the Kotlin folder', () {
+      expect(embedded.containsKey('$kt/sync/notes.txt'), isFalse);
+    });
+
+    test('src/test is never embedded', () {
+      expect(
+        embedded.keys.where((k) => k.contains('src/test')),
+        isEmpty,
+      );
+      expect(embedded.keys.where((k) => k.endsWith('Test.kt')), isEmpty);
+    });
+
+    test('nor is src/androidTest', () {
+      expect(embedded.keys.where((k) => k.contains('androidTest')), isEmpty);
+    });
+
+    test('the keys are exactly the app files and the main Kotlin', () {
+      expect(embedded.keys.toSet(), <String>{
+        'pubspec.yaml',
+        'analysis_options.yaml',
+        'lib/main.dart',
+        '$kt/Top.kt',
+        '$kt/sync/Nested.kt',
+        '$kt/sync/deep/er/Deeper.kt',
+      });
+    });
+  });
 }

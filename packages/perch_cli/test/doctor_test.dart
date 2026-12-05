@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:perch_cli/perch_cli.dart';
 import 'package:test/test.dart';
 
-import 'support/shell_rig.dart' show makeSdkRoot, sdk3106, sdk3500;
+import 'support/shell_rig.dart' show TestSdk, makeSdkRoot, sdk3106, sdk3500;
 
 /// `perch doctor` runs seven checks and prints one line per check, after the
 /// `Host OS:` line:
@@ -86,6 +86,10 @@ const List<String> checkNames = <String>[
 
 /// Runs `perch doctor` with fakes for everything outside the process.
 /// [handler] overrides single commands (return null to keep the default).
+/// [path] with `/` separators: the code under test normalizes paths to `/`,
+/// whatever the platform, while the temp directory has native ones.
+String _slashes(String path) => path.replaceAll('\\', '/');
+
 Future<Report> doctor({
   ProcessResult? Function(String executable, List<String> args)? handler,
   Map<String, String>? environment,
@@ -108,6 +112,12 @@ Future<Report> doctor({
 
   /// Leave `resolveLinks` out, so `run` uses its real default.
   bool useRealLinks = false,
+
+  /// The project's Flutter SDK (the fake root and `flutter --version`).
+  TestSdk sdk = sdk3500,
+
+  /// Files written into the project directory first (relative path -> text).
+  Map<String, String> projectFiles = const <String, String>{},
 }) async {
   final calls = <List<String>>[];
   final out = StringBuffer();
@@ -124,11 +134,18 @@ Future<Report> doctor({
         'gradle-$projectWrapper-all.zip\n',
       );
   }
-  final root = flutterRoot ?? makeSdkRoot(tmp, sdk3500);
+  projectFiles.forEach((path, text) {
+    File('${project.path}/$path')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(text);
+  });
+  final root = flutterRoot ?? makeSdkRoot(tmp, sdk);
 
   ProcessResult? defaults(String executable, List<String> a) {
     final joined = '${executable == adb ? 'adb' : executable} ${a.join(' ')}';
-    if (joined == 'flutter --version --machine') return ok(okJson);
+    if (joined == 'flutter --version --machine') {
+      return ok('{"frameworkVersion":"${sdk.version}","channel":"stable"}');
+    }
     if (joined == 'adb version') return ok(fixture('adb/version.txt'));
     if (joined == 'adb devices -l') return ok(fixture('adb/devices_l.txt'));
     if (joined == 'flutter custom-devices list') {
@@ -176,7 +193,7 @@ Future<Report> doctor({
         (File(path).existsSync() ? File(path).readAsStringSync() : null),
     #fileExists: (String path) =>
         exist.contains(path) ||
-        (path.startsWith(tmp.path) &&
+        (_slashes(path).startsWith(_slashes(tmp.path)) &&
             (File(path).existsSync() || Directory(path).existsSync())),
   };
   // `listDir` (M7) and `resolveLinks` (M8) are seams of `run`. Each is passed

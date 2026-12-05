@@ -47,7 +47,9 @@ Future<void> main(List<String> args) async {
   final kotlin =
       Directory('${shell.path}/android/app/src/main/kotlin/dev/perch/shell');
   if (kotlin.existsSync()) {
-    for (final e in kotlin.listSync(followLinks: false)) {
+    // Recursive, so the Kotlin can be organized in subfolders. Only src/main
+    // is read: src/test (JVM unit tests) is never embedded.
+    for (final e in kotlin.listSync(recursive: true, followLinks: false)) {
       if (e is File && e.path.endsWith('.kt')) add(e);
     }
   }

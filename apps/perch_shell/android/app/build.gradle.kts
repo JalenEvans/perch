@@ -35,6 +35,13 @@ kotlin {
     }
 }
 
+dependencies {
+    // JVM unit tests (src/test). Android's org.json is a stub there, so use a
+    // real implementation.
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+}
+
 flutter {
     source = "../.."
 }

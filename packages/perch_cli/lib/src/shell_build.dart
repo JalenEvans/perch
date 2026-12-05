@@ -1008,6 +1008,22 @@ String? _prepareProject(
             'shell manifest: ${e.message}.';
       }
     }
+    // Last: `perch://connect` links open this (generic) shell, also when it
+    // already runs. The project shell is the project's own app: untouched.
+    try {
+      manifestText = patchLauncherIntent(manifestText);
+    } on PatchException catch (e) {
+      return 'Could not add the perch://connect link to ${manifest.path}: '
+          '${e.message}.';
+    }
+    // The shell follows the network (ConnectivityManager) before it talks to
+    // perch serve, which needs ACCESS_NETWORK_STATE.
+    try {
+      manifestText = patchNetworkStatePermission(manifestText);
+    } on PatchException catch (e) {
+      return 'Could not add ACCESS_NETWORK_STATE to ${manifest.path}: '
+          '${e.message}.';
+    }
     manifest.writeAsStringSync(manifestText);
 
     // The project's native plugins, pinned to what it resolved.
@@ -1033,6 +1049,22 @@ String? _prepareProject(
     var text = capGradleJvmArgs(original);
     if (javaHome != null) text = setGradleJavaHome(text, javaHome);
     if (text != original) properties.writeAsStringSync(text);
+
+    // AGP 9 with built-in Kotlin off (Flutter 3.44+ templates): give every
+    // Android library the Kotlin plugin, or plugins such as jni that apply it
+    // only for AGP < 9 fail on `kotlin { }`.
+    if (builtInKotlinDisabled(text)) {
+      final kts = File('$dir/android/build.gradle.kts');
+      final groovy = File('$dir/android/build.gradle');
+      final root =
+          kts.existsSync() ? kts : (groovy.existsSync() ? groovy : null);
+      if (root != null) {
+        final before = root.readAsStringSync();
+        final after = patchApplyKotlinToLibraries(before,
+            kotlinDsl: identical(root, kts));
+        if (after != before) root.writeAsStringSync(after);
+      }
+    }
   } on PatchException catch (e) {
     return 'Could not patch the generated shell project (${e.patch}): '
         '${e.message}.';

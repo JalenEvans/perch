@@ -58,14 +58,17 @@ List<String> adbArgs(List<String> args, {String? serial}) =>
 const List<String> _androidOptions = <String>['serial', 'shell', 'flavor'];
 
 /// Whether [args] (the full `perch` command line) is a long-running command:
-/// `prepare ...`, or
+/// `prepare ...`, `serve ...`, `wifi run`, or
 /// `android [--serial <id>] [--shell <s>] [--flavor <f>] run|forward ...`.
 ///
 /// Such commands handle SIGINT/SIGTERM themselves to clean up; everything
 /// else keeps the default signal behavior. An option value that is named
 /// like a subcommand is still just the value.
 bool isLongRunningCommand(List<String> args) {
-  if (args.isNotEmpty && args.first == 'prepare') return true;
+  if (args.isNotEmpty && (args.first == 'prepare' || args.first == 'serve')) {
+    return true;
+  }
+  if (args.length >= 2 && args[0] == 'wifi' && args[1] == 'run') return true;
   if (args.isEmpty || args.first != 'android') return false;
   var i = 1;
   while (i < args.length) {
@@ -645,17 +648,28 @@ _Target? _projectTarget(
   return _Target.project(package, '$package/$activity');
 }
 
-/// Bundle entries that are not assets: the kernel (pushed separately) and
-/// the two snapshots (the shell's own must match its engine).
+/// Bundle entries that are not assets: the kernel (pushed separately), the
+/// two snapshots (the shell's own must match its engine), and the native
+/// assets Flutter 3.38+ builds for the Linux custom device (the APK's own
+/// `NativeAssetsManifest.json` must win; flutter/flutter#187980).
 const Set<String> _notAssets = <String>{
   _kernelBlob,
   'vm_snapshot_data',
   'isolate_snapshot_data',
+  kNativeAssetsManifest,
+  kNativeAssetsDir,
 };
 
+/// The native assets manifest Flutter writes into the bundle.
+const String kNativeAssetsManifest = 'NativeAssetsManifest.json';
+
+/// The directory of native libraries Flutter writes into the bundle.
+const String kNativeAssetsDir = 'native_assets';
+
 /// The top-level names in the `flutter_assets` [bundleDir] to push as
-/// assets: everything except the kernel and the two snapshots (top level
-/// only), sorted by code unit so the push order is deterministic.
+/// assets: everything except the kernel, the two snapshots and the native
+/// assets (top level only), sorted by code unit so the push order is
+/// deterministic.
 List<String> assetEntriesToPush(String bundleDir) {
   final names = <String>[];
   for (final entity in Directory(bundleDir).listSync(followLinks: false)) {
@@ -779,19 +793,48 @@ Future<String?> _ensureMatchingShell(
   final apk = await ensureShellApk(host, sdk, plan, alreadyLocked: true);
   if (apk == null) return null;
 
-  // Shells built by other Flutter/AGP versions may be signed with a
-  // different debug key, so `install -r` would fail with
-  // INSTALL_FAILED_UPDATE_INCOMPATIBLE. Uninstall first; that fails
-  // harmlessly when no shell is installed, so its result is ignored.
+  // In place first: -r keeps the shell's data (the phone's pairing, cached
+  // projects and recents); -d allows a lower versionCode.
+  final inPlace = <String>['install', '-r', '-d', apk];
+  final ProcessResult result;
   try {
-    await host.runner(
-      'adb',
-      adbArgs(<String>['uninstall', kShellPackage], serial: serial),
+    result = await host.runner('adb', adbArgs(inPlace, serial: serial));
+  } on ProcessException catch (e) {
+    host.err.writeln(
+      'Could not run adb: ${e.message}. '
+      'Make sure adb is installed and on your PATH.',
     );
-  } on ProcessException {
-    // adb itself is missing; the install below reports it.
+    return null;
   }
-  if (await adb(<String>['install', apk]) == null) return null;
+  final output = '${result.stdout}\n${result.stderr}'.trim();
+  // Older adb versions exit 0 and only print the failure.
+  if (result.exitCode != 0 || output.contains('Failure [')) {
+    if (!output.contains('INSTALL_FAILED_UPDATE_INCOMPATIBLE')) {
+      host.err.writeln(
+        '`adb ${adbArgs(inPlace, serial: serial).join(' ')}` failed with '
+        'exit code ${result.exitCode}.',
+      );
+      if (output.isNotEmpty) host.err.writeln(output);
+      return null;
+    }
+    // A shell signed by another machine (another debug key) can only be
+    // replaced by uninstalling it, which erases its data. The uninstall
+    // fails harmlessly when nothing is installed, so its result is ignored.
+    host.out.writeln(
+      'The Perch shell on the phone was signed with a different key (another '
+      'machine or an older Android build setup), so its data (pairing, cached '
+      'projects) is reset: reinstalling it.',
+    );
+    try {
+      await host.runner(
+        'adb',
+        adbArgs(<String>['uninstall', kShellPackage], serial: serial),
+      );
+    } on ProcessException {
+      // adb itself is missing; the install below reports it.
+    }
+    if (await adb(<String>['install', apk]) == null) return null;
+  }
   host.out.writeln('Installed the Perch shell from $apk');
   return shellBuildName(sdk, plan.key);
 }

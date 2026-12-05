@@ -22,9 +22,19 @@ import 'support/shell_rig.dart';
 /// manifest changes nothing, the additions are `''` (so a stock project keeps
 /// the plain key). `pub get` runs only when there are plugins; manifest-only
 /// additions change the key and the manifest but need no `pub get`.
-String shellManifestAfterPatch(ShellRig rig) => patchManifestLabel(
+///
+/// The build's manifest steps, in order: the label patch, the merge of the
+/// project's additions, then the launcher patch (the deep link and singleTask;
+/// see launcher_manifest_test.dart). [shellManifestAfterLabel] is the shell
+/// between the first two steps, [shellManifestAfterPatch] what a build with no
+/// additions writes.
+String shellManifestAfterLabel(ShellRig rig) => patchManifestLabel(
       fixtureText('templates/${rig.sdk.version}/AndroidManifest.xml.tmpl')
           .replaceAll('{{projectName}}', 'perch_shell'),
+    );
+
+String shellManifestAfterPatch(ShellRig rig) => patchNetworkStatePermission(
+      patchLauncherIntent(shellManifestAfterLabel(rig)),
     );
 
 List<PinnedPlugin> pinnedFor(Directory project) {
@@ -44,7 +54,7 @@ String projectManifestOf(Directory project) =>
 
 /// The cache key the build must use for [project].
 String expectedKey(ShellRig rig, Directory project) {
-  final shell = shellManifestAfterPatch(rig);
+  final shell = shellManifestAfterLabel(rig);
   final merged = mergeProjectManifest(
     shellManifest: shell,
     projectManifest: projectManifestOf(project),
@@ -320,9 +330,13 @@ void main() {
       expect(rig.builds.any((c) => c.arguments.first == 'pub'), isFalse);
       expect(
         rig.atBuild[rig.manifestPath],
-        mergeProjectManifest(
-          shellManifest: shellManifestAfterPatch(rig),
-          projectManifest: projectManifestOf(project),
+        patchNetworkStatePermission(
+          patchLauncherIntent(
+            mergeProjectManifest(
+              shellManifest: shellManifestAfterLabel(rig),
+              projectManifest: projectManifestOf(project),
+            ),
+          ),
         ),
       );
       expect(
@@ -560,8 +574,8 @@ void main() {
         expect(call.environment?['FLUTTER_ALREADY_LOCKED'], 'true',
             reason: call.arguments.first);
       }
-      expect(rig.runnerArgs[1], <String>['uninstall', 'dev.perch.shell']);
-      expect(rig.runnerArgs[2], <String>['install', rig.apkPath]);
+      expect(rig.runnerArgs[1], <String>['install', '-r', '-d', rig.apkPath]);
+      expect(rig.runnerArgs.any((a) => a.contains('uninstall')), isFalse);
     });
 
     test('a shell built with these plugins matches: no build', () async {

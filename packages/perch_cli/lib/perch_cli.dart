@@ -2,6 +2,7 @@
 library perch_cli;
 
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
@@ -14,9 +15,13 @@ import 'src/embed.dart';
 import 'src/loader_template.g.dart';
 import 'src/process_launch.dart' show startProcess;
 import 'src/sdk.dart' show FileReader;
+import 'src/serve/qr.dart' as qr;
+import 'src/serve/serve.dart' show LanInterface, systemLanInterfaces;
+import 'src/serve_command.dart';
 import 'src/setup.dart';
 import 'src/shell_build.dart';
 import 'src/shell_template.g.dart';
+import 'src/wifi.dart';
 
 export 'src/android.dart'
     show
@@ -34,7 +39,14 @@ export 'src/android_ids.dart'
     show resolveApplicationId, resolveLauncherActivity;
 export 'src/doctor.dart'
     show CheckStatus, DoctorCheck, checkAdbDevices, customDevicesConfigPath;
+export 'src/build_hooks.dart'
+    show
+        buildHooksHint,
+        buildHooksSummary,
+        flutterBreaksBuildHooks,
+        packagesWithBuildHooks;
 export 'src/common.dart' show ProcessRunner, ProcessStarter;
+export 'src/serve/serve.dart' show formatCooldown;
 export 'src/jdk.dart'
     show
         findJdk17,
@@ -95,9 +107,13 @@ export 'src/embed.dart' show decodeShellTemplate, generateShellTemplateSource;
 export 'src/patch.dart'
     show
         PatchException,
+        builtInKotlinDisabled,
         capGradleJvmArgs,
+        patchApplyKotlinToLibraries,
         patchApplicationId,
+        patchLauncherIntent,
         patchManifestLabel,
+        patchNetworkStatePermission,
         patchMinSdk,
         patchNamespace,
         setGradleJavaHome;
@@ -108,7 +124,8 @@ export 'src/sdk.dart'
         SdkDetectionException,
         locateFlutterRoot,
         readFlutterSdk;
-export 'src/setup.dart' show defaultPerchCommand, perchCustomDeviceJson;
+export 'src/setup.dart'
+    show defaultPerchCommand, perchCustomDeviceJson, perchWifiCustomDeviceJson;
 // isStrictlyInside is exported for tests only; it isn't supported API.
 export 'src/shell_build.dart' show BuildRunner, BuildStarter, isStrictlyInside;
 export 'src/template_hash.dart'
@@ -128,6 +145,9 @@ const Duration _defaultLockStaleAfter = Duration(minutes: 2);
 const Duration _defaultCancelGracePeriod = Duration(seconds: 10);
 const Duration _defaultOutputDrainTimeout = Duration(seconds: 2);
 const Duration _defaultDoctorTimeout = Duration(seconds: 30);
+const Duration _defaultWifiRunTimeout = Duration(seconds: 120);
+const Duration _defaultWifiFreshness = Duration(seconds: 30);
+const Duration _defaultServeStatusInterval = Duration(seconds: 1);
 
 /// Runs the `perch` CLI with [args] and returns the process exit code.
 ///
@@ -186,6 +206,16 @@ const Duration _defaultDoctorTimeout = Duration(seconds: 30);
 /// links with [resolveLinks] (the real path; on any error the path itself)
 /// before comparing the adb on the PATH with perch's. All default to the
 /// real file system.
+///
+/// `serve` runs a `perch serve` on `--host` (default: the LAN address among
+/// [networkInterfaces], default the machine's) until [terminate] completes;
+/// it draws its QR code with [renderQr] (default: the real one), in ANSI
+/// colors when [stdoutIsTerminal] (default: `stdout.hasTerminal`) and
+/// `NO_COLOR` is unset or empty, takes codes and tokens from [random]
+/// (default: `Random.secure()`) and looks at the phones every
+/// [serveStatusInterval] (1 second). `wifi run` waits [wifiRunTimeout] (120
+/// seconds) for a phone; `wifi ping` wants a status no older than
+/// [wifiFreshness] (30 seconds) by [clock].
 Future<int> run(
   List<String> args, {
   required ProcessRunner runner,
@@ -220,11 +250,20 @@ Future<int> run(
   void Function(String path, String target)? linkCreator,
   void Function(String path, String content)? lockWriter,
   String Function(String path)? resolveLinks,
+  Duration? wifiRunTimeout,
+  Duration? wifiFreshness,
+  Duration? serveStatusInterval,
+  String Function(String data, {bool ansi})? renderQr,
+  bool? stdoutIsTerminal,
+  Future<List<LanInterface>> Function()? networkInterfaces,
+  Random? random,
 }) async {
   final androidParser = buildAndroidParser();
   final setupParser = buildSetupParser();
   final shellParser = buildShellParser();
   final prepareParser = buildShellBuildParser();
+  final serveParser = buildServeParser();
+  final wifiParser = buildWifiParser();
   final parser = ArgParser()
     ..addFlag('help', abbr: 'h', negatable: false, help: 'Show this help.')
     ..addFlag('version', negatable: false, help: 'Print the perch version.')
@@ -232,7 +271,9 @@ Future<int> run(
     ..addCommand('android', androidParser)
     ..addCommand('setup', setupParser)
     ..addCommand('shell', shellParser)
-    ..addCommand('prepare', prepareParser);
+    ..addCommand('prepare', prepareParser)
+    ..addCommand('serve', serveParser)
+    ..addCommand('wifi', wifiParser);
   final usage = _usage(parser);
 
   final env = environment ?? Platform.environment;
@@ -332,6 +373,34 @@ Future<int> run(
         return await runShell(command, parser: shellParser, host: host);
       case 'prepare':
         return await runPrepare(command, parser: prepareParser, host: host);
+      case 'serve':
+        return await runServe(
+          command,
+          parser: serveParser,
+          out: out,
+          err: err,
+          environment: env,
+          operatingSystem: operatingSystem,
+          terminate: terminate,
+          clock: clock ?? DateTime.now,
+          statusInterval: serveStatusInterval ?? _defaultServeStatusInterval,
+          networkInterfaces: networkInterfaces ?? systemLanInterfaces,
+          renderQr: renderQr ?? qr.renderQr,
+          stdoutIsTerminal: stdoutIsTerminal ?? stdout.hasTerminal,
+          random: random,
+        );
+      case 'wifi':
+        return await runWifi(
+          command,
+          parser: wifiParser,
+          host: host,
+          out: out,
+          err: err,
+          clock: clock ?? DateTime.now,
+          terminate: terminate,
+          runTimeout: wifiRunTimeout ?? _defaultWifiRunTimeout,
+          freshness: wifiFreshness ?? _defaultWifiFreshness,
+        );
       case 'setup':
         return await runSetup(
           command,
@@ -341,6 +410,10 @@ Future<int> run(
           err: err,
           resolvedExecutable: resolvedExecutable ?? Platform.resolvedExecutable,
           os: operatingSystem,
+          environment: env,
+          projectDir: host.projectDir,
+          readFile: reader,
+          fileExists: exists,
         );
       default: // doctor
         if (command.rest.isNotEmpty) {
@@ -386,6 +459,9 @@ Commands:
   shell     Build the Perch shell APK for a Flutter SDK.
   prepare   Build the shell for the project ahead of `flutter run`, with
             live build output.
+  serve     Serve apps to Perch on phones over Wi-Fi (shows a QR code to
+            pair a phone).
+  wifi      Wi-Fi commands the Flutter tool runs for the perch-wifi device.
 
 Options:
 ${parser.usage}''';

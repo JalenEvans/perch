@@ -1,0 +1,213 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The shake dev menu: a scrim and a bottom sheet (see DevMenuSheet.kt). -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/perch_menu_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/perch_scrim"
+    android:clickable="true"
+    android:importantForAccessibility="no">
+
+    <LinearLayout
+        android:id="@+id/perch_menu_sheet"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:accessibilityPaneTitle="@string/perch_menu_pane_title"
+        android:background="@drawable/perch_sheet_bg"
+        android:clickable="true"
+        android:orientation="vertical"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="16dp">
+
+        <View
+            android:layout_width="40dp"
+            android:layout_height="4dp"
+            android:layout_gravity="center_horizontal"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/perch_handle"
+            android:importantForAccessibility="no" />
+
+        <!-- Header: the mark on its disc, the project, the connection pill. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="top"
+            android:orientation="horizontal"
+            android:paddingStart="4dp"
+            android:paddingTop="16dp"
+            android:paddingBottom="18dp">
+
+            <LinearLayout
+                android:id="@+id/perch_menu_header"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <!-- The launcher foreground is a circle-cropped mark in a 108dp
+                     viewport (66dp circle): 91dp of it fills a 56dp disc. -->
+                <FrameLayout
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:background="@drawable/perch_disc"
+                    android:importantForAccessibility="no">
+
+                    <ImageView
+                        android:layout_width="91dp"
+                        android:layout_height="91dp"
+                        android:layout_gravity="center"
+                        android:importantForAccessibility="no"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_launcher_foreground" />
+                </FrameLayout>
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:importantForAccessibility="no"
+                        android:letterSpacing="0.2"
+                        android:text="@string/perch_menu_title"
+                        android:textColor="@color/perch_muted"
+                        android:textSize="12sp" />
+
+                    <TextView
+                        android:id="@+id/perch_menu_project"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:accessibilityHeading="true"
+                        android:ellipsize="end"
+                        android:fontFamily="sans-serif-medium"
+                        android:maxLines="1"
+                        android:textColor="@color/perch_off_white"
+                        android:textSize="20sp" />
+
+                    <LinearLayout
+                        android:id="@+id/perch_menu_pill"
+                        android:layout_width="wrap_content"
+                        android:layout_height="28dp"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/perch_pill_bg"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingStart="10dp"
+                        android:paddingEnd="12dp">
+
+                        <ImageView
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_lucide_wifi"
+                            android:tint="@color/perch_off_white" />
+
+                        <TextView
+                            android:id="@+id/perch_menu_pill_text"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="6dp"
+                            android:ellipsize="end"
+                            android:importantForAccessibility="no"
+                            android:maxLines="1"
+                            android:textColor="@color/perch_muted"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/perch_menu_close"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="@drawable/perch_close_bg"
+                android:clickable="true"
+                android:contentDescription="@string/perch_menu_close"
+                android:focusable="true">
+
+                <ImageView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="center"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_lucide_x"
+                    android:tint="@color/perch_muted" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- The everyday actions, as one group. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/perch_card_bg"
+            android:clipToOutline="true"
+            android:orientation="vertical">
+
+            <include
+                android:id="@+id/perch_menu_restart"
+                layout="@layout/perch_dev_menu_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginStart="72dp"
+                android:background="@color/perch_hairline"
+                android:importantForAccessibility="no" />
+
+            <include
+                android:id="@+id/perch_menu_back"
+                layout="@layout/perch_dev_menu_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
+        <!-- The destructive action, a group of its own. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/perch_card_danger_bg"
+            android:clipToOutline="true"
+            android:orientation="vertical">
+
+            <include
+                android:id="@+id/perch_menu_disconnect"
+                layout="@layout/perch_dev_menu_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/perch_menu_version"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="18dp"
+            android:ellipsize="end"
+            android:gravity="center_horizontal"
+            android:maxLines="1"
+            android:textColor="@color/perch_faint"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/perch_menu_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:gravity="center_horizontal"
+            android:text="@string/perch_menu_shake_hint"
+            android:textColor="@color/perch_faint"
+            android:textSize="12sp" />
+    </LinearLayout>
+</FrameLayout>

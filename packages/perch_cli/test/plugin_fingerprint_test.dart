@@ -265,12 +265,12 @@ void main() {
     };
 
     test('no extras: unchanged from the plain build key', () {
-      expect(shellBuildKey(template), '1873bc5b');
-      expect(shellBuildKey(template, pluginFingerprint: ''), '1873bc5b');
-      expect(shellBuildKey(template, manifestAdditions: ''), '1873bc5b');
+      expect(shellBuildKey(template), '06abba15');
+      expect(shellBuildKey(template, pluginFingerprint: ''), '06abba15');
+      expect(shellBuildKey(template, manifestAdditions: ''), '06abba15');
       expect(
         shellBuildKey(template, pluginFingerprint: '', manifestAdditions: ''),
-        '1873bc5b',
+        '06abba15',
       );
     });
 
@@ -279,10 +279,10 @@ void main() {
     // offline.
     test('known vectors pin the synthetic entries', () {
       expect(
-          shellBuildKey(template, pluginFingerprint: 'abc12345'), 'dad498a4');
+          shellBuildKey(template, pluginFingerprint: 'abc12345'), '8c9d03f1');
       expect(
         shellBuildKey(template, manifestAdditions: 'canonical-additions'),
-        '97a4346c',
+        '9d422b18',
       );
       expect(
         shellBuildKey(
@@ -290,7 +290,7 @@ void main() {
           pluginFingerprint: 'abc12345',
           manifestAdditions: 'canonical-additions',
         ),
-        'ce9ff283',
+        '88134ebc',
       );
     });
 

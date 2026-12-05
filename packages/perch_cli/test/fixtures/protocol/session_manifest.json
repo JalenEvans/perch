@@ -1,0 +1,29 @@
+{
+  "protocolVersion": 1,
+  "rev": 3,
+  "projectId": "3f9a1c2b",
+  "projectName": "hello_app",
+  "engineRev": "371f77202a73",
+  "shellKey": "a1b2c3d4",
+  "kernel": {
+    "sha256": "a3f5c1e2b4d6978081726354a3f5c1e2b4d6978081726354a3f5c1e2b4d69780",
+    "size": 33554432
+  },
+  "assets": [
+    {
+      "path": "AssetManifest.bin",
+      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      "size": 812
+    },
+    {
+      "path": "fonts/Roboto-Regular.ttf",
+      "sha256": "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+      "size": 168260
+    },
+    {
+      "path": "images/logo.png",
+      "sha256": "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+      "size": 9034
+    }
+  ]
+}

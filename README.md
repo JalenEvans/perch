@@ -9,7 +9,7 @@ over adb (USB or wireless) and runs with JIT, so you get hot reload and hot
 restart without a native rebuild per change. iOS is planned.
 
 > **Status:** 0.1.0, Android only. Hot reload and hot restart work on Android
-> 11+ with Flutter 3.10+; iOS isn't supported yet. See the
+> 11+ with Flutter 3.10+, over adb or Wi-Fi; iOS isn't supported yet. See the
 > [changelog](CHANGELOG.md).
 
 ## Install
@@ -170,6 +170,27 @@ Plugin support:
 
 Known issue: if the install hook fails, `flutter run` keeps waiting (a Flutter
 tool limitation). Read the error above it and press `q`.
+
+### Over Wi-Fi
+
+After one adb install (`flutter run -d perch`), you can go cable-free: register
+the device with `perch setup --wifi`, run `perch serve` on the laptop (it prints
+a QR code, a URL and a 6-character code), and scan the QR code with the phone's
+camera. Perch restarts into the launcher and pairs. Then `flutter run -d
+perch-wifi`: the build syncs over Wi-Fi, the shell restarts into it, and hot
+reload and hot restart work. The launcher lists recent projects and has
+settings. Once a project runs over Wi-Fi, shake the phone for a dev menu (Back to
+Perch, Restart project, Disconnect). A project tied to a different shell shows
+"Needs a different shell": run `flutter run -d perch` once from it.
+
+**Security:** Wi-Fi mode uses cleartext HTTP on your network. The pairing code,
+session token, your app's compiled code and the VM service URL (with its auth
+code) are unencrypted, and the phone doesn't verify the laptop, so someone on
+the same network could read the session or impersonate `perch serve` and push
+code to the phone. Use trusted networks only, never public Wi-Fi. Run
+`perch serve --forget-devices` to revoke all paired phones. Server
+authentication is planned. Details, steps and troubleshooting are in the
+[getting started guide](docs/getting-started.md#develop-over-wi-fi).
 
 ### Physical devices
 

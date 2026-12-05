@@ -198,6 +198,74 @@ ProcessResult? Function(Call) failOn(List<String> target) {
 }
 
 void main() {
+  group('assetEntriesToPush: the Linux-built native assets', () {
+    test('NativeAssetsManifest.json and native_assets/ are left out', () async {
+      final dir = await bundle(assets: <String, String>{
+        ...typicalAssets,
+        'NativeAssetsManifest.json': '{}',
+        'native_assets/linux/x64/libjni.so': 'elf',
+      });
+      expect(assetEntriesToPush(dir.path), typicalEntries);
+    });
+
+    test('a native_assets directory that is empty or deep', () async {
+      final dir = await bundle(assets: <String, String>{
+        'a.txt': 'x',
+        'native_assets/': '',
+        'native_assets/linux/x64/arm/deep/lib.so': 'elf',
+      });
+      expect(assetEntriesToPush(dir.path), <String>['a.txt']);
+    });
+
+    test('only the exact names: look-alikes are assets', () async {
+      final dir = await bundle(assets: <String, String>{
+        'NativeAssetsManifest.json.bak': 'x',
+        'NativeAssetsManifest.jsonx': 'x',
+        'nativeassetsmanifest.json': 'x',
+        'native_assets.txt': 'x',
+        'native_assets_extra/a.txt': 'x',
+        'my_native_assets/a.txt': 'x',
+        'Native_Assets/a.txt': 'x',
+      });
+      expect(assetEntriesToPush(dir.path), <String>[
+        'NativeAssetsManifest.json.bak',
+        'NativeAssetsManifest.jsonx',
+        'Native_Assets',
+        'my_native_assets',
+        'native_assets.txt',
+        'native_assets_extra',
+        'nativeassetsmanifest.json',
+      ]);
+    });
+
+    test('only the top level: a nested one is the project\'s own file',
+        () async {
+      final dir = await bundle(assets: <String, String>{
+        'assets/NativeAssetsManifest.json': '{}',
+        'assets/native_assets/x.txt': 'x',
+      });
+      expect(assetEntriesToPush(dir.path), <String>['assets']);
+    });
+
+    test('a file named native_assets is left out too', () async {
+      final dir = await bundle(assets: <String, String>{
+        'native_assets': 'a file',
+        'b.txt': 'x',
+      });
+      expect(assetEntriesToPush(dir.path), <String>['b.txt']);
+    });
+
+    test('nothing else changes: the sorted order and the kernel exclusions',
+        () async {
+      final dir = await bundle(assets: <String, String>{
+        'z.txt': 'x',
+        'NativeAssetsManifest.json': '{}',
+        'A.txt': 'x',
+      });
+      expect(assetEntriesToPush(dir.path), <String>['A.txt', 'z.txt']);
+    });
+  });
+
   group('assetEntriesToPush', () {
     test('lists the top-level entries, sorted by code unit', () async {
       final dir = await bundle(assets: typicalAssets);
@@ -325,6 +393,40 @@ void main() {
       }
     });
 
+    test('the Linux-built native assets are never pushed', () async {
+      // Flutter 3.38+ writes `NativeAssetsManifest.json` and `native_assets/`
+      // for the Linux custom device into the bundle; the APK's own manifest
+      // must win (flutter/flutter#187980).
+      final dir = await bundle(assets: <String, String>{
+        ...typicalAssets,
+        'NativeAssetsManifest.json': '{"native-assets":{}}',
+        'native_assets/linux/x64/libjni.so': 'elf',
+        'native_assets/linux/x64/libother.so': 'elf',
+      });
+      final rig = await matchingRig();
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs, <List<String>>[
+        dumpsysCall(),
+        ...kernelFlow(dir),
+        ...assetFlow(dir, typicalEntries),
+      ]);
+      for (final call in rig.runnerArgs) {
+        expect(call.join(' '), isNot(contains('NativeAssetsManifest')));
+        expect(call.join(' '), isNot(contains('native_assets/')));
+        expect(call.last, isNot(endsWith('native_assets')));
+      }
+    });
+
+    test('a bundle of only native assets pushes no assets at all', () async {
+      final dir = await bundle(assets: <String, String>{
+        'NativeAssetsManifest.json': '{}',
+        'native_assets/linux/x64/libjni.so': 'elf',
+      });
+      final rig = await matchingRig();
+      expect(await rig.go(<String>['android', 'install', dir.path]), 0);
+      expect(rig.runnerArgs, <List<String>>[dumpsysCall(), ...kernelFlow(dir)]);
+    });
+
     test('a bundle with no assets skips the asset flow entirely', () async {
       final dir = await bundle();
       final rig = await matchingRig();
@@ -356,8 +458,7 @@ void main() {
       expect(await rig.go(<String>['android', 'install', dir.path]), 0);
       expect(rig.runnerArgs, <List<String>>[
         dumpsysCall(),
-        adb(<String>['uninstall', kShellPackage]),
-        adb(<String>['install', rig.apkPath]),
+        adb(<String>['install', '-r', '-d', rig.apkPath]),
         ...kernelFlow(dir),
         ...assetFlow(dir, typicalEntries),
       ]);

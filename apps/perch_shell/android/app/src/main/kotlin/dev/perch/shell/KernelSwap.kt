@@ -11,7 +11,8 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 /**
- * Spike: boots a kernel pushed over adb instead of the shell's own Dart.
+ * Boots a project's kernel (pushed over adb, or synced over Wi-Fi) instead of
+ * the shell's own Dart.
  *
  * How the debug engine finds its Dart code (Flutter 3.50.0 engine sources):
  * - FlutterLoader.startInitialization extracts `flutter_assets/kernel_blob.bin`
@@ -24,31 +25,38 @@ import java.nio.file.StandardCopyOption
  *
  * So once both loader calls have returned, and before FlutterActivity creates
  * its engine, we can replace the extracted file and the engine boots our kernel.
+ *
+ * Which kernel (if any) is the caller's choice (`wifi.ModeResolver`, which
+ * also applies the adb kernel's `kernel.shell` stamp rule).
  */
 object KernelSwap {
     private const val TAG = "Perch"
     private const val KERNEL = "kernel_blob.bin"
 
-    // Written by the CLI next to the pushed kernel: the versionName of the
-    // shell the kernel was pushed for.
-    private const val KERNEL_STAMP = "kernel.shell"
-
     // Marks the extracted kernel as replaced, so a later launch without a
-    // pushed kernel knows to put the APK's own kernel back. ResourceExtractor
-    // won't restore it because the file already exists.
+    // kernel to swap knows to put the APK's own kernel back. ResourceExtractor
+    // won't restore it because the file already exists. It holds the path of
+    // the kernel that was swapped in.
     private const val SWAPPED_MARKER = ".perch_kernel_swapped"
 
     /**
      * Must run on the main thread before FlutterActivity.onCreate.
      *
      * [intent] is the launch intent; its engine flags (as sent by
-     * `flutter run`-style launches) are forwarded to the engine.
+     * `flutter run`-style launches) are forwarded to the engine, followed by
+     * [extraArgs] (the Wi-Fi VM service binding).
      *
-     * Returns true when the engine will boot the pushed kernel (just swapped
-     * in, or already in place), false when it boots the shell's own app (no
-     * pushed kernel, a stale stamp, a restore, or an error).
+     * [kernel] is the kernel to boot, or null for the shell's own app.
+     * Returns true when the engine will boot [kernel] (just swapped in, or
+     * already in place), false when it boots the shell's own app (no kernel,
+     * a restore, or an error).
      */
-    fun apply(context: Context, intent: Intent?): Boolean {
+    fun apply(
+        context: Context,
+        intent: Intent?,
+        kernel: File?,
+        extraArgs: List<String> = emptyList(),
+    ): Boolean {
         val appContext = context.applicationContext
         val loader = FlutterInjector.instance().flutterLoader()
 
@@ -59,7 +67,7 @@ object KernelSwap {
         // TODO: move to the non-deprecated engine-flags API once support for
         // older Flutter versions (no replacement API) is dropped.
         loader.startInitialization(appContext)
-        loader.ensureInitializationComplete(appContext, shellArgs(intent))
+        loader.ensureInitializationComplete(appContext, engineArgs(intent, extraArgs))
 
         // findAppBundlePath() is the assets dir name ("flutter_assets").
         val assetsDirName = loader.findAppBundlePath()
@@ -73,52 +81,28 @@ object KernelSwap {
             return false
         }
 
-        // The CLI pushes to /data/local/tmp, then `run-as dev.perch.shell cp`s
-        // it here, because adb shell can't write the app's external files dir
-        // on API 30. Resolves to /data/user/0/dev.perch.shell/files.
-        val pushed = File(appContext.filesDir, "perch/$KERNEL")
-
         return try {
-            var usePushed = pushed.isFile
-
-            // The CLI writes the shell versionName it pushed the kernel for
-            // next to it. A kernel stamped for another shell (or not stamped)
-            // was built for a different engine; booting it would likely crash.
-            // Treat it as absent (so a swapped kernel gets restored) but leave
-            // the file. (Comparing mtimes with the install time misfired: a
-            // push right after an install can land in the same second.)
-            if (usePushed) {
-                val stampFile = File(appContext.filesDir, "perch/$KERNEL_STAMP")
-                val stamp = if (stampFile.isFile) stampFile.readText().trim() else null
-                val shellVersion = versionName(appContext)
-                if (stamp == null || stamp != shellVersion) {
-                    Log.i(
-                        TAG,
-                        "Ignoring pushed kernel stamped for ${stamp ?: "missing"} " +
-                            "(shell is $shellVersion)",
-                    )
-                    usePushed = false
-                }
-            }
-
-            if (usePushed &&
+            // A local non-null value: smart casts on it work with the older
+            // Kotlin of old Flutter templates too.
+            val source: File? = kernel?.takeIf { it.isFile }
+            if (source != null &&
                 marker.exists() &&
-                target.length() == pushed.length() &&
-                target.lastModified() >= pushed.lastModified()
+                markerSource(marker) == source.path &&
+                target.length() == source.length() &&
+                target.lastModified() >= source.lastModified()
             ) {
                 // Our copy sets the target's mtime to the copy time, so a
-                // target at least as new as the pushed file (and the same
-                // size) is that file. The marker check makes sure the target
-                // is a swapped kernel, not the APK's own; the marker stays.
+                // target at least as new as the kernel (and the same size,
+                // copied from the same file) is that file.
                 Log.i(TAG, "Kernel unchanged; skipping copy: ${target.path}")
                 true
-            } else if (usePushed) {
+            } else if (source != null) {
                 // Marker first: if we die after it but before the swap, the
-                // next launch just does a harmless restore. The other order
-                // could leave a swapped kernel with no marker to undo it.
-                marker.createNewFile()
-                replaceAtomically(target) { tmp -> pushed.copyTo(tmp, overwrite = true) }
-                Log.i(TAG, "Swapped kernel: ${pushed.path} -> ${target.path}")
+                // next launch just does a harmless copy or restore. The other
+                // order could leave a swapped kernel with no marker to undo it.
+                marker.writeText(source.path)
+                replaceAtomically(target) { tmp -> source.copyTo(tmp, overwrite = true) }
+                Log.i(TAG, "Swapped kernel: ${source.path} -> ${target.path}")
                 true
             } else if (marker.exists()) {
                 // A previous launch swapped the kernel; restore the APK's copy.
@@ -128,34 +112,38 @@ object KernelSwap {
                     }
                 }
                 marker.delete()
-                Log.i(TAG, "No pushed kernel at ${pushed.path}; restored APK kernel at ${target.path}")
+                Log.i(TAG, "No kernel to boot; restored APK kernel at ${target.path}")
                 false
             } else {
-                Log.i(TAG, "No pushed kernel at ${pushed.path}; booting APK kernel at ${target.path}")
+                Log.i(TAG, "No kernel to boot; booting APK kernel at ${target.path}")
                 false
             }
         } catch (e: Exception) {
             // Whatever the copy did, the target is either fully old or fully
-            // new, so we can still boot. We can't vouch for a pushed kernel
-            // here, so report it as not in use.
+            // new, so we can still boot. We can't vouch for the swapped
+            // kernel here, so report it as not in use.
             Log.e(TAG, "Kernel swap failed; booting ${target.path} as is", e)
             false
         }
     }
 
-    /** The launch intent's engine flags, or null when there is no intent. */
+    /** The kernel path the marker names ("" for an older, empty marker). */
+    private fun markerSource(marker: File): String =
+        try {
+            marker.readText().trim()
+        } catch (e: Exception) {
+            ""
+        }
+
+    /** The launch intent's engine flags, then [extra]; null when there are none. */
     // FlutterShellArgs is deprecated in Flutter 3.50 but is the only API that
     // exists on every Flutter version the shell supports.
     @Suppress("DEPRECATION")
-    private fun shellArgs(intent: Intent?): Array<String>? =
-        if (intent == null) null else FlutterShellArgs.fromIntent(intent).toArray()
-
-    /** This APK's versionName, e.g. `3.50.0-perch-371f77202a73-t3a7727b3`. */
-    // getPackageInfo(String, Int) is deprecated on API 33+, but its
-    // replacement doesn't exist on our minSdk (30).
-    @Suppress("DEPRECATION")
-    private fun versionName(context: Context): String? =
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName
+    private fun engineArgs(intent: Intent?, extra: List<String>): Array<String>? {
+        val fromIntent = if (intent == null) null else FlutterShellArgs.fromIntent(intent).toArray()
+        if (extra.isEmpty()) return fromIntent
+        return (fromIntent ?: emptyArray()) + extra
+    }
 
     /** Writes [target] through a temp file in the same dir, then renames it. */
     private fun replaceAtomically(target: File, write: (File) -> Unit) {
