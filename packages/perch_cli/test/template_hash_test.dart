@@ -78,16 +78,16 @@ void main() {
           'package dev.perch.shell\n\nobject KernelSwap\n',
     };
 
-    test('the recipe version is 3', () {
-      expect(kShellRecipeVersion, 3);
+    test('the recipe version is 4', () {
+      expect(kShellRecipeVersion, 4);
     });
 
     test('known vectors: the template plus a __recipe__ entry', () {
-      // Full states: e92ff08e81f39d22, d5e66d42bf6c51d9, b1373b3d23496742
-      // (recipe version 3).
-      expect(shellBuildKey(<String, String>{}), 'e92ff08e');
-      expect(shellBuildKey(<String, String>{'a.txt': 'hello'}), 'd5e66d42');
-      expect(shellBuildKey(template), 'b1373b3d');
+      // Full states: e93a228e81fc469d, 25c65a09c7e671e2, 06abba15f8bfa743
+      // (recipe version 4).
+      expect(shellBuildKey(<String, String>{}), 'e93a228e');
+      expect(shellBuildKey(<String, String>{'a.txt': 'hello'}), '25c65a09');
+      expect(shellBuildKey(template), '06abba15');
     });
 
     test('equals the template hash with a synthetic recipe entry', () {
@@ -100,14 +100,15 @@ void main() {
       );
     });
 
-    test('the recipe entry feeds the hash: versions 1, 2 and 4 would differ',
-        () {
-      // Full states 1873bc5b5b8f2998 (1), d94a5e5f8f0bed79 (2) and
-      // 06abba15f8bfa743 (4): pins that the entry is __recipe__ -> '<version>'.
+    test('the recipe entry feeds the hash: other versions would differ', () {
+      // Full states 1873bc5b5b8f2998 (1), d94a5e5f8f0bed79 (2),
+      // b1373b3d23496742 (3) and 3914e0b3d12c3a64 (5): pins that the entry is
+      // __recipe__ -> '<version>'.
       for (final entry in <String, String>{
         '1': '1873bc5b',
         '2': 'd94a5e5f',
-        '4': '06abba15',
+        '3': 'b1373b3d',
+        '5': '3914e0b3',
       }.entries) {
         expect(
           shellTemplateHash(

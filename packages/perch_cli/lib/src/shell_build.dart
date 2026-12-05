@@ -1049,6 +1049,22 @@ String? _prepareProject(
     var text = capGradleJvmArgs(original);
     if (javaHome != null) text = setGradleJavaHome(text, javaHome);
     if (text != original) properties.writeAsStringSync(text);
+
+    // AGP 9 with built-in Kotlin off (Flutter 3.44+ templates): give every
+    // Android library the Kotlin plugin, or plugins such as jni that apply it
+    // only for AGP < 9 fail on `kotlin { }`.
+    if (builtInKotlinDisabled(text)) {
+      final kts = File('$dir/android/build.gradle.kts');
+      final groovy = File('$dir/android/build.gradle');
+      final root =
+          kts.existsSync() ? kts : (groovy.existsSync() ? groovy : null);
+      if (root != null) {
+        final before = root.readAsStringSync();
+        final after = patchApplyKotlinToLibraries(before,
+            kotlinDsl: identical(root, kts));
+        if (after != before) root.writeAsStringSync(after);
+      }
+    }
   } on PatchException catch (e) {
     return 'Could not patch the generated shell project (${e.patch}): '
         '${e.message}.';

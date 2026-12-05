@@ -57,7 +57,9 @@ String shellTemplateHash(Map<String, String> files) {
 /// `perch://connect` links (`patchLauncherIntent`).
 /// 3: the generic shell asks for ACCESS_NETWORK_STATE
 /// (`patchNetworkStatePermission`).
-const int kShellRecipeVersion = 3;
+/// 4: with built-in Kotlin off (AGP 9 templates), every Android library of
+/// the shell gets the Kotlin plugin (`patchApplyKotlinToLibraries`).
+const int kShellRecipeVersion = 4;
 
 /// The 8-hex-digit key of a shell build: [shellTemplateHash] of the template
 /// [files] plus a synthetic `__recipe__` -> [kShellRecipeVersion] entry, and,

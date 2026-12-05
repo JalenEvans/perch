@@ -25,6 +25,10 @@ class TestSdk {
   String get expectedProperties =>
       fixture(propertiesFixture).replaceFirst('-Xmx8G', '-Xmx4G');
 
+  /// The root `android/build.gradle(.kts)` `flutter create` writes.
+  String get rootGradleFixture =>
+      'templates/$version/root.${kts ? 'build.gradle.kts' : 'build.gradle'}.tmpl';
+
   String get gradleFixture => kts
       ? 'templates/$version/build.gradle.kts.tmpl'
       : 'templates/$version/build.gradle.tmpl';
@@ -35,6 +39,18 @@ const TestSdk sdk3106 = TestSdk(
   'cdbeda788a29',
   'build.gradle',
   false,
+);
+const TestSdk sdk3293 = TestSdk(
+  '3.29.3',
+  'cf56914b326e',
+  'build.gradle.kts',
+  true,
+);
+const TestSdk sdk3441 = TestSdk(
+  '3.44.1',
+  'c416acfeb812',
+  'build.gradle.kts',
+  true,
 );
 const TestSdk sdk3500 = TestSdk(
   '3.50.0',
@@ -47,10 +63,10 @@ String fixture(String relative) =>
     File('test/fixtures/$relative').readAsStringSync();
 
 /// `shellBuildKey(shellTemplate)`: the first 8 hex chars of FNV-1a 64 over
-/// [shellTemplate] plus the synthetic `__recipe__` -> `3` entry (computed
+/// [shellTemplate] plus the synthetic `__recipe__` -> `4` entry (computed
 /// offline with an independent implementation; see template_hash_test.dart
 /// for the algorithm).
-const String buildKey8 = 'fe396691';
+const String buildKey8 = '49e1d99b';
 
 /// Files the (faked) shell template embeds, keyed by project-relative path.
 const Map<String, String> shellTemplate = <String, String>{
@@ -170,6 +186,10 @@ class ShellRig {
   bool omitGradle = false;
   String? gradleOverride;
 
+  /// Replaces the generated `android/gradle.properties` / root build file.
+  String? propertiesOverride;
+  String? rootGradleOverride;
+
   /// Runner calls (adb, which).
   final List<Call> calls = <Call>[];
 
@@ -215,6 +235,7 @@ class ShellRig {
   String get gradlePath => 'android/app/${sdk.gradleName}';
   String get manifestPath => 'android/app/src/main/AndroidManifest.xml';
   String get propertiesPath => 'android/gradle.properties';
+  String get rootGradlePath => 'android/${sdk.gradleName}';
 
   File file(String relative) => File('$buildDir/$relative');
 
@@ -378,6 +399,7 @@ class ShellRig {
         gradlePath,
         manifestPath,
         propertiesPath,
+        rootGradlePath,
         'pubspec.yaml',
         'pubspec.lock',
         ...extraSnapshotPaths,
@@ -403,7 +425,8 @@ class ShellRig {
       fixture('templates/${sdk.version}/AndroidManifest.xml.tmpl')
           .replaceAll('{{projectName}}', 'perch_shell'),
     );
-    write(propertiesPath, fixture(sdk.propertiesFixture));
+    write(propertiesPath, propertiesOverride ?? fixture(sdk.propertiesFixture));
+    write(rootGradlePath, rootGradleOverride ?? fixture(sdk.rootGradleFixture));
     write(
       generatedMainActivity,
       'package dev.perch.perch_shell\n\nclass MainActivity\n',

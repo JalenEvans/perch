@@ -332,6 +332,119 @@ String patchNetworkStatePermission(String manifest) {
       '${manifest.substring(tagEnd + 1)}';
 }
 
+final RegExp _builtInKotlinLine = RegExp(
+  r'^[ \t]*android\.builtInKotlin[ \t]*[=:][ \t]*(.*?)[ \t]*$',
+);
+
+/// Whether `gradle.properties` text turns AGP's built-in Kotlin off: the last
+/// active `android.builtInKotlin` line has the value `false` (any case).
+bool builtInKotlinDisabled(String gradleProperties) {
+  bool? disabled;
+  for (final raw in gradleProperties.split('\n')) {
+    final line = raw.endsWith('\r') ? raw.substring(0, raw.length - 1) : raw;
+    final trimmed = line.trimLeft();
+    if (trimmed.startsWith('#') || trimmed.startsWith('!')) continue;
+    final match = _builtInKotlinLine.firstMatch(line);
+    if (match == null) continue;
+    disabled = match[1]!.toLowerCase() == 'false';
+  }
+  return disabled ?? false;
+}
+
+const String _kotlinAndroid = 'org.jetbrains.kotlin.android';
+
+final RegExp _libraryCallback = RegExp(
+  r'''pluginManager\.withPlugin\(\s*(?:"com\.android\.library"|'com\.android\.library')\s*\)\s*\{''',
+);
+
+final RegExp _appliesKotlinAndroid = RegExp(
+  r'''pluginManager\.apply\s*\(?\s*(?:"org\.jetbrains\.kotlin\.android"|'org\.jetbrains\.kotlin\.android')''',
+);
+
+final RegExp _evaluationDependsOn = RegExp(r'\bevaluationDependsOn\b');
+final RegExp _subprojects = RegExp(r'\bsubprojects\s*\{');
+
+/// [text] with its `//` and `/* */` comments blanked out (same offsets).
+String _blankGradleComments(String text) => text.replaceAllMapped(
+      RegExp(r'/\*[\s\S]*?\*/|//[^\n]*'),
+      (m) => m[0]!.replaceAll(RegExp(r'[^\n]'), ' '),
+    );
+
+/// Makes the Kotlin plugin apply to every Android library of the shell, by
+/// adding to the root `android/build.gradle(.kts)`:
+/// ```
+/// subprojects {
+///     pluginManager.withPlugin("com.android.library") {
+///         pluginManager.apply("org.jetbrains.kotlin.android")
+///     }
+/// }
+/// ```
+/// (the same text works in both DSLs). With AGP 9 and
+/// `android.builtInKotlin=false` (Flutter 3.44+ templates), plugins that
+/// apply `kotlin-android` only for AGP < 9 and then call `kotlin { }` (jni,
+/// patrol) would otherwise have no Kotlin plugin.
+///
+/// The block goes before the `subprojects` block that calls
+/// `evaluationDependsOn` (Flutter evaluates the plugin projects while it
+/// evaluates `:app`, so the callback must be registered first), else at the
+/// end. Every original line is kept; a file that already has such a callback
+/// (outside comments) is returned as it is.
+String patchApplyKotlinToLibraries(
+  String rootBuildGradle, {
+  required bool kotlinDsl,
+}) {
+  final text = rootBuildGradle;
+  final active = _blankGradleComments(text);
+  if (_hasKotlinLibraryCallback(active)) return text;
+
+  final nl = text.contains('\r\n') ? '\r\n' : '\n';
+  final block = <String>[
+    'subprojects {',
+    '    pluginManager.withPlugin("com.android.library") {',
+    '        pluginManager.apply("$_kotlinAndroid")',
+    '    }',
+    '}',
+  ].join(nl);
+
+  final depends = _evaluationDependsOn.firstMatch(active);
+  if (depends != null) {
+    // The `subprojects {` that opens the block holding it.
+    Match? opener;
+    for (final m in _subprojects.allMatches(active)) {
+      if (m.start > depends.start) break;
+      opener = m;
+    }
+    if (opener != null) {
+      final lineStart = text.lastIndexOf('\n', opener.start) + 1;
+      return '${text.substring(0, lineStart)}$block$nl'
+          '${text.substring(lineStart)}';
+    }
+  }
+  if (text.isEmpty) return '$block$nl';
+  final body = text.endsWith('\n') ? text : '$text$nl';
+  return '$body$nl$block$nl';
+}
+
+/// Whether [active] (comments blanked) has a `com.android.library` callback
+/// that applies the Kotlin Android plugin.
+bool _hasKotlinLibraryCallback(String active) {
+  for (final m in _libraryCallback.allMatches(active)) {
+    // The callback's body, up to its matching brace.
+    var depth = 1;
+    var i = m.end;
+    while (i < active.length && depth > 0) {
+      final c = active[i];
+      if (c == '{') depth++;
+      if (c == '}') depth--;
+      i++;
+    }
+    if (_appliesKotlinAndroid.hasMatch(active.substring(m.end, i))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The key and separator of an active `org.gradle.jvmargs` line.
 final RegExp _jvmArgsKey = RegExp(
   r'^([ \t]*org\.gradle\.jvmargs[ \t]*[=:])(.*)$',
