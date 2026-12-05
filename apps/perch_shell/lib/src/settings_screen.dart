@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 
 import 'brand.dart';
 import 'launcher_client.dart';
+import 'lucide.dart';
 import 'ui.dart';
 
 /// The Settings screen: the server, the build, a short about and the cache.
@@ -68,12 +69,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       PerchButton(
                         key: const Key('settings-clear-confirm'),
                         label: 'Clear',
+                        icon: LucideData.trash,
                         kind: PerchButtonKind.danger,
                         onPressed: _clear,
                       ),
                       PerchButton(
                         key: const Key('settings-clear-cancel'),
                         label: 'Cancel',
+                        icon: LucideData.x,
                         kind: PerchButtonKind.outline,
                         onPressed: () => setState(() => _confirming = false),
                       ),
@@ -95,7 +98,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           IconCircleButton(
             key: const Key('settings-back'),
             label: 'Back',
-            icon: const BackIcon(),
+            icon: LucideData.arrowLeft,
             onTap: () => Navigator.of(context).maybePop(),
           ),
           const SizedBox(width: 4),
@@ -118,7 +121,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
         const SizedBox(height: 8),
-        const SectionLabel('Connection'),
+        const SectionLabel('Connection', icon: LucideData.laptop),
         const SizedBox(height: 8),
         PerchCard(
           key: const Key('settings-server'),
@@ -146,7 +149,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
         ),
         const SizedBox(height: 24),
-        const SectionLabel('This build'),
+        const SectionLabel('This build', icon: LucideData.smartphone),
         const SizedBox(height: 8),
         PerchCard(
           child: Column(
@@ -172,7 +175,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 24),
-        const SectionLabel('Storage'),
+        const SectionLabel('Storage', icon: LucideData.folder),
         const SizedBox(height: 8),
         PerchCard(
           child: Column(
@@ -187,6 +190,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               PerchButton(
                 key: const Key('settings-clear-cache'),
                 label: 'Clear cache',
+                icon: LucideData.trash,
                 kind: PerchButtonKind.outline,
                 onPressed: () => setState(() => _confirming = true),
               ),
@@ -194,7 +198,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         ),
         const SizedBox(height: 24),
-        const SectionLabel('About'),
+        const SectionLabel('About', icon: LucideData.info),
         const SizedBox(height: 8),
         const PerchCard(
           key: Key('settings-about'),

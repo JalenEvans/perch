@@ -6,6 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'brand.dart';
 import 'idle_header.dart';
 import 'launcher_client.dart';
+import 'lucide.dart';
 import 'pairing.dart';
 import 'settings_screen.dart';
 import 'ui.dart';
@@ -368,6 +369,7 @@ class _LauncherState extends State<Launcher> with WidgetsBindingObserver {
                           child: PerchButton(
                             key: const Key('launcher-disconnect'),
                             label: 'Disconnect',
+                            icon: LucideData.unplug,
                             kind: PerchButtonKind.outline,
                             height: 44,
                             onPressed: _disconnect,
@@ -401,7 +403,7 @@ class _LauncherState extends State<Launcher> with WidgetsBindingObserver {
             child: IconCircleButton(
               key: const Key('settings-button'),
               label: 'Settings',
-              icon: const GearIcon(),
+              icon: LucideData.settings,
               filled: true,
               onTap: _openSettings,
             ),
@@ -418,12 +420,14 @@ class _LauncherState extends State<Launcher> with WidgetsBindingObserver {
                   PerchButton(
                     key: const Key('recent-forget'),
                     label: 'Forget project',
+                    icon: LucideData.trash,
                     kind: PerchButtonKind.danger,
                     onPressed: () => _forget(_menu!),
                   ),
                   PerchButton(
                     key: const Key('recent-menu-cancel'),
                     label: 'Cancel',
+                    icon: LucideData.x,
                     kind: PerchButtonKind.outline,
                     onPressed: () => setState(() => _menu = null),
                   ),
@@ -443,17 +447,35 @@ class _LauncherState extends State<Launcher> with WidgetsBindingObserver {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          const Text(
-            'Connect to your laptop',
-            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const IconBadge(LucideData.qrCode),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const Text(
+                      'Connect to your laptop',
+                      style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w700,
+                        height: 1.25,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Run perch serve, then scan its QR code with your '
+                      'camera or enter the code it shows.',
+                      style: kMutedStyle.copyWith(fontSize: 13.5),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          const SizedBox(height: 4),
-          const Text(
-            'Run perch serve, then scan its QR code with your camera or '
-            'enter the code it shows.',
-            style: kMutedStyle,
-          ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 22),
           LabeledField(
             key: const Key('launcher-code'),
             label: 'Code',
@@ -477,6 +499,7 @@ class _LauncherState extends State<Launcher> with WidgetsBindingObserver {
                   key: const Key('launcher-host'),
                   label: 'Host',
                   hint: '192.168.1.50',
+                  leading: LucideData.laptop,
                   controller: _host,
                   focusNode: _hostFocus,
                   keyboardType: TextInputType.url,
@@ -513,6 +536,7 @@ class _LauncherState extends State<Launcher> with WidgetsBindingObserver {
           PerchButton(
             key: const Key('launcher-connect-button'),
             label: 'Connect',
+            icon: LucideData.wifi,
             onPressed: _canConnect ? _connect : null,
           ),
           if (_pairing) ...<Widget>[
@@ -536,8 +560,15 @@ class _LauncherState extends State<Launcher> with WidgetsBindingObserver {
   Widget _recents(List<RecentProject> recents, DateTime now) {
     if (recents.isEmpty) {
       return const PerchCard(
+        padding: EdgeInsets.symmetric(horizontal: 20, vertical: 24),
         child: Column(
           children: <Widget>[
+            IconBadge(
+              LucideData.folder,
+              color: PerchColors.muted,
+              size: 48,
+            ),
+            SizedBox(height: 14),
             Text(
               'No projects yet',
               textAlign: TextAlign.center,
@@ -597,26 +628,43 @@ class _ErrorCard extends StatelessWidget {
         color: PerchColors.dangerSurface,
         borderColor: PerchColors.dangerBorder,
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
-        child: Column(
+        child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            for (int i = 0; i < lines.length; i++) ...<Widget>[
-              if (i > 0) const SizedBox(height: 3),
-              Text(
-                lines[i],
-                style: i == 0
-                    ? const TextStyle(
-                        color: PerchColors.danger,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      )
-                    : const TextStyle(
-                        color: PerchColors.danger,
-                        fontSize: 13.5,
-                        height: 1.35,
-                      ),
+            const Padding(
+              padding: EdgeInsets.only(top: 1),
+              child: LucideIcon(
+                LucideData.circleX,
+                size: 20,
+                color: PerchColors.danger,
+                strokeWidth: 1.9,
               ),
-            ],
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  for (int i = 0; i < lines.length; i++) ...<Widget>[
+                    if (i > 0) const SizedBox(height: 3),
+                    Text(
+                      lines[i],
+                      style: i == 0
+                          ? const TextStyle(
+                              color: PerchColors.danger,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                            )
+                          : const TextStyle(
+                              color: PerchColors.danger,
+                              fontSize: 13.5,
+                              height: 1.35,
+                            ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -700,7 +748,12 @@ class _RecentRow extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 10),
-              const ChevronIcon(),
+              const LucideIcon(
+                LucideData.chevronRight,
+                size: 18,
+                color: PerchColors.faint,
+                strokeWidth: 1.9,
+              ),
             ],
           ),
         ),

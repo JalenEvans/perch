@@ -540,7 +540,8 @@ class WifiController(
         }
         val model = DevMenuSheet.Model(
             projectName = project ?: activity.getString(R.string.perch_menu_unknown_project),
-            serverLine = session?.let { "${it.serverName} · ${it.host}:${it.port}" }.orEmpty(),
+            serverName = session?.serverName,
+            serverAddress = session?.let { "${it.host}:${it.port}" },
             shellVersion = shellVersion,
         )
         val actions = DevMenuSheet.Actions(

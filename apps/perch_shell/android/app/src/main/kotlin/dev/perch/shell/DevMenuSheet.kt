@@ -31,8 +31,10 @@ class DevMenuSheet(
     /** What the header and the footer show. */
     data class Model(
         val projectName: String,
-        /** `name · host:port` of the paired laptop, or empty. */
-        val serverLine: String,
+        /** The paired laptop's name, or null when there is no pairing. */
+        val serverName: String?,
+        /** The paired laptop's `host:port`, or null. */
+        val serverAddress: String?,
         val shellVersion: String,
     )
 
@@ -64,6 +66,7 @@ class DevMenuSheet(
 
         configureWindow(dialog, root, sheet)
         bindHeader(sheet)
+        sheet.findViewById<View>(R.id.perch_menu_close).setOnClickListener { close() }
         bindRows(dialog, sheet)
         bindFooter(sheet)
 
@@ -107,39 +110,50 @@ class DevMenuSheet(
 
     private fun bindHeader(sheet: ViewGroup) {
         val project = sheet.findViewById<TextView>(R.id.perch_menu_project)
-        val server = sheet.findViewById<TextView>(R.id.perch_menu_server)
+        val pill = sheet.findViewById<View>(R.id.perch_menu_pill)
         project.text = model.projectName
-        server.text = model.serverLine
-        server.visibility = if (model.serverLine.isEmpty()) View.GONE else View.VISIBLE
-        // One stop for the screen reader: "Perch, <project>, <server>".
+        // The pill says where the project comes from: "Connected · 192.168.1.86".
+        val address = model.serverAddress
+        val host = address?.substringBeforeLast(':')
+        if (address == null || host.isNullOrEmpty()) {
+            pill.visibility = View.GONE
+        } else {
+            sheet.findViewById<TextView>(R.id.perch_menu_pill_text).text =
+                activity.getString(R.string.perch_menu_connected, host)
+        }
+        // One stop for the screen reader: "Perch, <project>, connected to <server> at <address>".
+        val connection = if (address == null) {
+            null
+        } else {
+            activity.getString(R.string.perch_menu_connected_description, model.serverName ?: host, address)
+        }
         val header = sheet.findViewById<View>(R.id.perch_menu_header)
-        header.contentDescription = listOf(
+        header.contentDescription = listOfNotNull(
             activity.getString(R.string.perch_menu_title),
             model.projectName,
-            model.serverLine,
-        ).filter { it.isNotEmpty() }.joinToString(", ")
+            connection,
+        ).joinToString(", ")
         project.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        server.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     private fun bindRows(dialog: Dialog, sheet: ViewGroup) {
         bindRow(
             sheet.findViewById(R.id.perch_menu_restart),
-            R.drawable.ic_perch_restart,
+            R.drawable.ic_lucide_rotate_cw,
             R.string.perch_menu_restart,
             R.string.perch_menu_restart_hint,
             destructive = false,
         ) { dialog.dismiss(); actions.restartProject() }
         bindRow(
             sheet.findViewById(R.id.perch_menu_back),
-            R.drawable.ic_perch_back,
+            R.drawable.ic_lucide_house,
             R.string.perch_menu_back,
             R.string.perch_menu_back_hint,
             destructive = false,
         ) { dialog.dismiss(); actions.backToPerch() }
         bindRow(
             sheet.findViewById(R.id.perch_menu_disconnect),
-            R.drawable.ic_perch_disconnect,
+            R.drawable.ic_lucide_unplug,
             R.string.perch_menu_disconnect,
             R.string.perch_menu_disconnect_hint,
             destructive = true,
@@ -164,6 +178,8 @@ class DevMenuSheet(
             row.findViewById<TextView>(R.id.perch_row_title).setTextColor(danger)
             row.findViewById<ImageView>(R.id.perch_row_icon).imageTintList = ColorStateList.valueOf(danger)
             row.findViewById<View>(R.id.perch_row_icon_bg).setBackgroundResource(R.drawable.perch_icon_bg_danger)
+            // Not a place to go to: no chevron.
+            row.findViewById<View>(R.id.perch_row_chevron).visibility = View.GONE
         }
         // The title and the subtitle are read together, as a button.
         row.contentDescription = "$titleText. $subtitleText"

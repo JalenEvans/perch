@@ -1,9 +1,8 @@
-import 'dart:math' as math;
-
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'brand.dart';
+import 'lucide.dart';
 
 /// The small widget kit of the launcher: plain Flutter widgets in the Perch
 /// palette (no Material, no packages).
@@ -128,6 +127,7 @@ class PerchButton extends StatelessWidget {
     required this.onPressed,
     this.kind = PerchButtonKind.primary,
     this.height = 52,
+    this.icon,
     super.key,
   });
 
@@ -135,6 +135,9 @@ class PerchButton extends StatelessWidget {
   final VoidCallback? onPressed;
   final PerchButtonKind kind;
   final double height;
+
+  /// An optional Lucide icon before the label.
+  final List<String>? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -176,16 +179,27 @@ class PerchButton extends StatelessWidget {
           child: SizedBox(
             height: height,
             child: Center(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: text,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.2,
-                ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  if (icon != null) ...<Widget>[
+                    LucideIcon(icon!, size: 20, color: text, strokeWidth: 1.9),
+                    const SizedBox(width: 10),
+                  ],
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: text,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.2,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -207,7 +221,7 @@ class IconCircleButton extends StatelessWidget {
 
   final String label;
   final VoidCallback onTap;
-  final CustomPainter icon;
+  final List<String> icon;
 
   /// Draws a solid disc behind the icon (for a button floating over content).
   final bool filled;
@@ -234,7 +248,7 @@ class IconCircleButton extends StatelessWidget {
               child: SizedBox(
                 width: 24,
                 height: 24,
-                child: CustomPaint(painter: icon),
+                child: LucideIcon(icon, size: 24, strokeWidth: 1.9),
               ),
             ),
           ),
@@ -246,19 +260,70 @@ class IconCircleButton extends StatelessWidget {
 
 /// A small caption above a section.
 class SectionLabel extends StatelessWidget {
-  const SectionLabel(this.text, {super.key});
+  const SectionLabel(this.text, {this.icon, super.key});
 
   final String text;
 
+  /// An optional Lucide icon before the text.
+  final List<String>? icon;
+
   @override
   Widget build(BuildContext context) {
-    return Text(
+    final Text label = Text(
       text,
       style: const TextStyle(
         color: PerchColors.muted,
         fontSize: 13,
         fontWeight: FontWeight.w700,
         letterSpacing: 0.6,
+      ),
+    );
+    if (icon == null) return label;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        LucideIcon(icon!, size: 16, color: PerchColors.muted, strokeWidth: 1.9),
+        const SizedBox(width: 8),
+        label,
+      ],
+    );
+  }
+}
+
+/// A rounded-square holder for a Lucide icon, the leading element of cards
+/// and rows.
+class IconBadge extends StatelessWidget {
+  const IconBadge(
+    this.icon, {
+    this.color = PerchColors.offWhite,
+    this.background = PerchColors.inkRaised,
+    this.size = 44,
+    super.key,
+  });
+
+  final List<String> icon;
+  final Color color;
+  final Color background;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(size * 0.32),
+      ),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Center(
+          child: LucideIcon(
+            icon,
+            size: size * 0.5,
+            color: color,
+            strokeWidth: 1.9,
+          ),
+        ),
       ),
     );
   }
@@ -281,6 +346,7 @@ class LabeledField extends StatelessWidget {
     this.textAlign = TextAlign.start,
     this.fontSize = 17,
     this.letterSpacing = 0,
+    this.leading,
     super.key,
   });
 
@@ -297,6 +363,9 @@ class LabeledField extends StatelessWidget {
   final TextAlign textAlign;
   final double fontSize;
   final double letterSpacing;
+
+  /// An optional Lucide icon inside the box, before the text.
+  final List<String>? leading;
 
   @override
   Widget build(BuildContext context) {
@@ -345,23 +414,40 @@ class LabeledField extends StatelessWidget {
                       horizontal: 16,
                       vertical: 13,
                     ),
-                    child: Stack(
-                      alignment: textAlign == TextAlign.center
-                          ? Alignment.center
-                          : Alignment.centerLeft,
+                    child: Row(
                       children: <Widget>[
-                        if (controller.text.isEmpty && hint != null)
-                          IgnorePointer(
-                            child: Text(
-                              hint!,
-                              maxLines: 1,
-                              style: style.copyWith(
-                                color: PerchColors.faint,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
+                        if (leading != null) ...<Widget>[
+                          LucideIcon(
+                            leading!,
+                            size: 18,
+                            color: focusNode.hasFocus
+                                ? PerchColors.offWhite
+                                : PerchColors.faint,
+                            strokeWidth: 1.9,
                           ),
-                        child!,
+                          const SizedBox(width: 10),
+                        ],
+                        Expanded(
+                          child: Stack(
+                            alignment: textAlign == TextAlign.center
+                                ? Alignment.center
+                                : Alignment.centerLeft,
+                            children: <Widget>[
+                              if (controller.text.isEmpty && hint != null)
+                                IgnorePointer(
+                                  child: Text(
+                                    hint!,
+                                    maxLines: 1,
+                                    style: style.copyWith(
+                                      color: PerchColors.faint,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              child!,
+                            ],
+                          ),
+                        ),
                       ],
                     ),
                   ),
@@ -467,95 +553,4 @@ class PerchSheet extends StatelessWidget {
       ),
     );
   }
-}
-
-/// A gear, for the settings button.
-class GearIcon extends CustomPainter {
-  const GearIcon();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Offset c = size.center(Offset.zero);
-    final double r = size.width / 2;
-    final Paint stroke = Paint()
-      ..color = PerchColors.offWhite
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..isAntiAlias = true;
-    canvas.drawCircle(c, r * 0.5, stroke..strokeWidth = 2);
-    canvas.drawCircle(c, r * 0.17, stroke..strokeWidth = 2);
-    stroke.strokeWidth = 3.2;
-    for (int i = 0; i < 8; i++) {
-      final double a = i * math.pi / 4;
-      canvas.drawLine(
-        c + Offset(math.cos(a), math.sin(a)) * (r * 0.68),
-        c + Offset(math.cos(a), math.sin(a)) * (r * 0.9),
-        stroke,
-      );
-    }
-  }
-
-  @override
-  bool shouldRepaint(GearIcon oldDelegate) => false;
-}
-
-/// A left chevron, for back buttons.
-class BackIcon extends CustomPainter {
-  const BackIcon();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Paint stroke = Paint()
-      ..color = PerchColors.offWhite
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.4
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true;
-    final Path path = Path()
-      ..moveTo(size.width * 0.62, size.height * 0.2)
-      ..lineTo(size.width * 0.3, size.height * 0.5)
-      ..lineTo(size.width * 0.62, size.height * 0.8);
-    canvas.drawPath(path, stroke);
-  }
-
-  @override
-  bool shouldRepaint(BackIcon oldDelegate) => false;
-}
-
-/// A small right chevron, for list rows.
-class ChevronIcon extends StatelessWidget {
-  const ChevronIcon({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return const SizedBox(
-      width: 10,
-      height: 16,
-      child: CustomPaint(painter: _ChevronPainter()),
-    );
-  }
-}
-
-class _ChevronPainter extends CustomPainter {
-  const _ChevronPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Paint stroke = Paint()
-      ..color = PerchColors.faint
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true;
-    final Path path = Path()
-      ..moveTo(size.width * 0.15, size.height * 0.1)
-      ..lineTo(size.width * 0.85, size.height * 0.5)
-      ..lineTo(size.width * 0.15, size.height * 0.9);
-    canvas.drawPath(path, stroke);
-  }
-
-  @override
-  bool shouldRepaint(_ChevronPainter oldDelegate) => false;
 }

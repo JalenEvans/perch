@@ -7,7 +7,10 @@
     <color name="perch_muted">#FF9BA3B4</color>
     <color name="perch_faint">#FF6B7385</color>
     <color name="perch_hairline">#14F2F4F8</color>
-    <color name="perch_icon_bg">#FF272C37</color>
+    <color name="perch_card">#FF232832</color>
+    <color name="perch_card_danger">#FF2A1C1F</color>
+    <color name="perch_card_danger_stroke">#FF4A2A2F</color>
+    <color name="perch_icon_bg">#FF2D3340</color>
     <color name="perch_handle">#FF3A4050</color>
     <color name="perch_danger">#FFFF9A90</color>
     <color name="perch_danger_bg">#FF2B1B1E</color>
@@ -15,6 +18,9 @@
 
     <string name="perch_menu_title">Perch</string>
     <string name="perch_menu_pane_title">Perch menu</string>
+    <string name="perch_menu_close">Close</string>
+    <string name="perch_menu_connected">Connected · %1$s</string>
+    <string name="perch_menu_connected_description">Connected to %1$s at %2$s</string>
     <string name="perch_menu_unknown_project">Your project</string>
     <string name="perch_menu_restart">Restart project</string>
     <string name="perch_menu_restart_hint">Restart with the latest code from your laptop</string>

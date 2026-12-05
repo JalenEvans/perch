@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 
 import 'brand.dart';
+import 'lucide.dart';
 import 'perch_bird.dart';
 
 /// The idle visual of the shell: the Perch disc with the bird, and below it
@@ -273,24 +274,82 @@ class _IdleHeaderState extends State<IdleHeader>
     if (name == null) {
       return <Widget>[
         _status(),
-        const SizedBox(height: 6),
-        Text(
-          widget.platformLabel,
-          style: const TextStyle(fontSize: 14, color: PerchColors.muted),
+        const SizedBox(height: 10),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const LucideIcon(
+              LucideData.smartphone,
+              size: 14,
+              color: PerchColors.muted,
+              strokeWidth: 1.9,
+            ),
+            const SizedBox(width: 6),
+            Text(
+              widget.platformLabel,
+              style: const TextStyle(fontSize: 14, color: PerchColors.muted),
+            ),
+          ],
         ),
       ];
     }
     return <Widget>[
-      Text(
-        'Connected to $name',
-        key: const Key('launcher-status'),
-        style: _statusStyle,
+      // A compact status pill: the connection, then where it goes.
+      DecoratedBox(
+        decoration: BoxDecoration(
+          color: PerchColors.inkRaised,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: PerchColors.border),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const LucideIcon(
+                LucideData.wifi,
+                size: 18,
+                color: PerchColors.offWhite,
+                strokeWidth: 1.9,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  'Connected to $name',
+                  key: const Key('launcher-status'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
-      const SizedBox(height: 6),
-      Text(
-        widget.connectedAddress ?? '',
-        key: const Key('launcher-server'),
-        style: const TextStyle(fontSize: 14, color: PerchColors.muted),
+      const SizedBox(height: 10),
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          const LucideIcon(
+            LucideData.laptop,
+            size: 14,
+            color: PerchColors.muted,
+            strokeWidth: 1.9,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              widget.connectedAddress ?? '',
+              key: const Key('launcher-server'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 14, color: PerchColors.muted),
+            ),
+          ),
+        ],
       ),
     ];
   }
