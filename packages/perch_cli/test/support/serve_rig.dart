@@ -258,6 +258,7 @@ class ServeRig {
     String projectId = '3f9a1c2b',
     String projectName = 'hello_app',
     String engineRev = '371f77202a73',
+    String shellKey = 'a1b2c3d4',
     String kernel = 'abc',
     Map<String, String> assets = const <String, String>{
       'AssetManifest.bin': 'hello',
@@ -278,6 +279,7 @@ class ServeRig {
       'projectId': projectId,
       'projectName': projectName,
       'engineRev': engineRev,
+      'shellKey': shellKey,
       'kernelPath': kernelFile.path,
       'assetsDir': assetsDir.path,
     };

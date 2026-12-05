@@ -38,6 +38,9 @@ import 'package:test/test.dart';
 /// Names that become paths (PR1/PR5): `bool isSafeAssetPath(String)`,
 /// `bool isSha256Hex(String)`, `bool isSafeProjectId(String)`.
 ///
+/// Shell keys: `bool isValidShellKey(String)`: exactly 8 lower-case hex
+/// characters (the key of a generic shell build, `-t<key>` of its version name).
+///
 /// Pairing attempts: `bool isValidAttemptId(String)`: 16..64 characters of
 /// `A-Za-z0-9_-` (the id a phone makes once per pairing attempt).
 class SeqRandom implements Random {
@@ -519,6 +522,37 @@ void main() {
       ]) {
         expect(isValidAttemptId(id), isFalse,
             reason: id.replaceAll('\n', r'\n'));
+      }
+    });
+  });
+
+  group('isValidShellKey', () {
+    test('8 lower-case hex characters', () {
+      for (final key in <String>[
+        '49e1d99b',
+        '00000000',
+        'ffffffff',
+        'a1b2c3d4'
+      ]) {
+        expect(isValidShellKey(key), isTrue, reason: key);
+      }
+    });
+
+    test('nothing else', () {
+      for (final key in <String>[
+        '',
+        'a1b2c3d',
+        'a1b2c3d45',
+        'A1B2C3D4',
+        'g1b2c3d4',
+        ' a1b2c3d4',
+        'a1b2c3d4\n',
+        't49e1d99b',
+        '49e1d99b49e1d99b',
+        'deadbeeg',
+      ]) {
+        expect(isValidShellKey(key), isFalse,
+            reason: key.replaceAll('\n', r'\n'));
       }
     });
   });

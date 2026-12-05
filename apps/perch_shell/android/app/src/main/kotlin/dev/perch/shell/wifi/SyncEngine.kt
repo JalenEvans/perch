@@ -15,6 +15,8 @@ class SyncEngine(
     private val store: ProjectStore,
     private val http: PerchHttp,
     private val server: String,
+    /** The installed shell's version name: its `-t<key>` must be the project's. */
+    private val shellVersionName: String,
     private val restart: () -> Unit,
 ) {
     /**
@@ -33,6 +35,11 @@ class SyncEngine(
         }
         if (store.current() == id && store.manifest(id) == manifest) {
             return SyncResult(true, 0, null)
+        }
+        // A project for another generic shell (other native plugins), or of
+        // an unknown one, would crash: refuse it before fetching anything.
+        incompatibleShellMessage(manifest.shellKey, shellVersionName)?.let {
+            return fail(manifest, it, 0)
         }
 
         // Every distinct blob, the kernel first, with its declared size.

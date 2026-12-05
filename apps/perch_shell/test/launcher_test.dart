@@ -59,6 +59,12 @@ import 'support/lifecycle.dart';
 ///   the state's order: the name, and the server with the time of last use
 ///   (`formatLastUsed`); none: `No projects yet`;
 /// - tap: `openProject {id}`; a failure shows its message in `launcher-error`;
+/// - a recent with `compatible: false` (it needs another generic shell than the
+///   installed one) shows the badge `Key('recent-incompatible-<id>')` with the
+///   text `Needs a different shell` inside its row (a compatible one has none);
+///   tapping it does NOT call `openProject`: the explanation, the recent's
+///   `reason` (else a text that contains `flutter run -d perch`), is shown in
+///   `launcher-error`; the long-press menu still forgets it;
 /// - long press: `Key('recent-menu')` with `Key('recent-forget')` (`Forget
 ///   project`) and `Key('recent-menu-cancel')`; forgetting calls `forget {id}`
 ///   and refreshes with `getState`;
@@ -950,6 +956,110 @@ void main() {
         final node = tester.getSemantics(find.byKey(const Key('recent-zeta')));
         expect(semanticsFlag(node, SemanticsFlag.isButton), isTrue);
         expect(node.label, contains('Zeta app'));
+      } finally {
+        handle.dispose();
+      }
+    });
+  });
+
+  group('a project that needs another shell', () {
+    const reason = 'This project needs a different Perch shell: its native '
+        'plugins differ. Run `flutter run -d perch` once from that project.';
+    const badgeKey = Key('recent-incompatible-old');
+    const badgeText = 'Needs a different shell';
+
+    List<Object?> mixed({String? why = reason}) => <Object?>[
+          recent('old',
+              name: 'Old app',
+              compatible: false,
+              reason: why,
+              lastUsed: nowMs - 60 * 1000),
+          recent('fine', name: 'Fine app', lastUsed: nowMs - 120 * 1000),
+        ];
+
+    testWidgets('only that row has the badge', (tester) async {
+      await launch(tester,
+          state: stateWith(<String, Object?>{'recents': mixed()}));
+      expect(find.byKey(badgeKey), findsOneWidget);
+      expect(inRow('old', find.text(badgeText)), findsOneWidget);
+      expect(find.byKey(const Key('recent-incompatible-fine')), findsNothing);
+      expect(inRow('fine', find.text(badgeText)), findsNothing);
+      expect(find.text(badgeText), findsOneWidget);
+      expect(inRow('old', find.text('Old app')), findsOneWidget);
+    });
+
+    testWidgets('a tap shows the reason and opens nothing', (tester) async {
+      await launch(tester,
+          state: stateWith(<String, Object?>{'recents': mixed()}));
+      expect(hasError, isFalse);
+      await press(tester, const Key('recent-old'));
+      expect(host.callsOf('openProject'), isEmpty);
+      expect(hasError, isTrue);
+      expect(errorText(tester), contains(reason));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('without a reason the text says to run flutter run',
+        (tester) async {
+      await launch(tester,
+          state: stateWith(<String, Object?>{'recents': mixed(why: null)}));
+      await press(tester, const Key('recent-old'));
+      expect(host.callsOf('openProject'), isEmpty);
+      expect(errorText(tester), contains('flutter run -d perch'));
+    });
+
+    testWidgets('a compatible neighbour still opens', (tester) async {
+      await launch(tester,
+          state: stateWith(<String, Object?>{'recents': mixed()}));
+      await press(tester, const Key('recent-fine'));
+      expect(host.callsOf('openProject').single.arguments,
+          <String, Object?>{'id': 'fine'});
+      expect(hasError, isFalse);
+    });
+
+    testWidgets('the badge goes when the host says it is compatible now',
+        (tester) async {
+      await launch(tester,
+          state: stateWith(<String, Object?>{'recents': mixed()}));
+      expect(find.byKey(badgeKey), findsOneWidget);
+      await host.pushState(stateWith(<String, Object?>{
+        'recents': <Object?>[recent('old', name: 'Old app')],
+      }));
+      await settle(tester);
+      expect(find.byKey(badgeKey), findsNothing);
+      await press(tester, const Key('recent-old'));
+      expect(host.callsOf('openProject'), hasLength(1));
+    });
+
+    testWidgets('the long-press menu still forgets it', (tester) async {
+      await launch(tester,
+          state: stateWith(<String, Object?>{'recents': mixed()}));
+      await tester.ensureVisible(find.byKey(const Key('recent-old')));
+      await tester.longPress(find.byKey(const Key('recent-old')));
+      await settle(tester);
+      expect(find.byKey(const Key('recent-menu')), findsOneWidget);
+      host.state = stateWith(<String, Object?>{
+        'recents': <Object?>[mixed()[1]],
+      });
+      await tester.tap(find.byKey(const Key('recent-forget')));
+      await settle(tester);
+      expect(host.callsOf('forget').single.arguments,
+          <String, Object?>{'id': 'old'});
+      expect(host.callsOf('openProject'), isEmpty);
+    });
+
+    testWidgets('the row says so for accessibility, still a button',
+        (tester) async {
+      final handle = tester.ensureSemantics();
+      try {
+        await launch(tester,
+            state: stateWith(<String, Object?>{'recents': mixed()}));
+        final node = tester.getSemantics(find.byKey(const Key('recent-old')));
+        expect(semanticsFlag(node, SemanticsFlag.isButton), isTrue);
+        expect(node.label, contains('Old app'));
+        expect(node.label, contains(badgeText));
+        final fine = tester.getSemantics(find.byKey(const Key('recent-fine')));
+        expect(fine.label, isNot(contains(badgeText)));
       } finally {
         handle.dispose();
       }

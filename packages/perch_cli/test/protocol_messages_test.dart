@@ -17,7 +17,7 @@ import 'package:test/test.dart';
 ///   random id of one pairing attempt, 16..64 characters of `A-Za-z0-9_-`;
 ///   see `isValidAttemptId`), `PairResponse({token, serverName})`,
 ///   `FileDigest({sha256, size})`, `AssetEntry({path, sha256, size})`,
-///   `SessionManifest({rev, projectId, projectName, engineRev, kernel,
+///   `SessionManifest({rev, projectId, projectName, engineRev, shellKey?, kernel,
 ///   assets})`, `DeviceStatus({projectId, rev, state, vmServiceUri, message})`
 ///   with `enum DeviceState { launcher, syncing, running, error }`;
 /// - every JSON object carries `"protocolVersion": 1` first; optional fields
@@ -58,6 +58,7 @@ final SessionManifest manifest = SessionManifest(
   projectId: '3f9a1c2b',
   projectName: 'hello_app',
   engineRev: '371f77202a73',
+  shellKey: 'a1b2c3d4',
   kernel: const FileDigest(
     sha256: 'a3f5c1e2b4d6978081726354a3f5c1e2b4d6978081726354a3f5c1e2b4d69780',
     size: 33554432,
@@ -371,6 +372,54 @@ void main() {
     }
 
     Matcher bad(String field) => protocolError(contains(field));
+
+    test('shellKey: the 8-hex key of the generic shell the project needs', () {
+      // Golden file has it; manifests stored before it was added have none.
+      expect(manifest.shellKey, 'a1b2c3d4');
+      expect(SessionManifest.fromJson(golden('session_manifest')).shellKey,
+          'a1b2c3d4');
+      expect(manifest.toJson()['shellKey'], 'a1b2c3d4');
+    });
+
+    test('shellKey may be absent or null: unknown, and left out again', () {
+      for (final edit in <void Function(Map<String, Object?>)>[
+        (j) => j.remove('shellKey'),
+        (j) => j['shellKey'] = null,
+      ]) {
+        final parsed = read(edit);
+        expect(parsed.shellKey, isNull);
+        expect(parsed.toJson().containsKey('shellKey'), isFalse);
+        expect(parsed.rev, 3, reason: 'the rest is read as always');
+      }
+    });
+
+    test('shellKey must be 8 lower-case hex characters when present', () {
+      for (final value in <Object?>[
+        '',
+        'abc',
+        'a1b2c3d',
+        'a1b2c3d45',
+        'A1B2C3D4',
+        'g1b2c3d4',
+        'a1b2c3d ',
+        7,
+        true,
+        <String>['a1b2c3d4'],
+      ]) {
+        expect(() => read((j) => j['shellKey'] = value), bad('shellKey'),
+            reason: '$value');
+      }
+      for (final good in <String>['00000000', 'ffffffff', '49e1d99b']) {
+        expect(read((j) => j['shellKey'] = good).shellKey, good);
+      }
+    });
+
+    test('a different shellKey is a different manifest', () {
+      final a = SessionManifest.fromJson(golden('session_manifest'));
+      final b = read((j) => j['shellKey'] = 'deadbeef');
+      expect(a, isNot(b));
+      expect(read((j) => j.remove('shellKey')), isNot(a));
+    });
 
     test('required fields', () {
       for (final field in <String>[

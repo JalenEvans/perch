@@ -13,8 +13,11 @@ import 'package:flutter_test/flutter_test.dart';
 /// - `getState` (no arguments) -> a map:
 ///   `{paired: bool, server: {host: String, port: int, name: String}?,
 ///   recents: [{id: String, name: String, server: String, lastUsed: int (epoch
-///   milliseconds)}], shellVersion: String, engineRev: String, lastError:
-///   String?, link: String?}`. `server` is the LAST server used (paired or
+///   milliseconds), compatible: bool, reason: String?}], shellVersion: String, engineRev: String, lastError:
+///   String?, link: String?}`. `compatible` is false when the project needs
+///   another generic shell than the installed one (its native plugins differ,
+///   or it is unknown) and `reason` then says what to do (null when
+///   compatible); `server` is the LAST server used (paired or
 ///   not); `link` is the deep link the shell was opened with, if any;
 /// - `pair` `{host: String, port: int, code: String}` (the code upper case,
 ///   without a hyphen) -> `{ok: bool, error: String?}`; the error is one of
@@ -104,12 +107,16 @@ Map<String, Object?> recent(
   String name = 'hello_app',
   String server = 'dev-laptop',
   int lastUsed = 0,
+  bool compatible = true,
+  String? reason,
 }) =>
     <String, Object?>{
       'id': id,
       'name': name,
       'server': server,
       'lastUsed': lastUsed,
+      'compatible': compatible,
+      'reason': reason,
     };
 
 /// A state, from the default one with [changes] applied.

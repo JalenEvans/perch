@@ -22,10 +22,16 @@ import org.junit.rules.TemporaryFolder
  *   String?)`: [downloaded] is how many distinct files were fetched; [message]
  *   is null on success and says what went wrong otherwise;
  * - `class SyncEngine(store: ProjectStore, http: PerchHttp, server: String,
- *   restart: () -> Unit)` ([http] already carries the server address and the
+ *   shellVersionName: String, restart: () -> Unit)` ([http] already carries the server address and the
  *   token; [server] is the name shown in the recents) with
  *   `fun sync(manifest: SessionManifest): SyncResult`, blocking, never
  *   throwing for a network, HTTP or integrity problem (those are `ok = false`):
+ *   0. a NEW manifest (not the already-current same one, which stays a no-op)
+ *      is refused unless `isShellCompatible(manifest.shellKey, shellVersionName)`:
+ *      `SyncResult(false, 0, incompatibleShellMessage(...))`, nothing fetched, no
+ *      `restart`, `current` and the stored projects untouched, and a `DeviceStatus`
+ *      `error` (projectId, rev, that message) posted. A null shellKey is refused
+ *      too (the message of an unknown key);
  *   1. a `DeviceStatus` `syncing` (this manifest's projectId and rev) is
  *      posted to `POST /v1/status` first, whenever files must be fetched; a
  *      failing status post never fails the sync;
@@ -104,8 +110,13 @@ class SyncEngineTest {
         return server to PerchHttp("127.0.0.1", server.port, TOKEN, connectTimeoutMs = 2_000, readTimeoutMs = 5_000)
     }
 
+    private val shellVersion = "3.50.0-perch-371f77202a73-t49e1d99b"
+
     private fun engine(http: PerchHttp, restart: () -> Unit = { restarts++ }) =
-        SyncEngine(store, http, "dev-laptop", restart)
+        SyncEngine(store, http, "dev-laptop", shellVersion, restart)
+
+    private fun engineOn(http: PerchHttp, shell: String) =
+        SyncEngine(store, http, "dev-laptop", shell) { restarts++ }
 
     private class Project(
         val id: String,
@@ -113,9 +124,11 @@ class SyncEngineTest {
         val assets: Map<String, String>,
         val rev: Int = 1,
         val name: String = "hello_app",
+        val shellKey: String? = "49e1d99b",
     ) {
         fun manifest() = SessionManifest(
             rev = rev, projectId = id, projectName = name, engineRev = "371f77202a73",
+            shellKey = shellKey,
             kernel = FileDigest(sha256Hex(kernel), kernel.toByteArray().size.toLong()),
             assets = assets.toSortedMap().map { (p, t) ->
                 AssetEntry(p, sha256Hex(t), t.toByteArray().size.toLong())
@@ -140,6 +153,82 @@ class SyncEngineTest {
     private fun statusPosts(server: FakeHttpServer): List<DeviceStatus> =
         server.requests.filter { it.method == "POST" && it.path == "/v1/status" }
             .map { DeviceStatus.fromJson(it.bodyText) }
+
+    // -- the shell the project needs -----------------------------------------
+
+    @Test
+    fun aManifestForAnotherShellIsRefusedWithoutFetchingOrRestarting() {
+        val other = Project("hello1", "kernel-v1", hello.assets, shellKey = "deadbeef")
+        val (server, http) = serve(hubFor(other))
+        val result = engine(http).sync(other.manifest())
+        val message = incompatibleShellMessage("deadbeef", shellVersion)!!
+        assertEquals(SyncResult(false, 0, message), result)
+        assertTrue(message.contains("different Perch shell"))
+        assertEquals(0, fileGets(server).size)
+        assertEquals(0, restarts)
+        assertNull(store.current())
+        assertNull(store.manifest("hello1"))
+        assertEquals(emptyList<Recent>(), store.recents())
+    }
+
+    @Test
+    fun theRefusalIsReportedToTheServer() {
+        val other = Project("hello1", "kernel-v1", hello.assets, rev = 4, shellKey = "deadbeef")
+        val (server, http) = serve(hubFor(other))
+        engine(http).sync(other.manifest())
+        val posts = statusPosts(server)
+        assertEquals(1, posts.size)
+        assertEquals(DeviceState.ERROR, posts[0].state)
+        assertEquals("hello1", posts[0].projectId)
+        assertEquals(4, posts[0].rev)
+        assertEquals(incompatibleShellMessage("deadbeef", shellVersion), posts[0].message)
+    }
+
+    @Test
+    fun aManifestWithNoShellKeyIsRefusedAsUnknown() {
+        val unknown = Project("hello1", "kernel-v1", hello.assets, shellKey = null)
+        val (server, http) = serve(hubFor(unknown))
+        val result = engine(http).sync(unknown.manifest())
+        assertFalse(result.ok)
+        assertEquals(0, result.downloaded)
+        assertTrue(result.message!!, result.message!!.contains("Rebuild this project from your laptop"))
+        assertEquals(0, fileGets(server).size)
+        assertEquals(0, restarts)
+        assertNull(store.current())
+    }
+
+    @Test
+    fun aRefusedNewRevisionLeavesTheCurrentProjectAlone() {
+        val (_, http) = serve(hubFor(hello))
+        assertTrue(engine(http).sync(hello.manifest()).ok)
+        val before = store.manifest("hello1")
+        val rev2 = Project("hello1", "kernel-v2", hello.assets, rev = 2, shellKey = "deadbeef")
+        val (_, http2) = serve(hubFor(rev2))
+        val result = engine(http2).sync(rev2.manifest())
+        assertFalse(result.ok)
+        assertEquals(1, restarts)
+        assertEquals("hello1", store.current())
+        assertEquals(before, store.manifest("hello1"))
+        assertEquals("kernel-v1", store.kernelFile("hello1").readText())
+    }
+
+    @Test
+    fun theSameManifestAgainStaysANoOpEvenIfTheShellChanged() {
+        val (server, http) = serve(hubFor(hello))
+        assertTrue(engine(http).sync(hello.manifest()).ok)
+        val again = engineOn(http, "3.50.0-perch-371f77202a73-t00000000").sync(hello.manifest())
+        assertEquals(SyncResult(true, 0, null), again)
+        assertEquals(1, restarts)
+        assertEquals(1, statusPosts(server).size)
+    }
+
+    @Test
+    fun aMatchingKeyOnAnotherEngineVersionNameStillSyncs() {
+        val (_, http) = serve(hubFor(hello))
+        val result = engineOn(http, "3.10.6-perch-cdbeda788a29-t49e1d99b").sync(hello.manifest())
+        assertTrue(result.message, result.ok)
+        assertEquals(1, restarts)
+    }
 
     // -- a fresh sync ------------------------------------------------------
 

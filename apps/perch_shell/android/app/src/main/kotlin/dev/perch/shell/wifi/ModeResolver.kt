@@ -19,11 +19,36 @@ sealed class Mode {
     }
 }
 
-private val shellVersionPattern = Regex("^[0-9][^\\s]*-perch-([0-9a-f]{12})-t[0-9a-f]{8}$")
+private val shellVersionPattern = Regex("^[0-9][^\\s]*-perch-([0-9a-f]{12})-t([0-9a-f]{8})$")
 
 /** The 12 hex characters of the engine of a perch shell version name, or null. */
 fun engineRevOf(shellVersionName: String): String? =
     shellVersionPattern.matchEntire(shellVersionName)?.groupValues?.get(1)
+
+/** The 8 hex characters after `-t` of a perch shell version name, or null. */
+fun shellKeyOf(shellVersionName: String): String? =
+    shellVersionPattern.matchEntire(shellVersionName)?.groupValues?.get(2)
+
+/**
+ * Null when a project whose manifest says [manifestShellKey] can boot in the
+ * installed shell [shellVersionName] (the keys are equal and known); else
+ * what to tell the user. A project cached for another generic shell expects
+ * other native plugin versions and would crash (ClassNotFoundException).
+ */
+fun incompatibleShellMessage(manifestShellKey: String?, shellVersionName: String): String? {
+    if (manifestShellKey == null) {
+        return "Perch does not know which shell this project was built for. " +
+            "Rebuild this project from your laptop (flutter run -d perch-wifi)."
+    }
+    if (manifestShellKey == shellKeyOf(shellVersionName)) return null
+    return "This project needs a different Perch shell: its native plugins " +
+        "differ from the installed one. Run `flutter run -d perch` once from " +
+        "that project (over adb) to install its shell."
+}
+
+/** Whether [manifestShellKey] can boot in [shellVersionName]. */
+fun isShellCompatible(manifestShellKey: String?, shellVersionName: String): Boolean =
+    incompatibleShellMessage(manifestShellKey, shellVersionName) == null
 
 /**
  * Decides what the shell boots, from the files under [root] (`filesDir/perch`).
@@ -68,6 +93,9 @@ class ModeResolver(private val root: File, private val shellVersionName: String)
         val id = store.current() ?: return null
         val manifest = store.manifest(id) ?: return null
         if (manifest.engineRev != engine) return null
+        // Built for another generic shell (other native plugins), or unknown:
+        // booting it would crash. Fall back to adb or the launcher.
+        if (!isShellCompatible(manifest.shellKey, shellVersionName)) return null
         return id to store.currentFile().lastModified()
     }
 }

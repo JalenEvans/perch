@@ -212,6 +212,8 @@ Future<int> _install(
       'projectId': projectId(project),
       'projectName': name,
       'engineRev': engine,
+      // The phone refuses to run it in a shell with another key.
+      'shellKey': plan.key,
       'kernelPath': kernel.absolute.path,
       'assetsDir': staging.path,
     });

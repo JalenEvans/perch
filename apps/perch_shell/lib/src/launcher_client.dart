@@ -42,6 +42,8 @@ class RecentProject {
     required this.name,
     required this.server,
     required this.lastUsed,
+    this.compatible = true,
+    this.reason,
   });
 
   final String id;
@@ -53,16 +55,26 @@ class RecentProject {
   /// Epoch milliseconds.
   final int lastUsed;
 
+  /// False when the project needs another generic shell than the installed
+  /// one (only an explicit false from the host means so).
+  final bool compatible;
+
+  /// What to do about it, when it is not [compatible].
+  final String? reason;
+
   @override
   bool operator ==(Object other) =>
       other is RecentProject &&
       other.id == id &&
       other.name == name &&
       other.server == server &&
-      other.lastUsed == lastUsed;
+      other.lastUsed == lastUsed &&
+      other.compatible == compatible &&
+      other.reason == reason;
 
   @override
-  int get hashCode => Object.hash(id, name, server, lastUsed);
+  int get hashCode =>
+      Object.hash(id, name, server, lastUsed, compatible, reason);
 
   @override
   String toString() => 'RecentProject($id, $name)';
@@ -109,11 +121,14 @@ RecentProject? _recentFrom(Object? value) {
   final Object? name = value['name'];
   if (id is! String || name is! String) return null;
   final Object? server = value['server'];
+  final Object? reason = value['reason'];
   return RecentProject(
     id: id,
     name: name,
     server: server is String ? server : '',
     lastUsed: _asInt(value['lastUsed']) ?? 0,
+    compatible: value['compatible'] != false,
+    reason: reason is String ? reason : null,
   );
 }
 

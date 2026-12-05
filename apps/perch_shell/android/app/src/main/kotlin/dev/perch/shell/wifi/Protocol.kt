@@ -171,6 +171,11 @@ data class PairRequest(val code: String, val attemptId: String, val device: Devi
     }
 }
 
+private val shellKeyPattern = Regex("^[0-9a-f]{8}$")
+
+/** Whether [key] is a generic shell key: exactly 8 lowercase hex characters. */
+fun isValidShellKey(key: String): Boolean = shellKeyPattern.matches(key)
+
 private val attemptIdPattern = Regex("^[A-Za-z0-9_-]{16,64}$")
 
 /** Whether [id] is a pairing attempt id: 16..64 letters, digits, `_` and `-`. */
@@ -225,6 +230,13 @@ data class SessionManifest(
     val projectId: String,
     val projectName: String,
     val engineRev: String,
+    /**
+     * The key of the generic shell the project needs (8 lowercase hex, the
+     * `-t<key>` of that shell's version name); null when unknown (a manifest
+     * stored before it existed). A shell with another key has other native
+     * plugins and must not run the project.
+     */
+    val shellKey: String? = null,
     val kernel: FileDigest,
     val assets: List<AssetEntry>,
 ) {
@@ -237,6 +249,7 @@ data class SessionManifest(
             .put("projectId", projectId)
             .put("projectName", projectName)
             .put("engineRev", engineRev)
+            .apply { if (shellKey != null) put("shellKey", shellKey) }
             .put("kernel", kernel.toJson())
             .put("assets", list)
     }
@@ -249,6 +262,12 @@ data class SessionManifest(
             if (!isSafeProjectId(projectId)) f.fail("unsafe \"projectId\": \"$projectId\"")
             val projectName = f.string("projectName")
             val engineRev = f.string("engineRev")
+            val shellKey = f.raw("shellKey")?.let {
+                it as? String ?: f.fail("\"shellKey\" must be a string")
+            }
+            if (shellKey != null && !isValidShellKey(shellKey)) {
+                f.fail("\"shellKey\" must be 8 lowercase hex characters")
+            }
             val kernel = FileDigest.read(f.obj("kernel"))
             val list = f.array("assets")
             val assets = ArrayList<AssetEntry>(list.length())
@@ -262,7 +281,7 @@ data class SessionManifest(
                 if (!paths.add(path)) f.fail("two assets with the path \"$path\"")
                 assets.add(AssetEntry(path, digest.sha256, digest.size))
             }
-            return SessionManifest(rev, projectId, projectName, engineRev, kernel, assets)
+            return SessionManifest(rev, projectId, projectName, engineRev, shellKey, kernel, assets)
         }
     }
 }

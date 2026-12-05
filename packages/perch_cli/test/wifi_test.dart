@@ -2,12 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:perch_cli/perch_cli.dart' show manifestAdditions, shellBuildKey;
 import 'package:perch_cli/src/protocol/protocol.dart';
 import 'package:perch_cli/src/serve/sha256.dart';
 import 'package:test/test.dart';
 
 import 'support/serve_rig.dart';
-import 'support/shell_rig.dart' show buildKey8;
+import 'support/shell_rig.dart' show buildKey8, shellTemplate;
 import 'support/wifi_rig.dart';
 
 /// UPDATE (device acceptance): `install` compares the FULL generic-shell build
@@ -338,6 +339,47 @@ void main() {
       expect(manifest.engineRev, rig.engine);
       expect(manifest.kernel.sha256, sha256Of['abc']);
       expect(manifest.kernel.size, 3);
+    });
+
+    test('the manifest carries the shell key the project needs', () async {
+      final rig = await WifiRig.start();
+      final token = await rig.pair();
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
+          reason: rig.errText);
+      expect((await rig.serve.manifest(token)).shellKey, buildKey8);
+    });
+
+    test('a project whose manifest adds a permission needs another key',
+        () async {
+      final rig = await WifiRig.start();
+      File('${rig.projectDir}/android/app/src/main/AndroidManifest.xml')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(
+          '<manifest xmlns:android="http://schemas.android.com/apk/res/android">\n'
+          '    <uses-permission android:name="android.permission.CAMERA"/>\n'
+          '    <application android:label="x"/>\n</manifest>\n',
+        );
+      final key = shellBuildKey(
+        shellTemplate,
+        manifestAdditions: manifestAdditions(
+            File('${rig.projectDir}/android/app/src/main/AndroidManifest.xml')
+                .readAsStringSync()),
+      );
+      expect(key, isNot(buildKey8));
+      final token = await rig.pair(
+        shellVersionName: '3.50.0-perch-${rig.engine}-t$key',
+      );
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
+          reason: rig.errText);
+      expect((await rig.serve.manifest(token)).shellKey, key);
+    });
+
+    test('the key published is the one the matching phone has', () async {
+      final rig = await WifiRig.start();
+      final token = await rig.pair();
+      await rig.go(<String>['wifi', 'install', rig.bundle]);
+      final manifest = await rig.serve.manifest(token);
+      expect(rig.matchingShell.endsWith('-t${manifest.shellKey}'), isTrue);
     });
 
     test('the assets are the bundle without the kernel and the snapshots',

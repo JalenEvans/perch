@@ -287,9 +287,20 @@ class _LauncherState extends State<Launcher> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _open(RecentProject project) => _run(() async {
-        await _client.openProject(project.id);
-      });
+  Future<void> _open(RecentProject project) {
+    if (!project.compatible) {
+      // It needs another shell: say what to do instead of opening it.
+      _fail(<String>[
+        project.reason ??
+            'This project needs a different Perch shell. Run '
+                '`flutter run -d perch` once from that project.',
+      ]);
+      return Future<void>.value();
+    }
+    return _run(() async {
+      await _client.openProject(project.id);
+    });
+  }
 
   Future<void> _forget(RecentProject project) async {
     setState(() => _menu = null);
@@ -692,9 +703,12 @@ class _RecentRow extends StatelessWidget {
         project.name.isEmpty ? '?' : project.name.substring(0, 1).toUpperCase();
     final String detail =
         project.server.isEmpty ? when : '${project.server} · $when';
+    const String badge = 'Needs a different shell';
     return Semantics(
       button: true,
-      label: '${project.name}, $detail',
+      label: project.compatible
+          ? '${project.name}, $detail'
+          : '${project.name}, $detail, $badge',
       onLongPress: onLongPress,
       excludeSemantics: true,
       child: Pressable(
@@ -744,6 +758,13 @@ class _RecentRow extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: kMutedStyle.copyWith(fontSize: 13),
                     ),
+                    if (!project.compatible) ...<Widget>[
+                      const SizedBox(height: 6),
+                      _IncompatibleBadge(
+                        key: Key('recent-incompatible-${project.id}'),
+                        text: badge,
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -753,6 +774,54 @@ class _RecentRow extends StatelessWidget {
                 size: 18,
                 color: PerchColors.faint,
                 strokeWidth: 1.9,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A small warning pill: this project needs another shell.
+class _IncompatibleBadge extends StatelessWidget {
+  const _IncompatibleBadge({required this.text, super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: PerchColors.dangerSurface,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: PerchColors.dangerBorder),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const LucideIcon(
+                LucideData.puzzle,
+                size: 13,
+                color: PerchColors.danger,
+                strokeWidth: 1.9,
+              ),
+              const SizedBox(width: 5),
+              Flexible(
+                child: Text(
+                  text,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: PerchColors.danger,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
               ),
             ],
           ),

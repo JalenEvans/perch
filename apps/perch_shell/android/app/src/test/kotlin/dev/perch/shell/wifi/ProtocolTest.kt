@@ -40,6 +40,12 @@ import org.junit.Test
  * - an unknown field is ignored; a missing, non-integer or other
  *   `protocolVersion` is a `ProtocolException` whose message contains
  *   `protocolVersion`; a missing or mistyped field is one that names it;
+ * - `SessionManifest.shellKey: String?` (declared right after `engineRev`, default
+ *   null): the 8 lowercase hex characters of the generic shell the project
+ *   needs; optional on the wire (a manifest stored before it existed has none:
+ *   null = unknown); absent or JSON null reads as null and `toJson` leaves it
+ *   out; any other value that is not 8 lowercase hex characters is a
+ *   `ProtocolException` naming `shellKey`;
  * - `fun isSafeAssetPath(path: String): Boolean`, `fun isSha256Hex(text:
  *   String): Boolean`, `fun isSafeProjectId(id: String): Boolean`.
  *
@@ -58,6 +64,7 @@ private fun manifest(): SessionManifest = SessionManifest(
     projectId = "3f9a1c2b",
     projectName = "hello_app",
     engineRev = "371f77202a73",
+    shellKey = "a1b2c3d4",
     kernel = FileDigest(
         "a3f5c1e2b4d6978081726354a3f5c1e2b4d6978081726354a3f5c1e2b4d69780",
         33554432,
@@ -355,6 +362,43 @@ class ProtocolTest {
         for (field in listOf("rev", "projectId", "projectName", "engineRev", "kernel", "assets")) {
             assertRejected(field) { readManifest { it.remove(field) } }
         }
+    }
+
+    @Test
+    fun theShellKeyIsReadAndWritten() {
+        assertEquals("a1b2c3d4", SessionManifest.fromJson(Fixtures.text("session_manifest")).shellKey)
+        assertEquals("a1b2c3d4", manifest().toJson().getString("shellKey"))
+    }
+
+    @Test
+    fun aMissingOrNullShellKeyIsUnknownAndLeftOut() {
+        for (edit in listOf<(JSONObject) -> Unit>(
+            { it.remove("shellKey") },
+            { it.put("shellKey", JSONObject.NULL) },
+        )) {
+            val parsed = readManifest(edit)
+            assertNull(parsed.shellKey)
+            assertEquals(3, parsed.rev)
+            assertFalse(parsed.toJson().has("shellKey"))
+        }
+    }
+
+    @Test
+    fun aShellKeyIsEightLowercaseHexCharacters() {
+        for (value in listOf<Any?>(
+            "", "abc", "a1b2c3d", "a1b2c3d45", "A1B2C3D4", "g1b2c3d4", "a1b2c3d ", 7, true, JSONArray(),
+        )) {
+            assertRejected("shellKey") { readManifest { it.put("shellKey", value) } }
+        }
+        for (good in listOf("00000000", "ffffffff", "49e1d99b")) {
+            assertEquals(good, readManifest { it.put("shellKey", good) }.shellKey)
+        }
+    }
+
+    @Test
+    fun aDifferentShellKeyIsADifferentManifest() {
+        assertTrue(manifest() != manifest().copy(shellKey = "deadbeef"))
+        assertTrue(manifest() != manifest().copy(shellKey = null))
     }
 
     @Test

@@ -64,7 +64,7 @@ class ProjectStore(val root: File, private val clock: () -> Long = System::curre
                 throw IntegrityException("The file for $sha256 has the hash $actual")
             }
             if (target.isFile) return // already there (same content by name)
-            target.parentFile.mkdirs()
+            target.parentFile?.mkdirs()
             try {
                 atomicMove(source, target)
             } catch (e: AtomicMoveNotSupportedException) {
@@ -156,7 +156,7 @@ class ProjectStore(val root: File, private val clock: () -> Long = System::curre
     private fun copyVerified(sha256: String, size: Long, target: File) {
         val blob = cachePath(sha256)
         if (!blob.isFile) throw MissingFileException(sha256)
-        target.parentFile.mkdirs()
+        target.parentFile?.mkdirs()
         val digest = MessageDigest.getInstance("SHA-256")
         var length = 0L
         FileInputStream(blob).use { input ->

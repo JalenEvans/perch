@@ -9,7 +9,10 @@ import 'support/serve_rig.dart';
 /// S3/S4: publishing a bundle, the session manifest, and the files.
 ///
 /// `POST /control/publish` (on the control listener, with the secret) takes
-/// `{projectId, projectName, engineRev, kernelPath, assetsDir}`; both paths
+/// `{projectId, projectName, engineRev, shellKey, kernelPath, assetsDir}`
+/// (`shellKey`: the 8 lower-case hex characters of the generic shell the
+/// project needs, required: a missing or invalid one is a 400 naming it; it
+/// goes into the manifest as `SessionManifest.shellKey`); both paths
 /// must be absolute and exist, `projectId` a safe id. The server SNAPSHOTS the
 /// files (their bytes at that moment are what it serves, whatever happens to
 /// the originals), hashes them (SHA-256), and in one step makes the new
@@ -50,6 +53,18 @@ void main() {
       final body = rig.publishBody();
       expect((await rig.publish(body)).map['rev'], 1);
       expect((await rig.publish(body)).map['rev'], 2);
+    });
+
+    test('the shellKey goes into the manifest, revision by revision', () async {
+      final rig = await ServeRig.start();
+      final token = await rig.pair();
+      await rig.publish(rig.publishBody(shellKey: '49e1d99b'));
+      expect((await rig.manifest(token)).shellKey, '49e1d99b');
+      final raw = await rig.send('GET', rig.main('/v1/session'),
+          headers: rig.bearer(token));
+      expect(raw.map['shellKey'], '49e1d99b');
+      await rig.publish(rig.publishBody(shellKey: '00ff00ff'));
+      expect((await rig.manifest(token)).shellKey, '00ff00ff');
     });
 
     test('the manifest says what was published', () async {
@@ -207,11 +222,28 @@ void main() {
           'projectId',
           'projectName',
           'engineRev',
+          'shellKey',
           'kernelPath',
           'assetsDir',
         ]) {
           await refused(rig, rig.publishBody()..remove(field), field);
           await refused(rig, rig.publishBody()..[field] = 5, field);
+        }
+      });
+
+      test('a shellKey that is not 8 lower-case hex characters', () async {
+        final rig = await ServeRig.start();
+        for (final key in <String>[
+          '',
+          'abc',
+          'a1b2c3d',
+          'a1b2c3d45',
+          'A1B2C3D4',
+          'g1b2c3d4',
+          '../../x',
+          'a1b2c3d4 ',
+        ]) {
+          await refused(rig, rig.publishBody(shellKey: key), 'shellKey');
         }
       });
 

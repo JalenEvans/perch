@@ -161,6 +161,10 @@ class Backoff(private val initialMs: Long = 1_000, private val maxMs: Long = 15_
 /**
  * The map `getState` answers and `onState` sends (standard codec types only),
  * as pinned by the Dart side (apps/perch_shell/test/support/fake_host.dart).
+ *
+ * [projectShellKeys] maps a project id to the `shellKey` of its stored
+ * manifest (null or no entry: unknown); each recent says whether it can boot
+ * in this shell (`compatible`) and, when not, why (`reason`).
  */
 fun launcherStateMap(
     paired: Boolean,
@@ -169,11 +173,20 @@ fun launcherStateMap(
     shellVersion: String,
     lastError: String?,
     link: String?,
+    projectShellKeys: Map<String, String?> = emptyMap(),
 ): Map<String, Any?> = mapOf(
     "paired" to paired,
     "server" to server?.let { mapOf("host" to it.host, "port" to it.port, "name" to it.name) },
     "recents" to recents.map {
-        mapOf("id" to it.id, "name" to it.name, "server" to it.server, "lastUsed" to it.lastUsed)
+        val reason = incompatibleShellMessage(projectShellKeys[it.id], shellVersion)
+        mapOf(
+            "id" to it.id,
+            "name" to it.name,
+            "server" to it.server,
+            "lastUsed" to it.lastUsed,
+            "compatible" to (reason == null),
+            "reason" to reason,
+        )
     },
     "shellVersion" to shellVersion,
     "engineRev" to (engineRevOf(shellVersion) ?: ""),

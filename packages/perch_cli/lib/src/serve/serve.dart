@@ -983,6 +983,7 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
       'projectId',
       'projectName',
       'engineRev',
+      'shellKey',
       'kernelPath',
       'assetsDir',
     ]) {
@@ -993,6 +994,12 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
     final projectId = values['projectId']!;
     if (!isSafeProjectId(projectId)) {
       return refuse('"projectId" is not a safe id: ${jsonEncode(projectId)}.');
+    }
+    // The generic shell the project needs: a phone checks it before it runs
+    // the project (another shell has other native plugins).
+    final shellKey = values['shellKey']!;
+    if (!isValidShellKey(shellKey)) {
+      return refuse('"shellKey" must be 8 lower-case hex characters.');
     }
     final kernelPath = values['kernelPath']!;
     final assetsDir = values['assetsDir']!;
@@ -1058,6 +1065,7 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
         projectId: projectId,
         projectName: values['projectName']!,
         engineRev: values['engineRev']!,
+        shellKey: shellKey,
         kernel: kernel,
         assets: List<AssetEntry>.unmodifiable(assets),
       ),

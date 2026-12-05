@@ -32,6 +32,7 @@ import dev.perch.shell.wifi.SessionStore
 import dev.perch.shell.wifi.ShakeDetector
 import dev.perch.shell.wifi.SyncEngine
 import dev.perch.shell.wifi.engineRevOf
+import dev.perch.shell.wifi.incompatibleShellMessage
 import dev.perch.shell.wifi.isSafeProjectId
 import dev.perch.shell.wifi.lastVmServiceUri
 import dev.perch.shell.wifi.launcherStateMap
@@ -248,14 +249,19 @@ class WifiController(
 
     private class LauncherError(val code: String, message: String) : Exception(message)
 
-    private fun state(): Map<String, Any?> = launcherStateMap(
-        paired = sessions.session() != null,
-        server = sessions.lastServer(),
-        recents = store.recents(),
-        shellVersion = shellVersion,
-        lastError = lastError,
-        link = launchLink,
-    )
+    private fun state(): Map<String, Any?> {
+        val recents = store.recents()
+        return launcherStateMap(
+            paired = sessions.session() != null,
+            server = sessions.lastServer(),
+            recents = recents,
+            shellVersion = shellVersion,
+            lastError = lastError,
+            link = launchLink,
+            // Each recent is judged by the shell key of its stored manifest.
+            projectShellKeys = recents.associate { it.id to store.manifest(it.id)?.shellKey },
+        )
+    }
 
     private fun pushState() {
         val state = state()
@@ -302,6 +308,11 @@ class WifiController(
                 "This project needs Flutter engine ${manifest.engineRev}; this Perch is " +
                     "for ${engine ?: "an unknown engine"}.",
             )
+        }
+        // Built for another generic shell (other native plugins), or unknown:
+        // it would crash with ClassNotFoundException.
+        incompatibleShellMessage(manifest.shellKey, shellVersion)?.let {
+            throw LauncherError("unavailable", it)
         }
         if (!store.kernelFile(id).isFile) {
             throw LauncherError("unavailable", "This project is no longer on this phone.")
@@ -438,7 +449,7 @@ class WifiController(
             return true
         }
         Log.i(TAG, "Syncing ${manifest.projectName} rev ${manifest.rev}")
-        val engineSync = SyncEngine(store, http, session.serverName) {
+        val engineSync = SyncEngine(store, http, session.serverName, shellVersion) {
             sessions.markRev(manifest.rev)
             restart()
         }

@@ -341,6 +341,7 @@ class SessionManifest {
     required this.projectId,
     required this.projectName,
     required this.engineRev,
+    this.shellKey,
     required this.kernel,
     required this.assets,
   });
@@ -364,11 +365,17 @@ class SessionManifest {
       }
       assets.add(asset);
     }
+    final shellKey = f.map['shellKey'];
+    if (shellKey != null &&
+        (shellKey is! String || !isValidShellKey(shellKey))) {
+      f.fail('"shellKey" must be 8 lower-case hex characters');
+    }
     return SessionManifest(
       rev: f.integer('rev', min: 1),
       projectId: projectId,
       projectName: f.string('projectName'),
       engineRev: f.string('engineRev'),
+      shellKey: shellKey as String?,
       kernel: FileDigest._read(f.object('kernel')),
       assets: List<AssetEntry>.unmodifiable(assets),
     );
@@ -386,6 +393,13 @@ class SessionManifest {
   /// The first 12 hex digits of the engine revision the kernel needs.
   final String engineRev;
 
+  /// The key of the generic shell the project needs ([isValidShellKey]: the
+  /// `-t<key>` of that shell's version name, from its template, recipe,
+  /// native plugins and manifest additions); null when unknown (a manifest
+  /// stored before it existed). A shell with another key has other native
+  /// plugins and must not run the project.
+  final String? shellKey;
+
   /// The `kernel_blob.bin`.
   final FileDigest kernel;
 
@@ -399,6 +413,7 @@ class SessionManifest {
         'projectId': projectId,
         'projectName': projectName,
         'engineRev': engineRev,
+        if (shellKey != null) 'shellKey': shellKey,
         'kernel': kernel.toJson(),
         'assets': <Object?>[for (final asset in assets) asset.toJson()],
       };
@@ -410,6 +425,7 @@ class SessionManifest {
       other.projectId == projectId &&
       other.projectName == projectName &&
       other.engineRev == engineRev &&
+      other.shellKey == shellKey &&
       other.kernel == kernel &&
       _listEquals(other.assets, assets);
 
@@ -419,6 +435,7 @@ class SessionManifest {
         projectId,
         projectName,
         engineRev,
+        shellKey,
         kernel,
         Object.hashAll(assets),
       );
@@ -744,6 +761,11 @@ bool isSafeProjectId(String id) =>
     _projectId.hasMatch(id) && id.replaceAll('.', '').isNotEmpty;
 
 final RegExp _attemptId = RegExp(r'^[A-Za-z0-9_-]{16,64}$');
+
+final RegExp _shellKey = RegExp(r'^[0-9a-f]{8}$');
+
+/// Whether [key] is a generic shell key: exactly 8 lower-case hex characters.
+bool isValidShellKey(String key) => _shellKey.hasMatch(key);
 
 /// Whether [id] is a pairing attempt id: 16..64 letters, digits, `_` and `-`.
 bool isValidAttemptId(String id) => _attemptId.hasMatch(id);

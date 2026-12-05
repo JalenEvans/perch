@@ -14,7 +14,10 @@ import 'support/fake_host.dart';
 /// - value classes with `==`/`hashCode`:
 ///   `LauncherServer({required String host, required int port, required String
 ///   name})`, `RecentProject({required id, required name, required server,
-///   required int lastUsed})`, `PairResult({required bool ok, String? error})`,
+///   required int lastUsed, bool compatible = true, String? reason})`
+///   (`compatible` is false only when the map says `false`: a missing or
+///   mistyped one is true, as is a recent from an older host; `reason` is
+///   the String the host sent, else null), `PairResult({required bool ok, String? error})`,
 ///   `LauncherState({bool paired = false, LauncherServer? server, List<
 ///   RecentProject> recents = const [], String shellVersion = '', String
 ///   engineRev = '', String? lastError, String? link})` with `factory
@@ -210,6 +213,76 @@ void main() {
         isNot(const PairResult(ok: false, error: 'y')),
       );
       expect(const PairResult(ok: true), const PairResult(ok: true));
+    });
+
+    test('a recent that needs another shell, and its reason', () {
+      final state = LauncherState.fromMap(<String, Object?>{
+        'recents': <Object?>[
+          recent('a',
+              compatible: false, reason: 'Run flutter run -d perch once'),
+          recent('b'),
+        ],
+      });
+      expect(state.recents[0].compatible, isFalse);
+      expect(state.recents[0].reason, 'Run flutter run -d perch once');
+      expect(state.recents[1].compatible, isTrue);
+      expect(state.recents[1].reason, isNull);
+      expect(
+        state.recents[0],
+        const RecentProject(
+          id: 'a',
+          name: 'hello_app',
+          server: 'dev-laptop',
+          lastUsed: 0,
+          compatible: false,
+          reason: 'Run flutter run -d perch once',
+        ),
+      );
+    });
+
+    test('a recent without compatible (an older host) is compatible', () {
+      final map = recent('a')..remove('compatible');
+      map.remove('reason');
+      final r = LauncherState.fromMap(<String, Object?>{
+        'recents': <Object?>[map],
+      }).recents.single;
+      expect(r.compatible, isTrue);
+      expect(r.reason, isNull);
+    });
+
+    test('a mistyped compatible is true and a mistyped reason is null', () {
+      final r = LauncherState.fromMap(<String, Object?>{
+        'recents': <Object?>[
+          <String, Object?>{...recent('a'), 'compatible': 'no', 'reason': 7},
+        ],
+      }).recents.single;
+      expect(r.compatible, isTrue);
+      expect(r.reason, isNull);
+    });
+
+    test('compatible and reason are part of the equality', () {
+      const a = RecentProject(id: 'a', name: 'A', server: 's', lastUsed: 1);
+      expect(
+        a,
+        isNot(const RecentProject(
+            id: 'a', name: 'A', server: 's', lastUsed: 1, compatible: false)),
+      );
+      expect(
+        const RecentProject(
+            id: 'a',
+            name: 'A',
+            server: 's',
+            lastUsed: 1,
+            compatible: false,
+            reason: 'x'),
+        isNot(const RecentProject(
+            id: 'a',
+            name: 'A',
+            server: 's',
+            lastUsed: 1,
+            compatible: false,
+            reason: 'y')),
+      );
     });
 
     test('fromMap of anything that is not a map is the default state', () {

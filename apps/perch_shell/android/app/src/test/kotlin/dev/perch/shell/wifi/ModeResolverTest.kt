@@ -15,6 +15,9 @@ import org.junit.rules.TemporaryFolder
  * Pinned API (package dev.perch.shell.wifi, pure JVM):
  * - `sealed class Mode`: `object Adb`, `data class Wifi(val projectId: String)`
  *   and `object Launcher`, all nested in `Mode`;
+ * - `fun shellKeyOf(shellVersionName: String): String?`: the 8 hex characters after
+ *   `-t` of a perch shell version name (the same names `engineRevOf` accepts),
+ *   else null;
  * - `fun engineRevOf(shellVersionName: String): String?`: the 12 hex
  *   characters of a perch shell version name `<flutter>-perch-<engine12>-t<8
  *   hex>` (`3.50.0-perch-371f77202a73-t65d7b7ea` gives `371f77202a73`), null
@@ -32,7 +35,11 @@ import org.junit.rules.TemporaryFolder
  * - the Wi-Fi candidate is valid when `ProjectStore(root).current()` is a
  *   project whose manifest's `engineRev` equals `engineRevOf(shellVersionName)`
  *   (a project built for another engine would crash the VM; a shell whose
- *   version name has no engine can't run any); its time is the `current`
+ *   version name has no engine can't run any) AND whose manifest's `shellKey`
+ *   equals `shellKeyOf(shellVersionName)` (a project cached for another generic
+ *   shell expects other native plugin versions and crashes with
+ *   ClassNotFoundException; a null, unknown key is refused too, as
+ *   `isShellCompatible` says); its time is the `current`
  *   pointer file's `lastModified` (`ProjectStore.currentFile()`), which a sync
  *   rewrites;
  * - both valid: the strictly newer time wins; a tie goes to Wi-Fi (a sync is
@@ -71,11 +78,12 @@ class ModeResolverTest {
         time: Long = 1_000_000,
         pointer: String? = id,
         kernel: Boolean = true,
+        shellKey: String? = "65d7b7ea",
     ) {
         val dir = File(root, "projects/$id").also { it.mkdirs() }
         if (kernel) File(dir, "kernel_blob.bin").writeText("wifi kernel")
         val manifest = SessionManifest(
-            rev = 1, projectId = id, projectName = "app", engineRev = engine,
+            rev = 1, projectId = id, projectName = "app", engineRev = engine, shellKey = shellKey,
             kernel = FileDigest(sha256Hex("wifi kernel"), 11), assets = emptyList(),
         )
         File(dir, "manifest.json").writeText(manifest.toJson().toString())
@@ -90,6 +98,26 @@ class ModeResolverTest {
     private fun listing(): List<String> =
         root.walkTopDown().map { "${it.relativeTo(root).path}:${if (it.isFile) it.readBytes().size else -1}:${it.lastModified()}" }
             .sorted().toList()
+
+    // -- shellKeyOf --------------------------------------------------------
+
+    @Test
+    fun theShellKeyOfAShellVersionName() {
+        assertEquals("65d7b7ea", shellKeyOf("3.50.0-perch-371f77202a73-t65d7b7ea"))
+        assertEquals("0a1b2c3d", shellKeyOf("3.10.6-perch-cdbeda788a29-t0a1b2c3d"))
+        assertEquals("65d7b7ea", shellKeyOf("3.38.1+hotfix.2-perch-371f77202a73-t65d7b7ea"))
+    }
+
+    @Test
+    fun noShellKeyInOtherVersionNames() {
+        for (name in listOf(
+            "", "1.0", "3.50.0", "3.50.0-perch-371f77202a73", "3.50.0-perch-371f77202a73-t65d7b7e",
+            "3.50.0-perch-371f77202a73-t65d7b7ea0", "3.50.0-perch-371f77202a73-t65D7B7EA",
+            "3.50.0-perch-371f77202a7-t65d7b7ea",
+        )) {
+            assertNull("\"$name\"", shellKeyOf(name))
+        }
+    }
 
     // -- engineRevOf -------------------------------------------------------
 
@@ -188,6 +216,54 @@ class ModeResolverTest {
     fun aShellWithoutAnEngineCannotRunAWifiProject() {
         syncWifi()
         assertEquals(Mode.Launcher, resolve(version = "1.0"))
+    }
+
+    @Test
+    fun aProjectForAnotherShellKeyIsTheLauncher() {
+        syncWifi(shellKey = "deadbeef")
+        assertEquals(Mode.Launcher, resolve())
+    }
+
+    @Test
+    fun aProjectWithNoShellKeyIsTheLauncher() {
+        syncWifi(shellKey = null)
+        assertEquals(Mode.Launcher, resolve())
+    }
+
+    @Test
+    fun aMatchingShellKeyBootsWhateverTheEngineOfTheVersionName() {
+        syncWifi(engine = "cdbeda788a29", shellKey = "0a1b2c3d")
+        assertEquals(Mode.Wifi("3f9a1c2b"), resolve("3.10.6-perch-cdbeda788a29-t0a1b2c3d"))
+    }
+
+    @Test
+    fun theSameProjectBootsAgainOnceTheShellMatches() {
+        syncWifi(shellKey = "deadbeef")
+        assertEquals(Mode.Launcher, resolve())
+        assertEquals(Mode.Wifi("3f9a1c2b"), resolve("3.50.0-perch-371f77202a73-tdeadbeef"))
+    }
+
+    @Test
+    fun aMismatchedProjectFallsBackToAValidAdbKernelWhateverTheTimes() {
+        pushAdb(time = 1_000_000)
+        syncWifi(shellKey = "deadbeef", time = 9_000_000)
+        assertEquals(Mode.Adb, resolve())
+    }
+
+    @Test
+    fun aMismatchedProjectChangesNothingOnDisk() {
+        syncWifi(shellKey = "deadbeef")
+        val before = listing()
+        resolve()
+        assertEquals(before, listing())
+    }
+
+    @Test
+    fun theAdbPathDoesNotLookAtAnyShellKey() {
+        pushAdb()
+        assertEquals(Mode.Adb, resolve())
+        syncWifi(shellKey = null, time = 1)
+        assertEquals(Mode.Adb, resolve())
     }
 
     @Test

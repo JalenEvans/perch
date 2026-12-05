@@ -6,6 +6,7 @@ import java.net.SocketTimeoutException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -55,6 +56,13 @@ import org.junit.Test
  *   invalid body; an `IOException` (also a timeout) propagates.
  * - `Backoff(initialMs = 1000, maxMs = 15000)`: `nextDelayMs()` gives
  *   initial, then doubles up to the cap and stays there; `reset()` starts over.
+ * - `launcherStateMap(paired, server, recents, shellVersion, lastError, link,
+ *   projectShellKeys = emptyMap())`: `projectShellKeys` maps a project id to the
+ *   `shellKey` of its stored manifest (null or no entry: unknown). Every recents
+ *   entry has the keys `id, name, server, lastUsed, compatible, reason`:
+ *   `compatible` is `isShellCompatible(key, shellVersion)` and `reason` is
+ *   `incompatibleShellMessage(key, shellVersion)` (a String, null when
+ *   compatible);
  * - `launcherStateMap(paired, server, recents, shellVersion, lastError, link)`
  *   is the map of the channel contract in apps/perch_shell/test/support/
  *   fake_host.dart (standard-codec types only), with `engineRev` read from the
@@ -740,14 +748,55 @@ class LauncherClientTest {
             Recent("b2", "Beta", "other", 5L),
             Recent("a1", "Alpha", "dev-laptop", 1_700_000_000_000L),
         )
-        val map = launcherStateMap(true, null, recents, shell, null, null)
+        val map = launcherStateMap(
+            true, null, recents, shell, null, null,
+            mapOf("b2" to "65d7b7ea", "a1" to "65d7b7ea"),
+        )
         assertEquals(
             listOf(
-                mapOf("id" to "b2", "name" to "Beta", "server" to "other", "lastUsed" to 5L),
-                mapOf("id" to "a1", "name" to "Alpha", "server" to "dev-laptop", "lastUsed" to 1_700_000_000_000L),
+                mapOf(
+                    "id" to "b2", "name" to "Beta", "server" to "other", "lastUsed" to 5L,
+                    "compatible" to true, "reason" to null,
+                ),
+                mapOf(
+                    "id" to "a1", "name" to "Alpha", "server" to "dev-laptop",
+                    "lastUsed" to 1_700_000_000_000L, "compatible" to true, "reason" to null,
+                ),
             ),
             map["recents"],
         )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun recentEntries(keys: Map<String, String?>, vararg ids: String): List<Map<String, Any?>> =
+        launcherStateMap(
+            true, null, ids.map { Recent(it, it, "s", 1L) }, shell, null, null, keys,
+        )["recents"] as List<Map<String, Any?>>
+
+    @Test
+    fun aProjectOfAnotherShellIsNotCompatible() {
+        val entry = recentEntries(mapOf("p" to "deadbeef"), "p").single()
+        assertEquals(false, entry["compatible"])
+        assertEquals(incompatibleShellMessage("deadbeef", shell), entry["reason"])
+        assertTrue((entry["reason"] as String).contains("flutter run -d perch"))
+    }
+
+    @Test
+    fun aProjectWithNoKnownKeyIsNotCompatible() {
+        for (keys in listOf(emptyMap<String, String?>(), mapOf<String, String?>("p" to null))) {
+            val entry = recentEntries(keys, "p").single()
+            assertEquals(false, entry["compatible"])
+            assertEquals(incompatibleShellMessage(null, shell), entry["reason"])
+            assertTrue((entry["reason"] as String).contains("Rebuild this project from your laptop"))
+        }
+    }
+
+    @Test
+    fun eachRecentIsJudgedByItsOwnKey() {
+        val entries = recentEntries(mapOf("good" to "65d7b7ea", "bad" to "deadbeef"), "good", "bad")
+        assertEquals(listOf(true, false), entries.map { it["compatible"] })
+        assertNull(entries[0]["reason"])
+        assertNotNull(entries[1]["reason"])
     }
 
     @Test
