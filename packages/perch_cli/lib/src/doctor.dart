@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'adb_parse.dart';
+import 'build_hooks.dart';
 import 'common.dart';
 import 'host_env.dart';
 import 'jdk.dart';
@@ -219,6 +220,10 @@ Future<int> runDoctor({
       adb: adb,
     ),
     // Only for those who use the Wi-Fi launcher (a serve.json exists).
+    // Flutter 3.38..3.49 cannot run build hooks on a custom device.
+    if (_buildHooks(flutter, projectDir, readFile, fileExists)
+        case final hooks?)
+      hooks,
     if (await _wifi(environment, os, timeout) case final wifi?) wifi,
   ];
 
@@ -237,6 +242,35 @@ Future<int> runDoctor({
     if (c.status == CheckStatus.fail) failed = true;
   }
   return failed ? exitProblem : exitOk;
+}
+
+/// A WARN when the project's Flutter (the version the [flutter] check
+/// reports) breaks build hooks and the project has packages with them; null
+/// (no line) otherwise. Never a FAIL.
+DoctorCheck? _buildHooks(
+  DoctorCheck flutter,
+  String projectDir,
+  FileReader readFile,
+  bool Function(String path) fileExists,
+) {
+  if (flutter.status != CheckStatus.pass) return null;
+  // The check's detail is `<frameworkVersion>[ (<channel>)]`.
+  final version = flutter.detail.split(' ').first;
+  if (!flutterBreaksBuildHooks(version)) return null;
+  final config = readFile('$projectDir/.dart_tool/package_config.json');
+  if (config == null) return null;
+  final packages = packagesWithBuildHooks(
+    packageConfigJson: config,
+    projectDir: projectDir,
+    fileExists: fileExists,
+  );
+  if (packages.isEmpty) return null;
+  return DoctorCheck(
+    'Build hooks',
+    CheckStatus.warn,
+    buildHooksSummary(packages),
+    buildHooksHint,
+  );
 }
 
 /// The Wi-Fi launcher: null (no line at all) without a usable

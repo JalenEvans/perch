@@ -5,7 +5,10 @@ import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
 
 import 'android.dart';
+import 'build_hooks.dart';
 import 'common.dart';
+import 'host_env.dart';
+import 'sdk.dart' show FileReader, SdkDetectionException, readFlutterSdk;
 import 'shell_choice.dart' show ShellPreference;
 import 'shell_options.dart';
 
@@ -182,6 +185,66 @@ Registers Perch as a Flutter custom device: `perch` (over adb), or with
 Options:
 ${parser.usage}''';
 
+/// The build-hooks summary for the project in [projectDir], when its Flutter
+/// SDK (`FLUTTER_ROOT`, else the first `flutter` on `PATH`, found without
+/// running anything) breaks build hooks and the project has packages with
+/// them; null otherwise (also when no SDK or package config is found).
+String? _buildHooksNote(
+  Map<String, String> environment,
+  String os,
+  String projectDir,
+  FileReader readFile,
+  bool Function(String path) fileExists,
+) {
+  final root = _flutterRootWithoutRunning(environment, os, fileExists);
+  if (root == null) return null;
+  final String version;
+  try {
+    version = readFlutterSdk(root, read: readFile).version;
+  } on SdkDetectionException {
+    return null;
+  }
+  if (!flutterBreaksBuildHooks(version)) return null;
+  final config = readFile('$projectDir/.dart_tool/package_config.json');
+  if (config == null) return null;
+  final packages = packagesWithBuildHooks(
+    packageConfigJson: config,
+    projectDir: projectDir,
+    fileExists: fileExists,
+  );
+  return packages.isEmpty ? null : buildHooksSummary(packages);
+}
+
+/// `FLUTTER_ROOT`, else the SDK of the first `flutter` executable on `PATH`
+/// (following a symbolic link); null when there is none.
+String? _flutterRootWithoutRunning(
+  Map<String, String> environment,
+  String os,
+  bool Function(String path) fileExists,
+) {
+  final fromEnv = envValue(environment, 'FLUTTER_ROOT', operatingSystem: os);
+  if (fromEnv != null) return fromEnv;
+  final path = envValue(environment, 'PATH', operatingSystem: os);
+  if (path == null) return null;
+  final windows = os == 'windows';
+  for (final dir in path.split(windows ? ';' : ':')) {
+    if (dir.isEmpty) continue;
+    final executable = '$dir/${windows ? 'flutter.bat' : 'flutter'}';
+    if (!fileExists(executable)) continue;
+    var real = executable;
+    try {
+      if (FileSystemEntity.isLinkSync(real)) {
+        real = File(real).resolveSymbolicLinksSync();
+      }
+    } on FileSystemException {
+      // Keep the path as found.
+    }
+    final bin = File(real).parent.path;
+    return File(bin).parent.path;
+  }
+  return null;
+}
+
 /// Runs `perch setup` with already-parsed [results].
 ///
 /// Throws [UsageException] for bad usage before running anything.
@@ -193,6 +256,10 @@ Future<int> runSetup(
   required StringSink err,
   required String resolvedExecutable,
   required String os,
+  required Map<String, String> environment,
+  required String projectDir,
+  required FileReader readFile,
+  required bool Function(String path) fileExists,
 }) async {
   if (results.rest.isNotEmpty) {
     throw UsageException(
@@ -274,5 +341,10 @@ Future<int> runSetup(
     'Added the "$id" custom device. Run `flutter devices` to see it'
     '${wifi ? ' (with `perch serve` running and a phone paired)' : ''}.',
   );
+  // A heads-up, never a failure: Flutter 3.38..3.49 can't run build hooks
+  // on a custom device.
+  final note =
+      _buildHooksNote(environment, os, projectDir, readFile, fileExists);
+  if (note != null) err.writeln('Note: Build hooks: $note');
   return exitOk;
 }

@@ -39,6 +39,12 @@ export 'src/android_ids.dart'
     show resolveApplicationId, resolveLauncherActivity;
 export 'src/doctor.dart'
     show CheckStatus, DoctorCheck, checkAdbDevices, customDevicesConfigPath;
+export 'src/build_hooks.dart'
+    show
+        buildHooksHint,
+        buildHooksSummary,
+        flutterBreaksBuildHooks,
+        packagesWithBuildHooks;
 export 'src/common.dart' show ProcessRunner, ProcessStarter;
 export 'src/jdk.dart'
     show
@@ -100,7 +106,9 @@ export 'src/embed.dart' show decodeShellTemplate, generateShellTemplateSource;
 export 'src/patch.dart'
     show
         PatchException,
+        builtInKotlinDisabled,
         capGradleJvmArgs,
+        patchApplyKotlinToLibraries,
         patchApplicationId,
         patchLauncherIntent,
         patchManifestLabel,
@@ -401,6 +409,10 @@ Future<int> run(
           err: err,
           resolvedExecutable: resolvedExecutable ?? Platform.resolvedExecutable,
           os: operatingSystem,
+          environment: env,
+          projectDir: host.projectDir,
+          readFile: reader,
+          fileExists: exists,
         );
       default: // doctor
         if (command.rest.isNotEmpty) {

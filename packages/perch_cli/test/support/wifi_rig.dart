@@ -7,7 +7,14 @@ import 'package:test/test.dart';
 
 import 'serve_rig.dart';
 import 'shell_rig.dart'
-    show buildKey8, makeSdkRoot, noDirectories, noFiles, sdk3500, shellTemplate;
+    show
+        TestSdk,
+        buildKey8,
+        makeSdkRoot,
+        noDirectories,
+        noFiles,
+        sdk3500,
+        shellTemplate;
 
 /// Harness for `perch wifi ...`: a real [PerchServer] on loopback (through
 /// [ServeRig]) that writes `<home>/.perch/serve.json`, a fake Flutter SDK
@@ -27,10 +34,11 @@ import 'shell_rig.dart'
 /// The server's `lastSeen` and the CLI's freshness both use the injected
 /// `clock` ([FakeClock] of the rig).
 class WifiRig {
-  WifiRig._(this.serve, this.tmp);
+  WifiRig._(this.serve, this.tmp, this.sdk);
 
   static Future<WifiRig> start({
     Duration longPollTimeout = const Duration(milliseconds: 400),
+    TestSdk sdk = sdk3500,
   }) async {
     final tmp = Directory.systemTemp.createTempSync('perch_wifi_');
     addTearDown(() => tmp.deleteSync(recursive: true));
@@ -41,13 +49,16 @@ class WifiRig {
       stateFile: '$home/.perch/serve.json',
       serverName: 'dev-laptop',
     );
-    final rig = WifiRig._(serve, tmp);
+    final rig = WifiRig._(serve, tmp, sdk);
     rig._writeProject();
     return rig;
   }
 
   final ServeRig serve;
   final Directory tmp;
+
+  /// The fake Flutter SDK of the project (3.50.0 unless a test says so).
+  final TestSdk sdk;
   final StringBuffer out = StringBuffer();
   final StringBuffer err = StringBuffer();
 
@@ -55,10 +66,10 @@ class WifiRig {
   String get statePath => '$home/.perch/serve.json';
   String get projectDir => '${tmp.path}/work/hello_proj';
   String get bundle => '${tmp.path}/work/bundle';
-  late final String sdkRoot = makeSdkRoot(tmp, sdk3500);
+  late final String sdkRoot = makeSdkRoot(tmp, sdk);
 
   /// The engine revision of the project's SDK.
-  String get engine => sdk3500.rev12;
+  String get engine => sdk.rev12;
 
   /// The id `perch` gives the project (the same one the adb flow uses).
   String get projectIdOfProject => projectId(projectDir);
@@ -109,7 +120,7 @@ class WifiRig {
   /// The version name of the shell perch builds for the project (the engine of
   /// the fake SDK, the key of `shellTemplate`): what a phone with the right
   /// shell reports.
-  String get matchingShell => '3.50.0-perch-${sdk3500.rev12}-t$buildKey8';
+  String get matchingShell => '${sdk.version}-perch-${sdk.rev12}-t$buildKey8';
 
   /// Pairs a phone; by default one with the matching shell.
   Future<String> pair({String model = 'SM-S936U', String? shellVersionName}) =>

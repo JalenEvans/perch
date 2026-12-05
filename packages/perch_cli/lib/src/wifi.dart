@@ -5,6 +5,7 @@ import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
 import 'package:yaml/yaml.dart';
 
+import 'android.dart' show kNativeAssetsDir, kNativeAssetsManifest;
 import 'common.dart';
 import 'paths.dart';
 import 'plugins.dart' show projectId;
@@ -14,12 +15,16 @@ import 'serve/serve.dart';
 import 'shell_build.dart' show ShellHost, planGenericShell, resolveFlutterSdk;
 import 'shell_version.dart';
 
-/// The files of a built bundle that are not published: the kernel goes as
-/// the kernel, and the shell has its own snapshots.
+/// The top-level entries of a built bundle that are not published: the
+/// kernel goes as the kernel, the shell has its own snapshots, and the native
+/// assets Flutter builds for the Linux custom device must not shadow the
+/// APK's own (flutter/flutter#187980).
 const Set<String> _notAssets = <String>{
   'kernel_blob.bin',
   'vm_snapshot_data',
   'isolate_snapshot_data',
+  kNativeAssetsManifest,
+  kNativeAssetsDir,
 };
 
 /// How often `wifi run` looks at the phones while it waits.
@@ -268,7 +273,12 @@ Future<void> _stageAssets(Directory bundle, Directory staging) async {
         .substring(root.length)
         .replaceAll(r'\', '/')
         .replaceFirst(RegExp('^/+'), '');
-    if (_notAssets.contains(relative)) continue;
+    // By the top-level name: `native_assets/...` goes as a whole.
+    final top = relative.split('/').first;
+    if (_notAssets.contains(relative) ||
+        (top == kNativeAssetsDir && relative.contains('/'))) {
+      continue;
+    }
     final target = File('${staging.path}/$relative');
     await target.parent.create(recursive: true);
     await entity.copy(target.path);

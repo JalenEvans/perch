@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:perch_cli/src/protocol/protocol.dart';
+import 'package:perch_cli/src/serve/sha256.dart';
 import 'package:test/test.dart';
 
 import 'support/serve_rig.dart';
@@ -349,6 +351,63 @@ void main() {
         <String>['AssetManifest.bin', 'fonts/a.ttf', 'images/logo.png'],
       );
       expect(manifest.assets.first.sha256, sha256Of['hello']);
+    });
+
+    test('the Linux-built native assets are not published', () async {
+      final rig = await WifiRig.start();
+      final token = await rig.pair();
+      rig.writeBundle(assets: const <String, String>{
+        'AssetManifest.bin': 'hello',
+        'fonts/a.ttf': 'foo',
+        'NativeAssetsManifest.json': '{"native-assets":{}}',
+        'native_assets/linux/x64/libjni.so': 'elf',
+        'native_assets/linux/x64/deep/other.so': 'elf2',
+      });
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
+          reason: rig.errText);
+      final manifest = await rig.serve.manifest(token);
+      expect(manifest.assets.map((a) => a.path).toList(),
+          <String>['AssetManifest.bin', 'fonts/a.ttf']);
+      for (final text in <String>['{"native-assets":{}}', 'elf', 'elf2']) {
+        final response = await rig.serve.send(
+          'GET',
+          rig.serve.main('/v1/files/${sha256Hex(utf8.encode(text))}'),
+          headers: rig.serve.bearer(token),
+        );
+        expect(response.status, 404, reason: text);
+      }
+    });
+
+    test('only the top level: nested look-alikes are the project\'s own files',
+        () async {
+      final rig = await WifiRig.start();
+      final token = await rig.pair();
+      rig.writeBundle(assets: const <String, String>{
+        'assets/NativeAssetsManifest.json': 'mine',
+        'assets/native_assets/x.txt': 'mine too',
+        'native_assets.txt': 'not a dir',
+        'NativeAssetsManifest.json.bak': 'bak',
+      });
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0);
+      expect(
+          (await rig.serve.manifest(token)).assets.map((a) => a.path).toList(),
+          <String>[
+            'NativeAssetsManifest.json.bak',
+            'assets/NativeAssetsManifest.json',
+            'assets/native_assets/x.txt',
+            'native_assets.txt',
+          ]);
+    });
+
+    test('a bundle of only native assets publishes no assets', () async {
+      final rig = await WifiRig.start();
+      final token = await rig.pair();
+      rig.writeBundle(assets: const <String, String>{
+        'NativeAssetsManifest.json': '{}',
+        'native_assets/linux/x64/libjni.so': 'elf',
+      });
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0);
+      expect((await rig.serve.manifest(token)).assets, isEmpty);
     });
 
     test('the files are served', () async {

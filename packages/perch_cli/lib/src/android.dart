@@ -648,17 +648,28 @@ _Target? _projectTarget(
   return _Target.project(package, '$package/$activity');
 }
 
-/// Bundle entries that are not assets: the kernel (pushed separately) and
-/// the two snapshots (the shell's own must match its engine).
+/// Bundle entries that are not assets: the kernel (pushed separately), the
+/// two snapshots (the shell's own must match its engine), and the native
+/// assets Flutter 3.38+ builds for the Linux custom device (the APK's own
+/// `NativeAssetsManifest.json` must win; flutter/flutter#187980).
 const Set<String> _notAssets = <String>{
   _kernelBlob,
   'vm_snapshot_data',
   'isolate_snapshot_data',
+  kNativeAssetsManifest,
+  kNativeAssetsDir,
 };
 
+/// The native assets manifest Flutter writes into the bundle.
+const String kNativeAssetsManifest = 'NativeAssetsManifest.json';
+
+/// The directory of native libraries Flutter writes into the bundle.
+const String kNativeAssetsDir = 'native_assets';
+
 /// The top-level names in the `flutter_assets` [bundleDir] to push as
-/// assets: everything except the kernel and the two snapshots (top level
-/// only), sorted by code unit so the push order is deterministic.
+/// assets: everything except the kernel, the two snapshots and the native
+/// assets (top level only), sorted by code unit so the push order is
+/// deterministic.
 List<String> assetEntriesToPush(String bundleDir) {
   final names = <String>[];
   for (final entity in Directory(bundleDir).listSync(followLinks: false)) {

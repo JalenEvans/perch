@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:perch_cli/perch_cli.dart';
 import 'package:test/test.dart';
 
-import 'support/shell_rig.dart' show makeSdkRoot, sdk3106, sdk3500;
+import 'support/shell_rig.dart' show TestSdk, makeSdkRoot, sdk3106, sdk3500;
 
 /// `perch doctor` runs seven checks and prints one line per check, after the
 /// `Host OS:` line:
@@ -108,6 +108,12 @@ Future<Report> doctor({
 
   /// Leave `resolveLinks` out, so `run` uses its real default.
   bool useRealLinks = false,
+
+  /// The project's Flutter SDK (the fake root and `flutter --version`).
+  TestSdk sdk = sdk3500,
+
+  /// Files written into the project directory first (relative path -> text).
+  Map<String, String> projectFiles = const <String, String>{},
 }) async {
   final calls = <List<String>>[];
   final out = StringBuffer();
@@ -124,11 +130,18 @@ Future<Report> doctor({
         'gradle-$projectWrapper-all.zip\n',
       );
   }
-  final root = flutterRoot ?? makeSdkRoot(tmp, sdk3500);
+  projectFiles.forEach((path, text) {
+    File('${project.path}/$path')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(text);
+  });
+  final root = flutterRoot ?? makeSdkRoot(tmp, sdk);
 
   ProcessResult? defaults(String executable, List<String> a) {
     final joined = '${executable == adb ? 'adb' : executable} ${a.join(' ')}';
-    if (joined == 'flutter --version --machine') return ok(okJson);
+    if (joined == 'flutter --version --machine') {
+      return ok('{"frameworkVersion":"${sdk.version}","channel":"stable"}');
+    }
     if (joined == 'adb version') return ok(fixture('adb/version.txt'));
     if (joined == 'adb devices -l') return ok(fixture('adb/devices_l.txt'));
     if (joined == 'flutter custom-devices list') {
