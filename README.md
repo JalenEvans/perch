@@ -173,15 +173,23 @@ tool limitation). Read the error above it and press `q`.
 
 ### Over Wi-Fi
 
-After one adb install (`flutter run -d perch`), you can go cable-free: run
-`perch serve` on the laptop (it prints a QR code, a URL and a 6-character code),
-open Perch on the phone and scan the QR code (or type the code), register the
-device with `perch setup --wifi`, then `flutter run -d perch-wifi`. The build
-syncs over Wi-Fi, the shell restarts into it, and hot reload and hot restart
-work. The launcher lists recent projects and has settings; shake the phone for a
-dev menu (Back to Perch, Restart project, Disconnect). The VM service URL is
-reachable on the LAN while a session runs, so use trusted networks. Steps and
-troubleshooting are in the
+After one adb install (`flutter run -d perch`), you can go cable-free: register
+the device with `perch setup --wifi`, run `perch serve` on the laptop (it prints
+a QR code, a URL and a 6-character code), and scan the QR code with the phone's
+camera. Perch restarts into the launcher and pairs. Then `flutter run -d
+perch-wifi`: the build syncs over Wi-Fi, the shell restarts into it, and hot
+reload and hot restart work. The launcher lists recent projects and has
+settings. Once a project runs over Wi-Fi, shake the phone for a dev menu (Back to
+Perch, Restart project, Disconnect). A project tied to a different shell shows
+"Needs a different shell": run `flutter run -d perch` once from it.
+
+**Security:** Wi-Fi mode uses cleartext HTTP on your network. The pairing code,
+session token, your app's compiled code and the VM service URL (with its auth
+code) are unencrypted, and the phone doesn't verify the laptop, so someone on
+the same network could read the session or impersonate `perch serve` and push
+code to the phone. Use trusted networks only, never public Wi-Fi. Run
+`perch serve --forget-devices` to revoke all paired phones. Server
+authentication is planned. Details, steps and troubleshooting are in the
 [getting started guide](docs/getting-started.md#develop-over-wi-fi).
 
 ### Physical devices

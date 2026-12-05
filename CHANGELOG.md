@@ -44,7 +44,8 @@ Initial release.
 - iOS isn't supported yet.
 - Plugins that need Play Store services, v1 embedding, deferred components and
   pub workspaces aren't supported.
-- Wi-Fi mode needs a trusted network: the VM service URL is reachable on the LAN
-  while a session runs.
+- Wi-Fi mode uses cleartext HTTP and the phone doesn't verify the laptop (server
+  authentication is planned): use trusted networks only, and
+  `perch serve --forget-devices` revokes paired phones.
 - Device runs are verified on macOS; Linux and Windows are covered by tests and
   CI builds.

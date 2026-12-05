@@ -120,28 +120,71 @@ Override with `perch setup --shell generic|project|auto` and
 After one adb install, you can work without a cable. Verified on a Galaxy with
 Android 17.
 
+Read [Wi-Fi security](#wi-fi-security) first: Wi-Fi mode is for trusted networks
+only.
+
 1. Install the shell once over adb (USB or wireless adb): run `perch prepare`,
-   then `flutter run -d perch` in your project.
-2. On the laptop, start the server and leave it running:
-
-   ```sh
-   perch serve [--host <ip>] [--port <n>]
-   ```
-
-   It prints a QR code, a URL and a 6-character code.
-3. On the phone, open Perch and connect: scan the QR code with the phone's
-   camera (it opens Perch), or type the code in the launcher.
-4. Register the Wi-Fi device (once):
+   then `flutter run -d perch` in your project. Afterwards, opening Perch on the
+   phone boots that adb project, not the launcher.
+2. Register the Wi-Fi device (once):
 
    ```sh
    perch setup --wifi
    ```
 
+3. On the laptop, start the server and leave it running:
+
+   ```sh
+   perch serve [--host <ip>] [--port <n>] [--forget-devices]
+   ```
+
+   It prints a QR code, a URL and a 6-character code.
+4. Scan the QR code with the phone's camera. Perch restarts into the launcher and
+   pairs. (If the launcher is already open, you can type the code instead.)
 5. In your project, run `flutter run -d perch-wifi`. The build syncs over Wi-Fi,
    the shell restarts into it, and hot reload (`r`) and hot restart (`R`) work.
 
-The launcher lists your recent projects and has settings. Shake the phone for the
-dev menu (Back to Perch, Restart project, Disconnect).
+The launcher lists your recent projects (a project tied to a different shell
+shows "Needs a different shell"; see Troubleshooting) and has settings. Once a
+project runs over Wi-Fi, shake the phone for the dev menu (Back to Perch, Restart
+project, Disconnect). "Back to Perch" returns to the launcher; the menu isn't
+there before a Wi-Fi project is running.
+
+### Wi-Fi security
+
+Be clear about what this mode is: **cleartext HTTP on your local network.** The
+pairing code, the session token, the manifest, your app's compiled code and the
+Dart VM service URL (with its auth code) all travel unencrypted. The phone does
+not verify the laptop's identity. So someone on the same network could:
+
+- read your session, and
+- impersonate `perch serve` and push code to the phone, which runs with the
+  permissions Perch already has.
+
+Also, whenever a Wi-Fi project runs, the phone's VM service listens on its Wi-Fi
+address (protected by its auth code).
+
+What to do:
+
+- Use trusted networks only: a home or office network you control. Never public
+  or shared Wi-Fi.
+- If a paired phone is lost, run `perch serve --forget-devices` to revoke every
+  paired phone (they must pair again).
+- On Windows, the files perch keeps rely on your user profile's default
+  permissions (on macOS and Linux they are owner-only).
+
+Server authentication is planned.
+
+### Firewall and network
+
+`perch serve` binds the LAN address it finds at start (port 8787 by default). On
+a new IP or network, restart `perch serve` to get a new QR code. If a firewall
+blocks the phone:
+
+- macOS: accept "incoming connections" when prompted.
+- Windows: allow Windows Defender on the Private network.
+- Linux: `sudo ufw allow 8787/tcp`, or
+  `sudo firewall-cmd --add-port=8787/tcp` (add `--permanent` to keep it).
 
 ## Troubleshooting
 
@@ -149,17 +192,16 @@ dev menu (Back to Perch, Restart project, Disconnect).
 
 - **Keep the phone unlocked with Perch in front.** Android blocks the network of
   a locked or backgrounded app.
-- **Firewall prompt on the first `perch serve`.** Allow it: on macOS accept
-  incoming connections, on Windows allow Windows Defender on the Private network.
+- **Phone can't reach the laptop.** See [Firewall and network](#firewall-and-network).
 - **Client isolation.** Some Wi-Fi networks (guest or public) stop devices from
   seeing each other; use another network or a hotspot.
-- **"No paired phone has a Perch shell for this project's Flutter engine."** The
-  installed shell must match the project's engine and native plugins. Run
-  `perch prepare` and `flutter run -d perch` once over adb, then open Perch again.
+- **"Needs a different shell" badge, or "No paired phone has a Perch shell for
+  this project's Flutter engine."** A project is tied to the generic shell built
+  for its engine and native plugins. Run `perch prepare` and
+  `flutter run -d perch` once over adb from that project, then open Perch again.
 - **Several network adapters.** If the QR code carries the wrong address, pass
   the right one: `perch serve --host <ip>`.
-- **Security.** While a session runs, the Dart VM service URL is reachable on the
-  LAN. Use trusted networks only.
+- **Security.** See [Wi-Fi security](#wi-fi-security): trusted networks only.
 
 **General**
 
