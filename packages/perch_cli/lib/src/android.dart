@@ -821,8 +821,9 @@ Future<String?> _ensureMatchingShell(
     // replaced by uninstalling it, which erases its data. The uninstall
     // fails harmlessly when nothing is installed, so its result is ignored.
     host.out.writeln(
-      'The Perch shell on the phone was signed by another machine, so its '
-      'data (pairing, cached projects) is reset: reinstalling it.',
+      'The Perch shell on the phone was signed with a different key (another '
+      'machine or an older Android build setup), so its data (pairing, cached '
+      'projects) is reset: reinstalling it.',
     );
     try {
       await host.runner(
