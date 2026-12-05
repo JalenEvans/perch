@@ -62,6 +62,12 @@ import org.junit.rules.TemporaryFolder
  * [maxBytes] is fine; a body shorter than promised stays the plain IOException
  * it was. Other statuses are not limited. No request ever carries an `Origin`
  * header (the server refuses browser requests by it).
+ *
+ * The body of a response whose status is not 200 (`get`, `postJson`, `download`:
+ * the error paths, which are read into memory) is at most 65536 bytes: one
+ * byte more, whatever the framing (`Content-Length` refused up front, a chunked
+ * or close-delimited body cut off), fails with `ResponseTooLargeException`. 200
+ * bodies of `get` and `postJson` are not capped; 1xx/204/304 have none.
  */
 class PerchHttpTest {
     @get:Rule
@@ -454,6 +460,65 @@ class PerchHttpTest {
             // good
         }
         assertEquals(0, dir.list()!!.size)
+    }
+
+    // -- error bodies are capped at 64 KiB ---------------------------------
+
+    private val cap = 65_536
+
+    private fun assertTooBigBody(block: () -> Unit) {
+        try {
+            block()
+            fail("expected a ResponseTooLargeException")
+        } catch (e: ResponseTooLargeException) {
+            assertTrue(e is IOException)
+        }
+    }
+
+    @Test
+    fun anErrorBodyOfExactlyTheCapIsKept() {
+        for (status in listOf(400, 403, 404, 500)) {
+            val s = server { Reply.Plain(status, ByteArray(cap) { 1 }, reason = "x") }
+            val r = client(s).get("/e")
+            assertEquals(status, r.status)
+            assertEquals(cap, r.body.size)
+        }
+    }
+
+    @Test
+    fun anErrorBodyOneByteOverFailsWhateverTheCall() {
+        val s = server { Reply.Plain(500, ByteArray(cap + 1) { 1 }, reason = "Boom") }
+        assertTooBigBody { client(s).get("/e") }
+        assertTooBigBody { client(s).postJson("/e", "{}") }
+        assertTooBigBody { client(s).download("/e", File(tmp.root, "e.bin")) }
+        assertFalse(File(tmp.root, "e.bin").exists())
+    }
+
+    @Test
+    fun aHugeContentLengthIsRefusedBeforeReading() {
+        val raw = "HTTP/1.1 500 Boom\r\nContent-Length: 50000000\r\nConnection: close\r\n\r\nx"
+        val s = server { Reply.Raw(bytes(raw)) }
+        assertTooBigBody { client(s).get("/e") }
+    }
+
+    @Test
+    fun aChunkedErrorBodyIsCutOff() {
+        val s = server { Reply.Chunked(403, List(100) { ByteArray(1_000) { 2 } }) }
+        assertTooBigBody { client(s).get("/e") }
+        assertTooBigBody { client(s).postJson("/e", "{}") }
+    }
+
+    @Test
+    fun aCloseDelimitedErrorBodyIsCutOff() {
+        val s = server { Reply.UntilClose(500, ByteArray(cap * 3) { 3 }) }
+        assertTooBigBody { client(s).get("/e") }
+    }
+
+    @Test
+    fun aLargeSuccessfulBodyIsNotCapped() {
+        val s = server { Reply.Plain(200, ByteArray(cap * 4) { 4 }) }
+        assertEquals(cap * 4, client(s).get("/ok").body.size)
+        assertEquals(cap * 4, client(s).postJson("/ok", "{}").body.size)
     }
 
     // -- download: maxBytes ------------------------------------------------

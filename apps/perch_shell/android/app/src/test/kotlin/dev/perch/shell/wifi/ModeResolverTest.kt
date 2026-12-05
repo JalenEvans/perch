@@ -15,6 +15,14 @@ import org.junit.rules.TemporaryFolder
  * Pinned API (package dev.perch.shell.wifi, pure JVM):
  * - `sealed class Mode`: `object Adb`, `data class Wifi(val projectId: String)`
  *   and `object Launcher`, all nested in `Mode`;
+ * - `fun resolveStartMode(resolved: Mode, launchLink: String?, launcherRequested:
+ *   Boolean): Mode` (MainActivity's last word on what to boot, from what
+ *   [ModeResolver] said, the link the app was STARTED with and the launcher
+ *   request): `Mode.Launcher` when the launcher was requested, or when
+ *   [launchLink] is a link `parseLink` accepts (a `perch://connect` or a landing
+ *   URL, white space around it allowed) whatever [resolved] is (adb or Wi-Fi
+ *   included: the user scanned a code to pair); otherwise [resolved] itself.
+ *   A null, blank or invalid link changes nothing;
  * - `fun shellKeyOf(shellVersionName: String): String?`: the 8 hex characters after
  *   `-t` of a perch shell version name (the same names `engineRevOf` accepts),
  *   else null;
@@ -98,6 +106,68 @@ class ModeResolverTest {
     private fun listing(): List<String> =
         root.walkTopDown().map { "${it.relativeTo(root).path}:${if (it.isFile) it.readBytes().size else -1}:${it.lastModified()}" }
             .sorted().toList()
+
+    // -- resolveStartMode --------------------------------------------------
+
+    private val connect = "perch://connect?host=192.168.1.50&port=8787&code=K7MQ3X"
+    private val landing = "http://192.168.1.50:8787/c/K7MQ3X"
+    private val everyMode = listOf(Mode.Adb, Mode.Wifi("3f9a1c2b"), Mode.Launcher)
+
+    @Test
+    fun aConnectLinkThatStartsTheAppShowsTheLauncher() {
+        for (mode in everyMode) {
+            assertEquals("$mode", Mode.Launcher, resolveStartMode(mode, connect, false))
+        }
+    }
+
+    @Test
+    fun aLandingUrlDoesToo() {
+        for (mode in everyMode) {
+            assertEquals("$mode", Mode.Launcher, resolveStartMode(mode, landing, false))
+        }
+    }
+
+    @Test
+    fun whiteSpaceAroundTheLinkIsFine() {
+        assertEquals(Mode.Launcher, resolveStartMode(Mode.Adb, "  $connect\n", false))
+    }
+
+    @Test
+    fun aLowerCaseCodeIsAValidLink() {
+        val lower = "perch://connect?host=h.local&port=1&code=k7mq3x"
+        assertEquals(Mode.Launcher, resolveStartMode(Mode.Wifi("p"), lower, false))
+    }
+
+    @Test
+    fun noLinkOrAnInvalidOneKeepsTheResolvedMode() {
+        for (mode in everyMode) {
+            for (link in listOf(
+                null, "", "   ", "perch://connect", "perch://connect?host=h&port=1",
+                "perch://connect?host=h&port=99999&code=K7MQ3X",
+                "perch://connect?host=h&port=1&code=SHORT", "perch://other?x=1",
+                "https://example.com/c/K7MQ3X", "http://h:1/c/K7MQ3X/extra", "nonsense",
+                "http://h/c/K7MQ3X",
+            )) {
+                assertEquals("$mode $link", mode, resolveStartMode(mode, link, false))
+            }
+        }
+    }
+
+    @Test
+    fun theLauncherRequestStillWins() {
+        for (mode in everyMode) {
+            for (link in listOf(null, connect, "nonsense")) {
+                assertEquals("$mode $link", Mode.Launcher, resolveStartMode(mode, link, true))
+            }
+        }
+    }
+
+    @Test
+    fun withNeitherTheResolvedModeIsKept() {
+        assertEquals(Mode.Adb, resolveStartMode(Mode.Adb, null, false))
+        assertEquals(Mode.Wifi("x"), resolveStartMode(Mode.Wifi("x"), null, false))
+        assertEquals(Mode.Launcher, resolveStartMode(Mode.Launcher, null, false))
+    }
 
     // -- shellKeyOf --------------------------------------------------------
 

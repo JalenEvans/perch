@@ -46,6 +46,47 @@ fun incompatibleShellMessage(manifestShellKey: String?, shellVersionName: String
         "that project (over adb) to install its shell."
 }
 
+/**
+ * Null when a project built for Flutter engine [manifestEngineRev] can run in
+ * the installed shell [shellVersionName] (the same engine); else what to tell
+ * the user. An unknown (null) project engine is never compatible.
+ */
+fun incompatibleEngineMessage(manifestEngineRev: String?, shellVersionName: String): String? {
+    if (manifestEngineRev == null) {
+        return "Perch does not know which Flutter engine this project was built for. " +
+            "Rebuild this project from your laptop (flutter run -d perch-wifi)."
+    }
+    val engine = engineRevOf(shellVersionName)
+    if (manifestEngineRev == engine) return null
+    return "This project needs Flutter engine $manifestEngineRev; this Perch is for " +
+        "${engine ?: "an unknown engine"}."
+}
+
+/**
+ * What the launcher says about a stored project, null when it can run here:
+ * the engine first (another engine needs another Flutter, so a shell rebuild
+ * cannot help), then the generic shell's key.
+ */
+fun incompatibleProjectMessage(
+    manifestEngineRev: String?,
+    manifestShellKey: String?,
+    shellVersionName: String,
+): String? =
+    incompatibleEngineMessage(manifestEngineRev, shellVersionName)
+        ?: incompatibleShellMessage(manifestShellKey, shellVersionName)
+
+/**
+ * What MainActivity boots, from what [ModeResolver] said ([resolved]): the
+ * launcher when it was requested, or when the app was started by a valid
+ * connect or landing link ([launchLink]: the user scanned a code to pair,
+ * which the launcher does); else [resolved].
+ */
+fun resolveStartMode(resolved: Mode, launchLink: String?, launcherRequested: Boolean): Mode {
+    if (launcherRequested) return Mode.Launcher
+    if (launchLink != null && parseLink(launchLink) != null) return Mode.Launcher
+    return resolved
+}
+
 /** Whether [manifestShellKey] can boot in [shellVersionName]. */
 fun isShellCompatible(manifestShellKey: String?, shellVersionName: String): Boolean =
     incompatibleShellMessage(manifestShellKey, shellVersionName) == null

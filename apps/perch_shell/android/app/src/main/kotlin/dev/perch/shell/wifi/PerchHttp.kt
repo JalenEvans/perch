@@ -19,12 +19,15 @@ class ResponseTooLargeException(message: String) : IOException(message) {
 }
 
 /** Passes writes to [out] until more than [maxBytes] in all would be written. */
-private class LimitedOutputStream(private val out: OutputStream, private val maxBytes: Long) :
-    OutputStream() {
+private class LimitedOutputStream(
+    private val out: OutputStream,
+    private val maxBytes: Long,
+    private val tooLarge: () -> ResponseTooLargeException = { ResponseTooLargeException(maxBytes) },
+) : OutputStream() {
     private var written = 0L
 
     private fun reserve(n: Int) {
-        if (written + n > maxBytes) throw ResponseTooLargeException(maxBytes)
+        if (written + n > maxBytes) throw tooLarge()
         written += n
     }
 
@@ -79,7 +82,7 @@ class PerchHttp(
     /**
      * `GET [path]`, a 200's body streamed into [target] (parent directories
      * created) and an empty body returned. Any other status leaves [target]
-     * alone and returns its (small) body. A failure half-way leaves [target]
+     * alone and returns its body (at most 64 KiB). A failure half-way leaves [target]
      * as it was and no temporary file.
      */
     fun download(path: String, target: File, maxBytes: Long? = null): HttpResponse =
@@ -160,11 +163,27 @@ class PerchHttp(
         }
     }
 
+    /**
+     * The body in memory. Only a 200's is unlimited: an error body (any other
+     * status) is at most [MAX_ERROR_BODY] bytes, so a hostile or broken server
+     * cannot fill the phone's memory with one.
+     */
     private fun readBody(input: InputStream, status: Int, headers: Map<String, String>): ByteArray {
-        val out = ByteArrayOutputStream()
-        copyBody(input, status, headers, out)
-        return out.toByteArray()
+        val bytes = ByteArrayOutputStream()
+        if (status == 200) {
+            copyBody(input, status, headers, bytes)
+        } else {
+            val promised = headers["content-length"]?.trim()?.toLongOrNull()
+            if (promised != null && promised > MAX_ERROR_BODY) throw errorBodyTooLarge()
+            val limited = LimitedOutputStream(bytes, MAX_ERROR_BODY) { errorBodyTooLarge() }
+            copyBody(input, status, headers, limited)
+        }
+        return bytes.toByteArray()
     }
+
+    private fun errorBodyTooLarge() = ResponseTooLargeException(
+        "The server's error answer is larger than $MAX_ERROR_BODY bytes",
+    )
 
     /** Copies the body, framed by the status and headers, to [out]. */
     private fun copyBody(input: InputStream, status: Int, headers: Map<String, String>, out: OutputStream) {
@@ -236,5 +255,8 @@ class PerchHttp(
 
     private companion object {
         val statusPattern = Regex("^HTTP/1\\.[01] ([0-9]{3})(?: .*)?$")
+
+        /** The most bytes of a non-200 body read into memory (64 KiB). */
+        const val MAX_ERROR_BODY = 64L * 1024
     }
 }

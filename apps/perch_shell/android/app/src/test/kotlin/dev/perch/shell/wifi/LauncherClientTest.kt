@@ -57,12 +57,13 @@ import org.junit.Test
  * - `Backoff(initialMs = 1000, maxMs = 15000)`: `nextDelayMs()` gives
  *   initial, then doubles up to the cap and stays there; `reset()` starts over.
  * - `launcherStateMap(paired, server, recents, shellVersion, lastError, link,
- *   projectShellKeys = emptyMap())`: `projectShellKeys` maps a project id to the
- *   `shellKey` of its stored manifest (null or no entry: unknown). Every recents
+ *   projectShellKeys = emptyMap(), projectEngineRevs = emptyMap())`:
+ *   `projectShellKeys` maps a project id to the `shellKey` and `projectEngineRevs`
+ *   to the `engineRev` of its stored manifest (null or no entry: unknown). Every recents
  *   entry has the keys `id, name, server, lastUsed, compatible, reason`:
- *   `compatible` is `isShellCompatible(key, shellVersion)` and `reason` is
- *   `incompatibleShellMessage(key, shellVersion)` (a String, null when
- *   compatible);
+ *   `compatible` is true only when the project's engine is the shell's AND its
+ *   key is, and `reason` is `incompatibleProjectMessage(engine, key,
+ *   shellVersion)` (a String, null when compatible);
  * - `launcherStateMap(paired, server, recents, shellVersion, lastError, link)`
  *   is the map of the channel contract in apps/perch_shell/test/support/
  *   fake_host.dart (standard-codec types only), with `engineRev` read from the
@@ -751,6 +752,7 @@ class LauncherClientTest {
         val map = launcherStateMap(
             true, null, recents, shell, null, null,
             mapOf("b2" to "65d7b7ea", "a1" to "65d7b7ea"),
+            mapOf("b2" to "371f77202a73", "a1" to "371f77202a73"),
         )
         assertEquals(
             listOf(
@@ -768,10 +770,41 @@ class LauncherClientTest {
     }
 
     @Suppress("UNCHECKED_CAST")
-    private fun recentEntries(keys: Map<String, String?>, vararg ids: String): List<Map<String, Any?>> =
+    private fun recentEntries(
+        keys: Map<String, String?>,
+        vararg ids: String,
+        engines: Map<String, String?> = ids.associateWith { "371f77202a73" },
+    ): List<Map<String, Any?>> =
         launcherStateMap(
-            true, null, ids.map { Recent(it, it, "s", 1L) }, shell, null, null, keys,
+            true, null, ids.map { Recent(it, it, "s", 1L) }, shell, null, null, keys, engines,
         )["recents"] as List<Map<String, Any?>>
+
+    @Test
+    fun aProjectOfAnotherEngineButTheSameShellKeyIsNotCompatible() {
+        val entry = recentEntries(mapOf("p" to "65d7b7ea"), "p", engines = mapOf("p" to "aaaaaaaaaaaa")).single()
+        assertEquals(false, entry["compatible"])
+        assertEquals(incompatibleEngineMessage("aaaaaaaaaaaa", shell), entry["reason"])
+        assertTrue((entry["reason"] as String).contains("aaaaaaaaaaaa"))
+        assertTrue((entry["reason"] as String).contains("371f77202a73"))
+    }
+
+    @Test
+    fun aProjectWithNoKnownEngineIsNotCompatible() {
+        for (engines in listOf(emptyMap<String, String?>(), mapOf<String, String?>("p" to null))) {
+            val entry = recentEntries(mapOf("p" to "65d7b7ea"), "p", engines = engines).single()
+            assertEquals(false, entry["compatible"])
+            assertTrue((entry["reason"] as String).contains("Flutter engine"))
+        }
+    }
+
+    @Test
+    fun theEngineIsJudgedPerProject() {
+        val entries = recentEntries(
+            mapOf("good" to "65d7b7ea", "bad" to "65d7b7ea"), "good", "bad",
+            engines = mapOf("good" to "371f77202a73", "bad" to "bbbbbbbbbbbb"),
+        )
+        assertEquals(listOf(true, false), entries.map { it["compatible"] })
+    }
 
     @Test
     fun aProjectOfAnotherShellIsNotCompatible() {

@@ -1,8 +1,8 @@
 package dev.perch.shell.wifi
 
 /**
- * When the shell may keep the screen on: only while a session is live (paired
- * and in contact with `perch serve` within [windowMs]), so a paired phone that
+ * When the shell may keep the screen on: only while in contact with `perch
+ * serve` (paired, and a successful exchange within [windowMs]), so a paired phone that
  * left the laptop's network, or a laptop that went away, does not stay lit all
  * night. Pure JVM; [now] is epoch milliseconds. Thread-safe.
  */

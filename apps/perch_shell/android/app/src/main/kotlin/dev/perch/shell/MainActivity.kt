@@ -8,6 +8,7 @@ import dev.perch.shell.wifi.LaunchFlags
 import dev.perch.shell.wifi.Mode
 import dev.perch.shell.wifi.ModeResolver
 import dev.perch.shell.wifi.ProjectStore
+import dev.perch.shell.wifi.resolveStartMode
 import dev.perch.shell.wifi.vmServiceEngineArgs
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -26,7 +27,13 @@ class MainActivity : FlutterActivity() {
         val root = File(filesDir, "perch")
         val shellVersion = versionName(this) ?: ""
         val flags = LaunchFlags(root)
-        var mode = resolveMode(root, shellVersion, flags)
+        // Read before booting: a perch://connect (or landing) link that
+        // started the app means the user scanned a code to pair, which the
+        // launcher does, even when adb or a Wi-Fi project would boot.
+        val link = WifiController.linkOf(intent) ?: flags.takePendingLink()
+        val launcherRequested = flags.takeLauncherRequest()
+        val resolved = if (launcherRequested) Mode.Launcher else resolveMode(root, shellVersion)
+        var mode = resolveStartMode(resolved, link, launcherRequested)
         Log.i(TAG, "Mode: $mode")
 
         when (val m = mode) {
@@ -51,14 +58,12 @@ class MainActivity : FlutterActivity() {
             Mode.Launcher -> KernelSwap.apply(this, intent, null)
         }
 
-        val link = WifiController.linkOf(intent) ?: flags.takePendingLink()
         wifi = WifiController(this, mode, shellVersion, root, link)
         super.onCreate(savedInstanceState)
     }
 
-    /** The mode, unless a one-shot launcher request (the dev menu) says otherwise. */
-    private fun resolveMode(root: File, shellVersion: String, flags: LaunchFlags): Mode {
-        if (flags.takeLauncherRequest()) return Mode.Launcher
+    /** What [ModeResolver] says to boot (the launcher when it cannot tell). */
+    private fun resolveMode(root: File, shellVersion: String): Mode {
         // A shell without a version name can't vouch for any kernel.
         if (shellVersion.isEmpty()) return Mode.Launcher
         return try {

@@ -33,7 +33,7 @@ import dev.perch.shell.wifi.SessionStore
 import dev.perch.shell.wifi.ShakeDetector
 import dev.perch.shell.wifi.SyncEngine
 import dev.perch.shell.wifi.engineRevOf
-import dev.perch.shell.wifi.incompatibleShellMessage
+import dev.perch.shell.wifi.incompatibleProjectMessage
 import dev.perch.shell.wifi.isSafeProjectId
 import dev.perch.shell.wifi.lastVmServiceUri
 import dev.perch.shell.wifi.launcherStateMap
@@ -252,6 +252,7 @@ class WifiController(
 
     private fun state(): Map<String, Any?> {
         val recents = store.recents()
+        val manifests = recents.associate { it.id to store.manifest(it.id) }
         return launcherStateMap(
             paired = sessions.session() != null,
             server = sessions.lastServer(),
@@ -259,8 +260,10 @@ class WifiController(
             shellVersion = shellVersion,
             lastError = lastError,
             link = launchLink,
-            // Each recent is judged by the shell key of its stored manifest.
-            projectShellKeys = recents.associate { it.id to store.manifest(it.id)?.shellKey },
+            // Each recent is judged by the engine and shell key of its stored
+            // manifest, as openProject judges it.
+            projectShellKeys = manifests.mapValues { it.value?.shellKey },
+            projectEngineRevs = manifests.mapValues { it.value?.engineRev },
         )
     }
 
@@ -303,17 +306,10 @@ class WifiController(
     private fun openProject(id: String): Any? {
         val manifest = store.manifest(id)
             ?: throw LauncherError("unavailable", "This project is no longer on this phone.")
-        val engine = engineRevOf(shellVersion)
-        if (manifest.engineRev != engine) {
-            throw LauncherError(
-                "unavailable",
-                "This project needs Flutter engine ${manifest.engineRev}; this Perch is " +
-                    "for ${engine ?: "an unknown engine"}.",
-            )
-        }
-        // Built for another generic shell (other native plugins), or unknown:
-        // it would crash with ClassNotFoundException.
-        incompatibleShellMessage(manifest.shellKey, shellVersion)?.let {
+        // Another engine, or another generic shell (other native plugins):
+        // it would not run (ClassNotFoundException). The same judgement as
+        // the launcher's badge (launcherStateMap).
+        incompatibleProjectMessage(manifest.engineRev, manifest.shellKey, shellVersion)?.let {
             throw LauncherError("unavailable", it)
         }
         if (!store.kernelFile(id).isFile) {
@@ -370,13 +366,14 @@ class WifiController(
 
     fun onDestroy() {
         generation++
+        main.removeCallbacks(recheckScreen)
         calls.shutdown()
         stopTrackingNetwork()
         detach()
     }
 
-    // The screen stays on only while the session is live: paired and in
-    // contact with perch serve within the policy's window.
+    // The screen stays on only while in contact with perch serve: paired, and
+    // a successful exchange within the policy's window.
     private val awake = ScreenAwakePolicy(System::currentTimeMillis)
     private val recheckScreen = Runnable { refreshScreen() }
 
