@@ -30,7 +30,17 @@ class MainActivity : FlutterActivity() {
         // Read before booting: a perch://connect (or landing) link that
         // started the app means the user scanned a code to pair, which the
         // launcher does, even when adb or a Wi-Fi project would boot.
-        val link = WifiController.linkOf(intent) ?: flags.takePendingLink()
+        // The pending link is always consumed, so a stale one (from a warm
+        // scan's interrupted restart) never outlives this start.
+        val pending = flags.takePendingLink()
+        // A re-creation from recents/history (or after a process death)
+        // replays the old intent: its link was already used.
+        val fromHistory = savedInstanceState != null ||
+            (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        val intentLink = if (fromHistory) null else WifiController.linkOf(intent)
+        // Used once: a later re-creation must not read it again.
+        if (intentLink != null) setIntent(Intent(intent).setData(null))
+        val link = intentLink ?: pending
         val launcherRequested = flags.takeLauncherRequest()
         val resolved = if (launcherRequested) Mode.Launcher else resolveMode(root, shellVersion)
         var mode = resolveStartMode(resolved, link, launcherRequested)
