@@ -89,6 +89,7 @@ class LockedPackage {
     this.gitRef,
     this.gitResolvedRef,
     this.gitPath,
+    this.sdk,
   });
 
   /// The package name.
@@ -96,6 +97,10 @@ class LockedPackage {
 
   /// `hosted`, `path`, `sdk` or the VCS source name.
   final String source;
+
+  /// SDK: the SDK it ships with (its string `description`, e.g. `flutter`);
+  /// null for other sources or an SDK entry without a usable name.
+  final String? sdk;
 
   /// The locked version.
   final String version;
@@ -166,6 +171,9 @@ List<LockedPackage> parsePubspecLock(String text) {
         gitRef: source == _vcs ? str(desc['ref']) : null,
         gitResolvedRef: source == _vcs ? str(desc['resolved-ref']) : null,
         gitPath: source == _vcs ? str(desc['path']) : null,
+        sdk: source == 'sdk' && description is String && description.isNotEmpty
+            ? description
+            : null,
       ),
     );
   });
@@ -189,13 +197,18 @@ class PinnedPlugin {
     this.gitRef,
     this.gitPath,
     this.path,
+    this.sdk,
   });
 
   /// The plugin's package name.
   final String name;
 
-  /// `hosted`, `path` or the VCS source name.
+  /// `hosted`, `path`, `sdk` or the VCS source name.
   final String source;
+
+  /// SDK: the SDK it ships with (only `flutter` is pinned); null for other
+  /// sources.
+  final String? sdk;
 
   /// The resolved version.
   final String version;
@@ -298,6 +311,28 @@ List<PinnedPlugin> pinPlugins(
           ),
         );
         break;
+      case 'sdk':
+        // Ships with Flutter (e.g. integration_test): the shell is built by
+        // the same Flutter, so `sdk: flutter` is the same code.
+        final sdk = locked.sdk;
+        if (sdk != 'flutter') {
+          throw PluginPinException(
+            plugin.name,
+            sdk == null
+                ? 'SDK package without an SDK name in pubspec.lock'
+                : 'SDK package of the "$sdk" SDK; only Flutter SDK packages '
+                    'can be pinned',
+          );
+        }
+        pinned.add(
+          PinnedPlugin(
+            name: locked.name,
+            source: 'sdk',
+            version: locked.version,
+            sdk: sdk,
+          ),
+        );
+        break;
       default:
         throw PluginPinException(
           plugin.name,
@@ -315,6 +350,8 @@ List<PinnedPlugin> pinPlugins(
 /// with `\n`:
 /// - hosted: `name@version|hosted|<sha256>`
 /// - VCS: `name@version|<source>|<resolved ref>`
+/// - SDK: `name@version|sdk|<sdk name>` (the Flutter revision is already part
+///   of the shell key)
 /// - path: `name@version|path|<absolute path>|<hash of <path>/android>`,
 ///   where the android hash is `shellTemplateHash` of the files under
 ///   `<path>/android` (a missing dir hashes like an empty one; Gradle's
@@ -339,6 +376,8 @@ String _fingerprintLine(PinnedPlugin p) {
         readFileTree('$path/android', exclude: _isPluginBuildOutput),
       );
       return '$head|path|$path|$android';
+    case 'sdk':
+      return '$head|sdk|${p.sdk ?? ''}';
     default:
       return '$head|${p.source}|${p.gitRef ?? ''}';
   }
