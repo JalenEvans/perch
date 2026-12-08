@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+### Fixes
+
+- `perch prepare` and the Wi-Fi shell no longer fail on projects that depend on
+  `integration_test` (or another Flutter SDK plugin): `sdk: flutter` plugins are
+  now pinned in the generic shell.
+
 ## 0.1.0
 
 Initial release.

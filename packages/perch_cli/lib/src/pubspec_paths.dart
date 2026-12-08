@@ -158,7 +158,8 @@ YamlNode _lastLeaf(YamlNode node) {
 ///
 /// Hosted plugins on pub.dev pin their exact version; other servers add
 /// `hosted:`; VCS plugins pin `url` and the resolved `ref`; path plugins use
-/// their absolute path. No plugins gives [template] unchanged (minus any
+/// their absolute path; SDK plugins (e.g. `integration_test`) use
+/// `sdk: flutter`. No plugins gives [template] unchanged (minus any
 /// earlier block). Throws [FormatException] if [template] has no block-style
 /// `dependencies` map or already depends on one of the plugins.
 String generateShellPubspec(String template, List<PinnedPlugin> plugins) {
@@ -221,6 +222,11 @@ List<String> _dependencyLines(PinnedPlugin p, String indent) {
       return <String>[
         '$indent${p.name}:',
         '${i1}path: ${q(p.path ?? '')}',
+      ];
+    case 'sdk':
+      return <String>[
+        '$indent${p.name}:',
+        '${i1}sdk: ${p.sdk ?? 'flutter'}',
       ];
     default: // version control
       return <String>[

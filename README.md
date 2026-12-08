@@ -8,7 +8,7 @@ and installs on your Android device or emulator. Your Dart code then goes to it
 over adb (USB or wireless) and runs with JIT, so you get hot reload and hot
 restart without a native rebuild per change. iOS is planned.
 
-> **Status:** 0.1.0, Android only. Hot reload and hot restart work on Android
+> **Status:** 0.1.1, Android only. Hot reload and hot restart work on Android
 > 11+ with Flutter 3.10+, over adb or Wi-Fi; iOS isn't supported yet. See the
 > [changelog](CHANGELOG.md).
 

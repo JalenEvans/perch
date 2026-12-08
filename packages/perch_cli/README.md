@@ -5,7 +5,7 @@ for Flutter. It registers a Flutter custom device so you can run
 `flutter run -d perch` on an Android device or emulator. Perch builds a shell
 app with your project's own Flutter SDK and installs it, then your Dart code goes
 to it over adb (USB or wireless) and runs with JIT, so you get hot reload and hot
-restart without a native rebuild per change. Android only in 0.1.0; iOS is
+restart without a native rebuild per change. Android only for now; iOS is
 planned.
 
 ## Install
