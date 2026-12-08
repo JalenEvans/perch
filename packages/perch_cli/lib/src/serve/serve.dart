@@ -408,6 +408,14 @@ class _Device {
 }
 
 /// A published session: the manifest and the bytes it names, by SHA-256.
+/// A project app the landing page offers next to the generic shell.
+class _OfferedApp {
+  _OfferedApp(this.appId, this.projectName);
+
+  final String appId;
+  final String projectName;
+}
+
 class _Session {
   _Session(this.manifest, this.files);
 
@@ -492,6 +500,10 @@ class PerchServer {
   int _statusSeq = 0;
 
   _Session? _session;
+
+  /// The project app the landing page offers: the latest `POST /control/app`
+  /// or project publish with an app id; a generic publish withdraws it.
+  _OfferedApp? _offeredApp;
   int _rev = 0;
 
   final _Signal _published = _Signal();
@@ -959,8 +971,16 @@ class PerchServer {
     if (_expired) {
       return _error(request, HttpStatus.gone, 'expired');
     }
-    final intent = 'intent://connect?host=$host&port=$port&code=$code'
-        '#Intent;scheme=perch;package=dev.perch.shell;end';
+    String intentFor(String package) =>
+        'intent://connect?host=$host&port=$port&code=$code'
+        '#Intent;scheme=perch;package=$package;end';
+    final intent = intentFor('dev.perch.shell');
+    // The project app perch serve offers (its own pairing), if any.
+    final app = _offeredApp;
+    final appButton = app == null
+        ? ''
+        : '<p><a class="button" href="${intentFor(app.appId)}">'
+            'Open ${_htmlEscape(app.projectName)}</a></p>\n';
     final shown = formatPairingCode(code);
     final page = '''
 <!DOCTYPE html>
@@ -978,7 +998,7 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
 </head>
 <body>
 <h1>Connect to ${_htmlEscape(_config.serverName)}</h1>
-<p><a class="button" href="$intent">Open in Perch</a></p>
+$appButton<p><a class="button" href="$intent">Open in Perch</a></p>
 <p>Or enter this code in Perch:</p>
 <p class="code">$shown</p>
 </body>
@@ -1061,6 +1081,7 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
       '/control/devices': 'GET',
       '/control/status': 'GET',
       '/control/session': 'GET',
+      '/control/app': 'POST',
     };
     final method = routes[path];
     if (method == null) {
@@ -1086,8 +1107,19 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
       case '/control/devices':
         return _devicesRequest(request);
       case '/control/session':
-        // The current revision, at once (0: nothing published yet).
-        return _json(request, HttpStatus.ok, <String, Object?>{'rev': _rev});
+        // The current revision, at once (0: nothing published yet), and
+        // which build a phone needs to run it.
+        final manifest = _session?.manifest;
+        return _json(request, HttpStatus.ok, <String, Object?>{
+          'rev': _rev,
+          if (manifest != null) ...<String, Object?>{
+            'engineRev': manifest.engineRev,
+            'shellKey': manifest.shellKey,
+            'shellKind': manifest.shellKind,
+          },
+        });
+      case '/control/app':
+        return _registerApp(request);
       default:
         return _controlStatus(request);
     }
@@ -1131,6 +1163,29 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
     final shellKey = values['shellKey']!;
     if (!isValidShellKey(shellKey)) {
       return refuse('"shellKey" must be 8 lower-case hex characters.');
+    }
+    // A project shell (`project`) or the generic shell (`generic`, the
+    // default); the flavor and the app id only come with a project shell.
+    final shellKind = body['shellKind'] ?? kGenericShell;
+    if (shellKind != kGenericShell && shellKind != kProjectShell) {
+      return refuse('"shellKind" must be "$kGenericShell" or '
+          '"$kProjectShell".');
+    }
+    final flavor = body['flavor'];
+    if (flavor != null &&
+        (flavor is! String ||
+            !isValidFlavor(flavor) ||
+            shellKind != kProjectShell)) {
+      return refuse('"flavor" must be 1 to 64 characters of A-Z, a-z, 0-9, _ '
+          'and -, with a "$kProjectShell" shellKind.');
+    }
+    final appId = body['appId'];
+    if (appId != null &&
+        (appId is! String ||
+            !isValidAppId(appId) ||
+            shellKind != kProjectShell)) {
+      return refuse('"appId" must be an Android package name, with a '
+          '"$kProjectShell" shellKind.');
     }
     final kernelPath = values['kernelPath']!;
     final assetsDir = values['assetsDir']!;
@@ -1197,18 +1252,51 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
         projectName: values['projectName']!,
         engineRev: values['engineRev']!,
         shellKey: shellKey,
+        shellKind: shellKind as String,
+        flavor: flavor as String?,
+        appId: appId as String?,
         kernel: kernel,
         assets: List<AssetEntry>.unmodifiable(assets),
       ),
       files,
     );
     _rev = rev;
+    // The landing page offers the app of the latest project session; a
+    // generic session withdraws it.
+    _offeredApp =
+        appId == null ? null : _OfferedApp(appId, values['projectName']!);
     _config.log(
       'Published rev $rev: ${values['projectName']} '
       '(kernel ${kernel.size} bytes, ${assets.length} assets)',
     );
     _published.fire();
     return _json(request, HttpStatus.ok, <String, Object?>{'rev': rev});
+  }
+
+  /// `POST /control/app` `{appId, projectName}`: the landing page offers that
+  /// project app (so it can pair before anything is published for it).
+  /// Publishes nothing. In memory only: the next `perch wifi install`
+  /// registers it again.
+  Future<void> _registerApp(HttpRequest request) async {
+    final json = await _readJson(request);
+    if (json == null) return;
+    final body = json.value;
+    if (body is! Map) {
+      return _error(request, HttpStatus.badRequest, 'bad_request',
+          'The body must be a JSON object.');
+    }
+    final appId = body['appId'];
+    if (appId is! String || !isValidAppId(appId)) {
+      return _error(request, HttpStatus.badRequest, 'bad_request',
+          '"appId" must be an Android package name (com.example.app).');
+    }
+    final name = body['projectName'];
+    if (name is! String || name.trim().isEmpty) {
+      return _error(request, HttpStatus.badRequest, 'bad_request',
+          '"projectName" must be a non-empty string.');
+    }
+    _offeredApp = _OfferedApp(appId, name);
+    return _json(request, HttpStatus.ok, <String, Object?>{});
   }
 
   Future<void> _devicesRequest(HttpRequest request) => _json(

@@ -259,25 +259,54 @@ void main() {
       expect(json['runDebug'], <String>['/opt/my tools/perch', 'wifi', 'run']);
     });
 
-    test('adb options are a usage error naming --wifi', () async {
-      for (final extra in <List<String>>[
-        <String>['--serial', 'emu-1'],
-        <String>['--shell', 'project'],
-        <String>['--flavor', 'dev'],
+    test('--serial is a usage error naming --wifi', () async {
+      final r = Recorder();
+      expect(await r.go(<String>['setup', '--wifi', '--serial', 'emu-1']), 64);
+      expect(r.err.toString(), contains('--wifi'));
+      expect(r.calls, isEmpty);
+    });
+
+    test('--shell and --flavor go into the perch-wifi commands', () async {
+      for (final (args, options) in <(List<String>, List<String>)>[
+        (<String>['--shell', 'project'], <String>['--shell', 'project']),
+        (<String>['--shell', 'generic'], <String>['--shell', 'generic']),
+        (<String>['--flavor', 'dev'], <String>['--flavor', 'dev']),
+        (
+          <String>['--shell', 'project', '--flavor', 'dev'],
+          <String>['--shell', 'project', '--flavor', 'dev'],
+        ),
+        (<String>['--shell', 'auto'], <String>[]),
       ]) {
         final r = Recorder();
-        expect(await r.go(<String>['setup', '--wifi', ...extra]), 64,
-            reason: '$extra');
-        expect(r.err.toString(), contains('--wifi'));
-        expect(r.calls, isEmpty);
+        expect(await r.go(<String>['setup', '--wifi', '--print', ...args]), 0,
+            reason: '$args ${r.err}');
+        final json = jsonDecode(r.out.toString()) as Map<String, Object?>;
+        final head = <String>[
+          (json['ping']! as List).first as String,
+          'wifi',
+          ...options,
+        ];
+        expect(json['ping'], <String>[...head, 'ping'], reason: '$args');
+        expect(json['install'], <String>[...head, 'install', r'${localPath}']);
+        expect(json['uninstall'], <String>[...head, 'uninstall']);
+        expect(json['runDebug'], <String>[...head, 'run']);
       }
     });
 
-    test('--shell auto is the default, not an adb option', () async {
-      // Only an explicit adb option is refused; `--shell` takes a value, so it
-      // is refused whatever the value.
+    test('--flavor with --shell generic is a usage error', () async {
       final r = Recorder();
-      expect(await r.go(<String>['setup', '--wifi', '--shell', 'auto']), 64);
+      expect(
+        await r.go(<String>[
+          'setup',
+          '--wifi',
+          '--shell',
+          'generic',
+          '--flavor',
+          'dev',
+        ]),
+        64,
+      );
+      expect(r.calls, isEmpty);
     });
 
     test('arguments are still refused', () async {

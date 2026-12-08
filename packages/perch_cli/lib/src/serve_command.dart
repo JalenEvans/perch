@@ -8,6 +8,7 @@ import 'package:args/command_runner.dart' show UsageException;
 import 'common.dart';
 import 'host_env.dart';
 import 'protocol/protocol.dart';
+import 'quiet_phone.dart';
 import 'serve/serve.dart';
 
 /// Draws a QR code of `data` as text (`renderQr` of `serve/qr.dart`).
@@ -15,6 +16,10 @@ typedef QrRenderer = String Function(String data, {bool ansi});
 
 /// The default device port of `perch serve`.
 const int defaultServePort = 8787;
+
+/// How long a phone running the app may be silent before `perch serve` asks
+/// to bring the app to the front (it polls well within this when in front).
+const Duration _quietAfter = Duration(seconds: 30);
 
 /// Builds the parser for `perch serve`.
 ArgParser buildServeParser() => ArgParser()
@@ -198,6 +203,7 @@ Future<int> runServe(
     var known = server.pairedModels.length;
     var seenLocks = server.pairingLockCount;
     final shown = <int, String>{};
+    final quiet = QuietPhoneWatch(_quietAfter);
     final stop = terminate ?? Completer<void>().future;
     var stopping = false;
     unawaited(stop.then((_) => stopping = true));
@@ -228,6 +234,22 @@ Future<int> runServe(
           shown[i] = line;
           out.writeln(line);
         }
+      }
+      // A phone running the app that went quiet: one line per lapse.
+      final now = clock();
+      for (var i = 0; i < devices.length; i++) {
+        final status = devices[i].status;
+        quiet
+            .check(
+              i,
+              model: devices[i].info.model,
+              running: status != null &&
+                  status.state == DeviceState.running &&
+                  status.vmServiceUri != null,
+              lastSeen: devices[i].lastSeen,
+              now: now,
+            )
+            .forEach(out.writeln);
       }
 
       // Five wrong codes locked pairing: say so once, with when it reopens,

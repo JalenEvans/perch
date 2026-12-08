@@ -362,6 +362,7 @@ class SessionManifest {
     this.shellKey,
     this.shellKind = kGenericShell,
     this.flavor,
+    this.appId,
     required this.kernel,
     required this.assets,
   });
@@ -393,6 +394,15 @@ class SessionManifest {
     if (flavor != null && (flavor is! String || !isValidFlavor(flavor))) {
       f.fail('"flavor" must be 1 to 64 characters of A-Z, a-z, 0-9, _ and -');
     }
+    final appId = f.map['appId'];
+    if (appId != null) {
+      if (appId is! String || !isValidAppId(appId)) {
+        f.fail('"appId" must be an Android package name (com.example.app)');
+      }
+      if (shellKind != kProjectShell) {
+        f.fail('"appId" is only for a "$kProjectShell" shellKind');
+      }
+    }
     final shellKey = f.map['shellKey'];
     if (shellKey != null &&
         (shellKey is! String || !isValidShellKey(shellKey))) {
@@ -406,6 +416,7 @@ class SessionManifest {
       shellKey: shellKey as String?,
       shellKind: shellKind as String,
       flavor: flavor as String?,
+      appId: appId as String?,
       kernel: FileDigest._read(f.object('kernel')),
       assets: List<AssetEntry>.unmodifiable(assets),
     );
@@ -438,6 +449,10 @@ class SessionManifest {
   /// The project shell's product flavor ([isValidFlavor]), or null.
   final String? flavor;
 
+  /// The project shell's applicationId ([isValidAppId]), only for a
+  /// [kProjectShell] manifest; null when unknown.
+  final String? appId;
+
   /// The `kernel_blob.bin`.
   final FileDigest kernel;
 
@@ -454,6 +469,7 @@ class SessionManifest {
         if (shellKey != null) 'shellKey': shellKey,
         if (shellKind != kGenericShell) 'shellKind': shellKind,
         if (flavor != null) 'flavor': flavor,
+        if (appId != null) 'appId': appId,
         'kernel': kernel.toJson(),
         'assets': <Object?>[for (final asset in assets) asset.toJson()],
       };
@@ -468,6 +484,7 @@ class SessionManifest {
       other.shellKey == shellKey &&
       other.shellKind == shellKind &&
       other.flavor == flavor &&
+      other.appId == appId &&
       other.kernel == kernel &&
       _listEquals(other.assets, assets);
 
@@ -480,6 +497,7 @@ class SessionManifest {
         shellKey,
         shellKind,
         flavor,
+        appId,
         kernel,
         Object.hashAll(assets),
       );
@@ -822,6 +840,15 @@ final RegExp _flavor = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 
 /// Whether [flavor] is a manifest flavor: 1..64 of `A-Za-z0-9_-`.
 bool isValidFlavor(String flavor) => _flavor.hasMatch(flavor);
+
+final RegExp _appId =
+    RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$');
+
+/// Whether [appId] is an Android package name: two or more dot-separated
+/// segments, each a letter then letters, digits or `_`; at most 255
+/// characters.
+bool isValidAppId(String appId) =>
+    appId.length <= 255 && _appId.hasMatch(appId);
 
 /// Whether [key] is a generic shell key: exactly 8 lower-case hex characters.
 bool isValidShellKey(String key) => _shellKey.hasMatch(key);

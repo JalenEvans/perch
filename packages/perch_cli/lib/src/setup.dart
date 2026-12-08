@@ -63,9 +63,18 @@ Map<String, Object?> perchCustomDeviceJson({
 /// Optional entries the Flutter tool doesn't need are explicit nulls.
 Map<String, Object?> perchWifiCustomDeviceJson({
   List<String> perchCommand = const <String>['perch'],
+  String? shell,
+  String? flavor,
 }) {
-  List<String> wifi(List<String> args) =>
-      <String>[...perchCommand, 'wifi', ...args];
+  // `--shell generic|project` (auto, the default, is left out) and
+  // `--flavor` go before the subcommand, as with the adb device.
+  List<String> wifi(List<String> args) => <String>[
+        ...perchCommand,
+        'wifi',
+        if (shell != null && shell != 'auto') ...<String>['--shell', shell],
+        if (flavor != null) ...<String>['--flavor', flavor],
+        ...args,
+      ];
 
   return <String, Object?>{
     'id': 'perch-wifi',
@@ -178,6 +187,7 @@ String setupUsage(ArgParser parser) => '''
 Usage: perch setup [--print] [--serial <id>] [--perch-command <cmd>]
                    [--shell generic|project|auto] [--flavor <name>]
        perch setup --wifi [--print] [--perch-command <cmd>]
+                          [--shell generic|project|auto] [--flavor <name>]
 
 Registers Perch as a Flutter custom device: `perch` (over adb), or with
 --wifi `perch-wifi` (over Wi-Fi, through `perch serve`).
@@ -282,17 +292,28 @@ Future<int> runSetup(
   final wifi = results['wifi'] as bool;
   final Map<String, Object?> json;
   if (wifi) {
-    // The adb options mean nothing over Wi-Fi: refuse them, whatever value.
-    for (final option in const <String>['serial', 'shell', 'flavor']) {
-      if (results.wasParsed(option)) {
-        throw UsageException(
-          '--$option is an option of the adb device; it cannot be used with '
-          '--wifi.',
-          setupUsage(parser),
-        );
-      }
+    // The adb serial means nothing over Wi-Fi: refuse it, whatever value.
+    if (results.wasParsed('serial')) {
+      throw UsageException(
+        '--serial is an option of the adb device; it cannot be used with '
+        '--wifi.',
+        setupUsage(parser),
+      );
     }
-    json = perchWifiCustomDeviceJson(perchCommand: perchCommand);
+    final flavor = flavorOption(results, setupUsage(parser));
+    final shell = shellOption(results);
+    if (flavor != null && shell == ShellPreference.generic) {
+      throw UsageException(
+        '--flavor is for the project shell; it cannot be used with '
+        '--shell generic.',
+        setupUsage(parser),
+      );
+    }
+    json = perchWifiCustomDeviceJson(
+      perchCommand: perchCommand,
+      shell: shell == ShellPreference.auto ? null : shell.name,
+      flavor: flavor,
+    );
   } else {
     final flavor = flavorOption(results, setupUsage(parser));
     final shell = shellOption(results);

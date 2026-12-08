@@ -230,6 +230,44 @@ void main() {
       }
     });
 
+    test('appId: the project app, optional, project manifests only', () {
+      final parsed = SessionManifest.fromJson(
+          project()..['appId'] = 'com.example.app.dev');
+      expect(parsed.appId, 'com.example.app.dev');
+      expect(parsed.toJson()['appId'], 'com.example.app.dev');
+      expect(SessionManifest.fromJson(project()).appId, isNull);
+      expect(SessionManifest.fromJson(project()).toJson().containsKey('appId'),
+          isFalse);
+      expect(parsed, isNot(SessionManifest.fromJson(project())));
+    });
+
+    test('an appId that is not an Android package is an error', () {
+      for (final value in <Object?>[
+        '',
+        'app',
+        'com..app',
+        '.com.app',
+        'com.app.',
+        'com.1app',
+        'com.ex-ample',
+        'com.app;end',
+        'com.app com',
+        'com.a${'a' * 260}',
+        7,
+      ]) {
+        expect(
+          () => SessionManifest.fromJson(project()..['appId'] = value),
+          protocolError(contains('appId')),
+          reason: '$value',
+        );
+      }
+      expect(
+        () => SessionManifest.fromJson(
+            copy(golden('session_manifest'))..['appId'] = 'com.example.app'),
+        protocolError(contains('appId')),
+      );
+    });
+
     test('kind and flavor are part of the equality', () {
       final a = SessionManifest.fromJson(project());
       expect(

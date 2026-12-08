@@ -858,6 +858,59 @@ void main() {
     });
   });
 
+  group('a running phone that goes quiet', () {
+    int times(ServeCli cli, String what) =>
+        what.allMatches(cli.outText.toLowerCase()).length;
+    const front = 'bring the app to the front';
+    Future<void> pause() =>
+        Future<void>.delayed(const Duration(milliseconds: 300));
+
+    test('one line per lapse naming it, the attach hint once', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final token = await cli.pair();
+      await cli.status(token, phoneStatus());
+      await pause();
+      expect(times(cli, front), 0);
+
+      cli.clock.advance(const Duration(seconds: 31));
+      await waitFor(() => times(cli, front) == 1);
+      await pause();
+      expect(times(cli, front), 1);
+      expect(times(cli, 'flutter attach'), 1);
+      expect(
+        cli.outText
+            .split('\n')
+            .singleWhere((l) => l.toLowerCase().contains(front)),
+        contains('SM-S936U'),
+      );
+
+      await cli.status(token, phoneStatus());
+      await pause();
+      final recovered = cli.outText;
+      await pause();
+      expect(cli.outText, recovered);
+
+      cli.clock.advance(const Duration(seconds: 31));
+      await waitFor(() => times(cli, front) == 2);
+      await pause();
+      expect(times(cli, 'flutter attach'), 1);
+      await cli.finish();
+    });
+
+    test('a phone that runs nothing is not reported', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final token = await cli.pair();
+      await cli.status(
+          token, phoneStatus(state: DeviceState.launcher, vm: null));
+      cli.clock.advance(const Duration(seconds: 90));
+      await pause();
+      expect(times(cli, front), 0);
+      await cli.finish();
+    });
+  });
+
   group('the code expires: one quiet line', () {
     String rotationLine(ServeCli cli) => cli.outText
         .split('\n')

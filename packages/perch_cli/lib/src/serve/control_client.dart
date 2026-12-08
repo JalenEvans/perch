@@ -37,6 +37,26 @@ class ControlException implements Exception {
   String toString() => 'ControlException: $message';
 }
 
+/// What `GET /control/session` says: the published revision (0: none) and
+/// the build a phone needs for it.
+class ControlSession {
+  /// Creates a description.
+  const ControlSession({
+    required this.rev,
+    this.engineRev,
+    this.shellKey,
+    this.shellKind,
+  });
+
+  /// The published revision; 0 before anything is published.
+  final int rev;
+
+  /// The engine, shell key and kind (`generic`/`project`) of the session.
+  final String? engineRev;
+  final String? shellKey;
+  final String? shellKind;
+}
+
 /// A device as `GET /control/devices` describes it.
 class ControlDevice {
   /// Creates a description.
@@ -107,6 +127,33 @@ class ControlClient {
     final rev = body is Map ? body['rev'] : null;
     if (rev is! int) throw _unexpected();
     return rev;
+  }
+
+  /// `GET /control/session`: the published revision and the build a phone
+  /// needs to run it (null fields before anything is published).
+  Future<ControlSession> session() async {
+    final body = await _request('GET', '/control/session');
+    if (body is! Map || body['rev'] is! int) throw _unexpected();
+    String? text(String name) {
+      final value = body[name];
+      return value is String ? value : null;
+    }
+
+    return ControlSession(
+      rev: body['rev'] as int,
+      engineRev: text('engineRev'),
+      shellKey: text('shellKey'),
+      shellKind: text('shellKind'),
+    );
+  }
+
+  /// `POST /control/app`: the landing page offers the project app [appId]
+  /// (named [projectName]) for pairing. Publishes nothing.
+  Future<void> registerApp(String appId, String projectName) async {
+    await _request('POST', '/control/app', body: <String, Object?>{
+      'appId': appId,
+      'projectName': projectName,
+    });
   }
 
   /// `POST /control/publish`; returns the new revision. Throws
