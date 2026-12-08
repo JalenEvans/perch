@@ -57,7 +57,7 @@ object PerchProjectWifi {
 
     // How long boot waits for Flutter to finish extracting the APK's kernel
     // (the first start after an install copies it).
-    private const val EXTRACTION_MS = 10_000L
+    private const val EXTRACTION_MS = 5_000L
 
     /**
      * Called on the main thread when the user shakes the phone while a Wi-Fi
@@ -145,14 +145,28 @@ object PerchProjectWifi {
      * Waits (up to [EXTRACTION_MS]) until Flutter's ResourceExtractor is done
      * with this install: it writes `res_timestamp-<versionCode>-<lastUpdateTime>`
      * in [dataDir] after extracting (and leaves an existing one alone when
-     * nothing changed). True when it is there.
+     * nothing changed). True when it is there; false at once when
+     * [installedAt] is unknown (<= 0), and after a logged timeout.
      */
     private fun awaitExtraction(dataDir: File, installedAt: Long): Boolean {
+        // Without the install time the file can't be recognised: don't wait.
+        if (installedAt <= 0L) {
+            Log.w(TAG, "The app's install time is unknown; not swapping the kernel")
+            return false
+        }
         val suffix = "-$installedAt"
         fun done() = dataDir.list()?.any { it.startsWith("res_timestamp-") && it.endsWith(suffix) } == true
         val deadline = System.currentTimeMillis() + EXTRACTION_MS
         while (!done()) {
-            if (System.currentTimeMillis() > deadline) return false
+            if (System.currentTimeMillis() > deadline) {
+                // Named, so a renamed file in a future engine is obvious.
+                Log.w(
+                    TAG,
+                    "Flutter's extraction did not finish within $EXTRACTION_MS ms: no " +
+                        "res_timestamp-*-$installedAt in ${dataDir.path}; not swapping the kernel",
+                )
+                return false
+            }
             try {
                 Thread.sleep(10)
             } catch (e: InterruptedException) {
