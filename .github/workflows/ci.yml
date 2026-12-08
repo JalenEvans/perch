@@ -344,13 +344,17 @@ jobs:
         run: |
           set -o pipefail
           for app in kotlin_app java_app; do
+            # kotlin_app compiles Kotlin, so it gets the Wi-Fi loader;
+            # java_app is Java only and gets the adb loader.
             flavor=()
+            loader=adb
             if [ "$app" = kotlin_app ]; then
               flavor=(--flavor dev)
+              loader=wifi
             fi
             (cd "$RUNNER_TEMP/$app" && "$PERCH_BIN" prepare --shell project "${flavor[@]}") | tee "$RUNNER_TEMP/$app.log"
             # `prepare` prints the APK path last.
-            dart run tool/inspect_apk.dart --debug "$(tail -n1 "$RUNNER_TEMP/$app.log")"
+            dart run tool/inspect_apk.dart --debug "$(tail -n1 "$RUNNER_TEMP/$app.log")" --expect-loader "$loader"
           done
 
       - name: A plain release build carries nothing of Perch

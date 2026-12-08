@@ -5,7 +5,7 @@ Two small apps that CI builds with `perch prepare --shell project`:
 | Fixture | What it exercises |
 |---|---|
 | `kotlin_app` | custom Kotlin `MainActivity` (a `MethodChannel`), `dev`/`prod` flavors with a manifest placeholder, a native plugin (`shared_preferences`), and app resources with the same names as unprefixed Perch dev-menu resources |
-| `java_app` | a Java-only app module (`MainActivity.java`, no Kotlin plugin) |
+| `java_app` | a Java-only app module (`MainActivity.java`; the generator removes the Kotlin the template still applies), which gets the adb-only loader |
 
 Only the files that differ from `flutter create` are committed, because one
 Android project can't load on every supported Flutter SDK. Generate an app

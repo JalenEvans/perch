@@ -1,9 +1,12 @@
 // Inspects a built APK for the Perch loader.
 //
 // Usage:
-//   dart run tool/inspect_apk.dart --debug <apk>
+//   dart run tool/inspect_apk.dart --debug <apk> [--expect-loader adb|wifi]
 //       The project shell: every loader class is defined in the dex, and the
-//       manifest declares the loader's provider.
+//       manifest declares the loader's provider. `wifi` requires the Wi-Fi
+//       loader (an app that compiles Kotlin); `adb` requires the Java loader
+//       alone, with no connect activity or Wi-Fi class. Without the option
+//       the manifest decides which of the two is checked.
 //   dart run tool/inspect_apk.dart --release <apk>
 //       A plain release build of the app: nothing of Perch (no dev.perch class
 //       or reference in any dex, nothing "perch" in the manifest or the
@@ -47,9 +50,16 @@ const List<String> _wifiManifestEntries = <String>[
 ];
 
 Future<void> main(List<String> args) async {
-  if (args.length != 2 || (args[0] != '--debug' && args[0] != '--release')) {
-    stderr.writeln(
-        'usage: dart run tool/inspect_apk.dart --debug|--release <apk>');
+  final expect =
+      args.length == 4 && args[0] == '--debug' && args[2] == '--expect-loader'
+          ? args[3]
+          : null;
+  if (!(args.length == 2 && (args[0] == '--debug' || args[0] == '--release')) &&
+      expect != 'adb' &&
+      expect != 'wifi') {
+    stderr.writeln('usage: dart run tool/inspect_apk.dart --release <apk>\n'
+        '       dart run tool/inspect_apk.dart --debug <apk> '
+        '[--expect-loader adb|wifi]');
     exit(64);
   }
   final apk = args[1];
@@ -70,7 +80,24 @@ Future<void> main(List<String> args) async {
     for (final entry in _manifestEntries) {
       if (!manifest.contains(entry)) problems.add('manifest lacks $entry');
     }
-    final wifi = manifest.contains('dev.perch.loader.PerchConnectActivity');
+    final declared = manifest.contains('dev.perch.loader.PerchConnectActivity');
+    final wifi = expect == null ? declared : expect == 'wifi';
+    if (wifi && !declared) {
+      problems.add('manifest lacks dev.perch.loader.PerchConnectActivity');
+    }
+    if (!wifi) {
+      if (declared) problems.add('the manifest declares the connect activity');
+      // Prefixes, so nested classes count too.
+      for (final prefix in const [
+        'dev/perch/loader/PerchConnectActivity',
+        'dev/perch/loader/PerchProjectWifi',
+        'dev/perch/shell/',
+      ]) {
+        if (dump.contains("Class descriptor  : 'L$prefix")) {
+          problems.add('the adb-only loader must not define $prefix*');
+        }
+      }
+    }
     if (wifi) {
       for (final name in _wifiLoaderClasses) {
         if (!dump.contains("Class descriptor  : 'L$name;'")) {

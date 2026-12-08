@@ -47,7 +47,9 @@ Future<void> main(List<String> args) async {
   _copy('${overlay.path}/pubspec.yaml', '${out.path}/pubspec.yaml');
   _copy('${overlay.path}/lib/main.dart', '${out.path}/lib/main.dart');
 
-  if (!java) {
+  if (java) {
+    _stripKotlin('${out.path}/android/app');
+  } else {
     final main = '${out.path}/android/app/src/main';
     _copy('${overlay.path}/android/MainActivity.kt',
         '$main/kotlin/com/example/fixture/$name/MainActivity.kt');
@@ -94,6 +96,44 @@ Future<void> main(List<String> args) async {
 
   await _run(flutter, ['pub', 'get'], workingDirectory: out.path);
   stdout.writeln('Created $name in ${out.path}');
+}
+
+/// Makes the app module genuinely Java-only. Even with
+/// `--android-language java`, the template applies Kotlin there: Flutter 3.10
+/// has `apply plugin: 'kotlin-android'` (Groovy), 3.50 a `kotlin { }` block
+/// (KTS). Fails if anything of Kotlin is left, so a template change is
+/// noticed.
+void _stripKotlin(String appDir) {
+  final kts = File('$appDir/build.gradle.kts');
+  final gradle = kts.existsSync() ? kts : File('$appDir/build.gradle');
+  var text = gradle.readAsStringSync().replaceAll('\r\n', '\n');
+  // `apply plugin: 'kotlin-android'`, or `id("...kotlin...")` in plugins {}.
+  text = text.replaceAll(
+    RegExp(
+      r'''^[ \t]*(?:apply plugin:|id[ (])[ \t]*['"][^'"\n]*kotlin[^'"\n]*['"].*\n''',
+      multiLine: true,
+    ),
+    '',
+  );
+  // Top-level or android-level `kotlin { }` / `kotlinOptions { }`: the block
+  // ends at the closing brace with the opening line's indentation.
+  text = text.replaceAll(
+    RegExp(
+      r'^([ \t]*)(?:kotlin|kotlinOptions)[ \t]*\{[ \t]*\n(?:.*\n)*?\1\}[ \t]*\n',
+      multiLine: true,
+    ),
+    '',
+  );
+  gradle.writeAsStringSync(text);
+
+  final code = text.replaceAll(RegExp(r'//.*'), '');
+  final left = RegExp(r'kotlin', caseSensitive: false).hasMatch(code);
+  final sources = Directory('$appDir/src')
+      .listSync(recursive: true)
+      .any((e) => e is File && e.path.endsWith('.kt'));
+  if (left || sources) {
+    _fail('java_app still has Kotlin in ${gradle.path} or its sources.');
+  }
 }
 
 void _copy(String from, String to) {
