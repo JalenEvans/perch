@@ -21,9 +21,29 @@ const List<String> _loaderClasses = <String>[
   'dev/perch/loader/PerchFlutterFragmentActivity',
 ];
 
+/// The Wi-Fi loader's classes (an app that compiles Kotlin): the connect
+/// activity, the Kotlin entry point and the shell's Wi-Fi client it uses.
+/// Required when the manifest declares the connect activity.
+const List<String> _wifiLoaderClasses = <String>[
+  'dev/perch/loader/PerchConnectActivity',
+  'dev/perch/loader/PerchProjectWifi',
+  'dev/perch/shell/wifi/BootPlanKt',
+  'dev/perch/shell/wifi/ProjectSessionLoop',
+  'dev/perch/shell/wifi/ConnectActionKt',
+  'dev/perch/shell/wifi/SyncEngine',
+];
+
 /// What the debug manifest must mention.
 const List<String> _manifestEntries = <String>[
   'dev.perch.loader.PerchProvider'
+];
+
+/// What the debug manifest of a Wi-Fi loader must mention too.
+const List<String> _wifiManifestEntries = <String>[
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+  'perch',
+  'connect',
 ];
 
 Future<void> main(List<String> args) async {
@@ -50,6 +70,20 @@ Future<void> main(List<String> args) async {
     for (final entry in _manifestEntries) {
       if (!manifest.contains(entry)) problems.add('manifest lacks $entry');
     }
+    final wifi = manifest.contains('dev.perch.loader.PerchConnectActivity');
+    if (wifi) {
+      for (final name in _wifiLoaderClasses) {
+        if (!dump.contains("Class descriptor  : 'L$name;'")) {
+          problems.add('class $name is not defined in the dex');
+        }
+      }
+      for (final entry in _wifiManifestEntries) {
+        if (!manifest.contains(entry)) problems.add('manifest lacks $entry');
+      }
+    }
+    stdout.writeln(wifi
+        ? 'Loader: Java + Wi-Fi (Kotlin)'
+        : 'Loader: Java only (no Wi-Fi)');
   } else {
     final dex = await Process.run('unzip', ['-p', apk, 'classes*.dex'],
         stdoutEncoding: latin1);

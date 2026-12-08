@@ -58,6 +58,7 @@ export 'src/manifest.dart'
     show
         ManifestException,
         addLoaderProvider,
+        addWifiLoaderEntries,
         manifestAdditions,
         mergeProjectManifest,
         projectOnlyManifestEntries;

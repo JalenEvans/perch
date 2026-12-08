@@ -22,6 +22,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Method;
 
 /**
  * The Perch loader, injected (debug source set only) into the copy of a
@@ -57,14 +58,46 @@ public final class PerchProvider extends ContentProvider {
     if (context == null) return true;
     Log.i(TAG, "PerchProvider.onCreate pid=" + Process.myPid() + " process=" + processName());
 
+    // An app that compiles Kotlin also has the Wi-Fi loader
+    // (PerchProjectWifi): it decides between the adb kernel, the Wi-Fi project
+    // and the app's own build. Found by reflection, so a Java-only app (which
+    // has no such class) builds and keeps the adb path below.
+    Method wifiBoot = wifiBoot();
+    if (wifiBoot != null) {
+      try {
+        String overlay = (String) wifiBoot.invoke(null, context);
+        if (overlay != null) {
+          prepareOverlay(new File(overlay));
+          applyOverlayTo(context.getResources());
+        } else {
+          Log.i(TAG, "No asset overlay");
+        }
+        return true;
+      } catch (Exception e) {
+        Log.e(TAG, "The Wi-Fi loader failed; using the adb loader", e);
+      }
+    }
+
     boolean kernelInUse = swapKernel(context);
     if (kernelInUse) {
-      prepareOverlay(context);
+      Context app = context.getApplicationContext() != null ? context.getApplicationContext() : context;
+      prepareOverlay(new File(app.getFilesDir(), "perch/res"));
       applyOverlayTo(context.getResources());
     } else {
       Log.i(TAG, "No asset overlay (pushed kernel not in use)");
     }
     return true;
+  }
+
+  /** PerchProjectWifi.boot(Context), or null when this app has no Wi-Fi loader. */
+  private static Method wifiBoot() {
+    // The Wi-Fi client needs API 29 (the network's blocked status).
+    if (Build.VERSION.SDK_INT < 29) return null;
+    try {
+      return Class.forName("dev.perch.loader.PerchProjectWifi").getMethod("boot", Context.class);
+    } catch (ClassNotFoundException | NoSuchMethodException e) {
+      return null;
+    }
   }
 
   private static String processName() {
@@ -175,8 +208,7 @@ public final class PerchProvider extends ContentProvider {
 
   // --------------------------------------------------------------- overlay
 
-  private static void prepareOverlay(Context context) {
-    File root = new File(context.getFilesDir(), "perch/res");
+  private static void prepareOverlay(File root) {
     File flutterAssets = new File(root, "assets/flutter_assets");
     if (!flutterAssets.isDirectory()) {
       Log.i(TAG, "No asset overlay");
