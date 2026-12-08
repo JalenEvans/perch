@@ -317,6 +317,7 @@ void main() {
           ]));
       // The package follows the path.
       kLoaderTemplate.forEach((name, source) {
+        if (name.startsWith('res/')) return; // XML: no package
         final package = name.startsWith('shell/wifi/')
             ? 'dev.perch.shell.wifi'
             : 'dev.perch.loader';

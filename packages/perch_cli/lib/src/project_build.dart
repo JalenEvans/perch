@@ -24,7 +24,14 @@ const String kLoaderSourceDir = 'android/app/src/debug/java/dev/perch/loader';
 const String kLoaderWifiSourceDir =
     'android/app/src/debug/java/dev/perch/shell/wifi';
 
+/// Where the loader's resources (the dev menu) go.
+const String kLoaderResDir = 'android/app/src/debug/res';
+
 const String _wifiPrefix = 'shell/wifi/';
+
+// `perch_` names only, so a resource can never clash with the app's own.
+final RegExp _loaderResource =
+    RegExp(r'^res/((values|drawable|layout|anim)/perch_[a-z0-9_]+\.xml)$');
 
 bool _isPlainName(String name) =>
     name.isNotEmpty &&
@@ -34,9 +41,12 @@ bool _isPlainName(String name) =>
 
 /// Where loader file [name] goes in a project copy, relative to it: a plain
 /// name into [kLoaderSourceDir], `shell/wifi/<name>` into
-/// [kLoaderWifiSourceDir]; null for any other name.
+/// [kLoaderWifiSourceDir], `res/<type>/perch_<name>.xml` into
+/// [kLoaderResDir]; null for any other name.
 String? loaderFilePath(String name) {
   if (_isPlainName(name)) return '$kLoaderSourceDir/$name';
+  final resource = _loaderResource.firstMatch(name);
+  if (resource != null) return '$kLoaderResDir/${resource[1]}';
   if (name.startsWith(_wifiPrefix)) {
     final rest = name.substring(_wifiPrefix.length);
     if (_isPlainName(rest)) return '$kLoaderWifiSourceDir/$rest';

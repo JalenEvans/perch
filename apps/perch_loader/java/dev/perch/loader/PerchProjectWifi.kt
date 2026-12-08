@@ -55,8 +55,8 @@ object PerchProjectWifi {
     private const val SWAPPED_MARKER = ".perch_kernel_swapped"
 
     /**
-     * The dev menu (C-4): called on the main thread when the user shakes the
-     * phone while the app's Flutter activity is in front. Null: nothing.
+     * Called on the main thread when the user shakes the phone while a Wi-Fi
+     * project is in front; [boot] points it at the dev menu.
      */
     @JvmStatic
     @Volatile
@@ -88,6 +88,7 @@ object PerchProjectWifi {
             BootPlan(dev.perch.shell.wifi.BootSource.OwnBuild, null, null, null)
         }
         Log.i(TAG, "Boot: ${plan.source}")
+        if (onShake == null) onShake = { activity -> showDevMenu(activity, root, version, plan) }
         (app as? Application)?.let { register(it, root, version, plan) }
 
         val loader = FlutterInjector.instance().flutterLoader()
@@ -144,6 +145,49 @@ object PerchProjectWifi {
             // for it, so no overlay.
             Log.e(TAG, "Kernel swap failed; booting ${target.path} as is", e)
             null
+        }
+    }
+
+    @Volatile private var menuShowing = false
+
+    private fun showDevMenu(activity: Activity, root: File, version: String, plan: BootPlan) {
+        if (menuShowing || activity.isFinishing) return
+        try {
+            val sessions = SessionStore(root)
+            val store = ProjectStore(root)
+            // None when perch serve forgot this phone: the menu still opens,
+            // so the user can get back to the app's own build.
+            val session = sessions.session()
+            val project = (plan.source as? dev.perch.shell.wifi.BootSource.Wifi)
+                ?.let { store.manifest(it.projectId)?.projectName }
+                ?: activity.applicationInfo.loadLabel(activity.packageManager).toString().ifEmpty { null }
+            val model = PerchDevMenuSheet.Model(
+                projectName = project,
+                serverName = session?.serverName,
+                serverAddress = session?.let { "${it.host}:${it.port}" },
+                shellVersion = version,
+            )
+            // The one-shot request beats a pushed adb kernel too; forgetting
+            // the Wi-Fi project alone would boot that kernel.
+            fun ownBuild() {
+                store.clearCurrent()
+                LaunchFlags(root).requestLauncher()
+                PerchProjectApp.restart(activity)
+            }
+            val actions = PerchDevMenuSheet.Actions(
+                restartProject = { PerchProjectApp.restart(activity) },
+                runOwnBuild = { ownBuild() },
+                disconnect = {
+                    sessions.clear()
+                    ownBuild()
+                },
+            )
+            menuShowing = true
+            PerchDevMenuSheet(activity, model, actions).show { menuShowing = false }
+        } catch (e: Exception) {
+            // A debug aid must never take the app down.
+            menuShowing = false
+            Log.w(TAG, "Could not show the Perch menu", e)
         }
     }
 
@@ -209,7 +253,8 @@ object PerchProjectWifi {
     /**
      * Runs a [ProjectSessionLoop] for [activity] while it is resumed (one
      * worker per resume; a pause ends it), keeps the screen on while in
-     * contact with perch serve, and reports shakes to [onShake].
+     * contact with perch serve, and, for a Wi-Fi project, reports shakes to
+     * [onShake].
      */
     private class SessionDriver(
         val activity: Activity,
@@ -245,7 +290,9 @@ object PerchProjectWifi {
             resumed = true
             val mine = ++generation
             refreshScreen()
-            startShake()
+            // Only a Wi-Fi project listens: shaking the app's own (or an adb)
+            // build, say on a handheld scanner, must do nothing of Perch's.
+            if (plan.source is dev.perch.shell.wifi.BootSource.Wifi) startShake()
             Thread({ work(mine) }, "perch-session").apply { isDaemon = true }.start()
         }
 

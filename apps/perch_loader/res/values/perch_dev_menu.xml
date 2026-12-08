@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The shake dev menu of a project shell: the generic shell's sheet, with
+     every name perch_ prefixed so it cannot clash with the app's own. -->
+<resources>
+    <color name="perch_sheet_surface">#FF1C1F26</color>
+    <color name="perch_scrim">#B3121212</color>
+    <color name="perch_off_white">#FFF2F4F8</color>
+    <color name="perch_muted">#FF9BA3B4</color>
+    <color name="perch_faint">#FF6B7385</color>
+    <color name="perch_hairline">#14F2F4F8</color>
+    <color name="perch_card">#FF232832</color>
+    <color name="perch_card_danger">#FF2A1C1F</color>
+    <color name="perch_card_danger_stroke">#FF4A2A2F</color>
+    <color name="perch_icon_bg">#FF2D3340</color>
+    <color name="perch_handle">#FF3A4050</color>
+    <color name="perch_danger">#FFFF9A90</color>
+    <color name="perch_danger_bg">#FF2B1B1E</color>
+    <color name="perch_row_ripple">#22F2F4F8</color>
+
+    <string name="perch_menu_title">Perch</string>
+    <string name="perch_menu_pane_title">Perch menu</string>
+    <string name="perch_menu_close">Close</string>
+    <string name="perch_menu_connected">Connected · %1$s</string>
+    <string name="perch_menu_connected_description">Connected to %1$s at %2$s</string>
+    <string name="perch_menu_unknown_project">Your project</string>
+    <string name="perch_menu_restart">Restart project</string>
+    <string name="perch_menu_restart_hint">Restart with the latest code from your laptop</string>
+    <string name="perch_menu_own_build">Run the app\'s own build</string>
+    <string name="perch_menu_own_build_hint">Start the version installed with this app</string>
+    <string name="perch_menu_disconnect">Disconnect</string>
+    <string name="perch_menu_disconnect_hint">Forget this laptop</string>
+    <string name="perch_menu_shake_hint">Shake to open this menu</string>
+    <string name="perch_menu_version">Perch shell %1$s · engine %2$s</string>
+    <string name="perch_menu_version_plain">Perch shell %1$s</string>
+
+    <!-- A full-screen transparent window: the scrim and the sheet are views. -->
+    <style name="perch_sheet_dialog" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowContentOverlay">@null</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>
