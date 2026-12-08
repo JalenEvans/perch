@@ -103,6 +103,72 @@ fun swapAction(plan: BootPlan, marker: String?): SwapAction = when {
 }
 
 /**
+ * The marker while the extracted kernel is being replaced or restored: it
+ * never names a kernel, so a start after an interrupted swap redoes it
+ * ([swapAction] copies or restores again) instead of keeping a half-done one.
+ */
+const val SWAP_PENDING = "pending"
+
+/** Where the id of the kernel swapped into the extracted file is kept. */
+interface SwapMarker {
+    /** The marker's value, or null when there is none (the APK's own kernel). */
+    fun read(): String?
+
+    fun write(value: String)
+
+    fun delete()
+}
+
+/** A [SwapMarker] in [file] (its text, trimmed). */
+class FileSwapMarker(private val file: File) : SwapMarker {
+    override fun read(): String? = if (file.isFile) file.readText().trim() else null
+
+    override fun write(value: String) = file.writeText(value)
+
+    override fun delete() {
+        file.delete()
+    }
+}
+
+/**
+ * Replaces the extracted kernel as [swapAction] says for [plan] and [marker]:
+ * COPY marks [SWAP_PENDING], runs [copy], then writes the kernel id; RESTORE
+ * marks [SWAP_PENDING], runs [restore], then deletes the marker; KEEP and NONE
+ * touch nothing. The marker never vouches for a kernel that is not in place.
+ *
+ * Never throws an Exception. Returns the plan that really boots: [plan] when
+ * it worked, else the own-build plan (the marker stays pending, or untouched
+ * when it could not be written, in which case nothing was copied).
+ */
+fun performSwap(
+    plan: BootPlan,
+    marker: SwapMarker,
+    copy: () -> Unit,
+    restore: () -> Unit,
+): BootPlan {
+    val ownBuild = BootPlan(BootSource.OwnBuild, null, null, null)
+    return try {
+        when (swapAction(plan, marker.read())) {
+            SwapAction.KEEP, SwapAction.NONE -> plan
+            SwapAction.COPY -> {
+                marker.write(SWAP_PENDING)
+                copy()
+                marker.write(plan.kernelId ?: SWAP_PENDING)
+                if (plan.kernelId == null) ownBuild else plan
+            }
+            SwapAction.RESTORE -> {
+                marker.write(SWAP_PENDING)
+                restore()
+                marker.delete()
+                ownBuild
+            }
+        }
+    } catch (e: Exception) {
+        ownBuild
+    }
+}
+
+/**
  * The engine arguments for [plan]: the VM service bound to the Wi-Fi address
  * ([vmServiceEngineArgs]) for a Wi-Fi project, none otherwise (adb keeps the
  * loopback VM service it is forwarded to).

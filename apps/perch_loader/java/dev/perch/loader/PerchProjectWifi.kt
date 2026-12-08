@@ -24,11 +24,11 @@ import dev.perch.shell.wifi.ProjectStore
 import dev.perch.shell.wifi.ScreenAwakePolicy
 import dev.perch.shell.wifi.SessionStore
 import dev.perch.shell.wifi.ShakeDetector
-import dev.perch.shell.wifi.SwapAction
+import dev.perch.shell.wifi.FileSwapMarker
 import dev.perch.shell.wifi.engineArgsFor
 import dev.perch.shell.wifi.lastVmServiceUri
 import dev.perch.shell.wifi.resolveBootPlan
-import dev.perch.shell.wifi.swapAction
+import dev.perch.shell.wifi.performSwap
 import dev.perch.shell.wifi.vmServiceEngineArgs
 import io.flutter.FlutterInjector
 import io.flutter.util.PathUtils
@@ -43,16 +43,21 @@ import java.nio.file.StandardCopyOption
  * has no such class and keeps the adb-only loader).
  *
  * [boot] decides what the engine runs ([resolveBootPlan]: the adb kernel, the
- * Wi-Fi project or the app's own build), swaps the extracted kernel as
- * [swapAction] says (the marker holds the kernel id), passes the VM service
- * binding for Wi-Fi ([engineArgsFor]), and registers the activity callbacks
- * that run a [ProjectSessionLoop] while the app's Flutter activity is in the
- * foreground.
+ * Wi-Fi project or the app's own build), swaps the extracted kernel with
+ * [performSwap] (the marker holds the kernel id, or `pending` while the file
+ * is being replaced), passes the VM service binding for Wi-Fi only when the
+ * Wi-Fi project really boots ([engineArgsFor]), and then registers the
+ * activity callbacks that run a [ProjectSessionLoop] while the app's Flutter
+ * activity is in the foreground.
  */
 object PerchProjectWifi {
     private const val TAG = "Perch"
     private const val KERNEL = "kernel_blob.bin"
     private const val SWAPPED_MARKER = ".perch_kernel_swapped"
+
+    // How long boot waits for Flutter to finish extracting the APK's kernel
+    // (the first start after an install copies it).
+    private const val EXTRACTION_MS = 10_000L
 
     /**
      * Called on the main thread when the user shakes the phone while a Wi-Fi
@@ -87,65 +92,75 @@ object PerchProjectWifi {
             Log.e(TAG, "Could not resolve what to boot; running the app's own build", e)
             BootPlan(dev.perch.shell.wifi.BootSource.OwnBuild, null, null, null)
         }
-        Log.i(TAG, "Boot: ${plan.source}")
-        if (onShake == null) onShake = { activity -> showDevMenu(activity, root, version, plan) }
-        (app as? Application)?.let { register(it, root, version, plan) }
+        Log.i(TAG, "Wanted: ${plan.source}")
 
+        // The order matters. startInitialization extracts the APK's kernel in
+        // the background; the swap must come after that (an extraction after
+        // it would put the APK's kernel back under a marker that names
+        // ours). The engine args are fixed by ensureInitializationComplete
+        // and must come from the plan that really boots (a failed Wi-Fi swap
+        // must not bind the VM service to Wi-Fi), so the swap also comes
+        // before it. No FlutterEngine exists yet: this provider runs before
+        // the Application and every activity.
         val loader = FlutterInjector.instance().flutterLoader()
         loader.startInitialization(app)
-        val args = engineArgsFor(plan, networkInterfaces())
-        loader.ensureInitializationComplete(app, if (args.isEmpty()) null else args.toTypedArray())
-
         val assetsDirName = loader.findAppBundlePath()
-        val target = File(PathUtils.getDataDirectory(app), "$assetsDirName/$KERNEL")
-        if (!target.exists()) {
-            // Only debug (JIT) builds extract a kernel.
+        val dataDir = File(PathUtils.getDataDirectory(app))
+        val target = File(dataDir, "$assetsDirName/$KERNEL")
+        val booted = if (!awaitExtraction(dataDir, installedAt) || !target.isFile) {
+            // Only debug (JIT) builds extract a kernel; and without a finished
+            // extraction nothing may be touched.
             Log.i(TAG, "No extracted kernel at ${target.path}; not swapping")
-            return null
-        }
-        val marker = File(target.parentFile, SWAPPED_MARKER)
-        val markerText = if (marker.isFile) {
-            try {
-                marker.readText().trim()
-            } catch (e: Exception) {
-                ""
-            }
+            ownBuildPlan
         } else {
-            null
-        }
-        return try {
-            when (swapAction(plan, markerText)) {
-                SwapAction.KEEP -> {
-                    Log.i(TAG, "Kernel unchanged: ${plan.source}")
-                    plan.overlayRoot?.path
-                }
-                SwapAction.COPY -> {
-                    val source = plan.kernel!!
-                    // Marker first: dying between the two only causes a
-                    // harmless copy or restore next time.
-                    marker.writeText(plan.kernelId ?: "")
-                    replaceAtomically(target) { tmp -> source.copyTo(tmp, overwrite = true) }
-                    Log.i(TAG, "Swapped kernel: ${plan.source}")
-                    plan.overlayRoot?.path
-                }
-                SwapAction.RESTORE -> {
+            performSwap(
+                plan,
+                FileSwapMarker(File(target.parentFile, SWAPPED_MARKER)),
+                copy = { replaceAtomically(target) { tmp -> plan.kernel!!.copyTo(tmp, overwrite = true) } },
+                restore = {
                     replaceAtomically(target) { tmp ->
                         app.assets.open("$assetsDirName/$KERNEL").use { input ->
                             tmp.outputStream().use { output -> input.copyTo(output) }
                         }
                     }
-                    marker.delete()
-                    Log.i(TAG, "Restored the app's own kernel")
-                    null
-                }
-                SwapAction.NONE -> null
-            }
-        } catch (e: Exception) {
-            // The target is either fully old or fully new; we can't vouch
-            // for it, so no overlay.
-            Log.e(TAG, "Kernel swap failed; booting ${target.path} as is", e)
-            null
+                },
+            )
         }
+        if (booted != plan) Log.w(TAG, "Could not boot ${plan.source}; running the app's own build")
+        Log.i(TAG, "Boot: ${booted.source}")
+
+        val args = engineArgsFor(booted, networkInterfaces())
+        loader.ensureInitializationComplete(app, if (args.isEmpty()) null else args.toTypedArray())
+
+        // Only now, with what really runs, so nothing claims a project runs
+        // when it does not.
+        if (onShake == null) onShake = { activity -> showDevMenu(activity, root, version, booted) }
+        (app as? Application)?.let { register(it, root, version, booted) }
+        return booted.overlayRoot?.path
+    }
+
+    private val ownBuildPlan = BootPlan(dev.perch.shell.wifi.BootSource.OwnBuild, null, null, null)
+
+    /**
+     * Waits (up to [EXTRACTION_MS]) until Flutter's ResourceExtractor is done
+     * with this install: it writes `res_timestamp-<versionCode>-<lastUpdateTime>`
+     * in [dataDir] after extracting (and leaves an existing one alone when
+     * nothing changed). True when it is there.
+     */
+    private fun awaitExtraction(dataDir: File, installedAt: Long): Boolean {
+        val suffix = "-$installedAt"
+        fun done() = dataDir.list()?.any { it.startsWith("res_timestamp-") && it.endsWith(suffix) } == true
+        val deadline = System.currentTimeMillis() + EXTRACTION_MS
+        while (!done()) {
+            if (System.currentTimeMillis() > deadline) return false
+            try {
+                Thread.sleep(10)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return true
     }
 
     @Volatile private var menuShowing = false
@@ -466,7 +481,15 @@ internal object PerchProjectApp {
         0L
     }
 
-    /** Starts the app afresh from its launch intent and ends this process. */
+    /**
+     * Starts the app afresh from its launch intent and ends this process.
+     *
+     * Call it only while the app is in the foreground (its activity resumed):
+     * Android blocks activity starts from the background, so a restart then
+     * would just kill the process. The session loop only restarts while
+     * resumed (its isResumed), and the connect activity is in front when it
+     * restarts; keep that true for any new caller.
+     */
     fun restart(context: Context) {
         val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
         if (intent != null) {

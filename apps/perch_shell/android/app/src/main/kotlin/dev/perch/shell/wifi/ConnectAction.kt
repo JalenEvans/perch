@@ -1,11 +1,14 @@
 package dev.perch.shell.wifi
 
-/** What the project app does after a connect link. */
+/** What the project app does with a connect link. */
 sealed class ConnectAction {
+    /** Ask the user whether to pair with `perch serve` at [host]:[port]. */
+    data class Prompt(val host: String, val port: Int, val code: String) : ConnectAction()
+
     /** Paired with [serverName] (the session is saved): start afresh. */
     data class Restart(val serverName: String) : ConnectAction()
 
-    /** Pairing failed: tell the user [message]. */
+    /** Tell the user [message]. */
     data class ShowError(val message: String) : ConnectAction()
 
     /** Not a connect link: nothing to do. */
@@ -14,25 +17,60 @@ sealed class ConnectAction {
     }
 }
 
+private val dottedIpv4 = Regex("^(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$")
+
 /**
- * Pairs with the `perch serve` a connect [link] names, with [pairWith]
- * (blocking; [pair] in the app). A link `parseLink` rejects is
- * [ConnectAction.Ignore], with nothing paired. A pairing saves its session in
- * [sessions] BEFORE the answer is [ConnectAction.Restart]; a failure (or an
- * exception, never thrown on) is [ConnectAction.ShowError], saving nothing
- * and keeping an earlier pairing.
+ * Whether [host] is a `perch serve` the app may pair with: a plain dotted
+ * IPv4 literal (no leading zeros, nothing around it) on the local network:
+ * 10/8, 172.16/12, 192.168/16 or link-local 169.254/16. Names, IPv6,
+ * loopback and public addresses are not.
  */
-fun handleConnectLink(
-    link: String?,
+fun isLanServerHost(host: String): Boolean {
+    val match = dottedIpv4.matchEntire(host) ?: return false
+    val b = match.groupValues.drop(1).map { it.toInt() }
+    if (b.any { it > 255 }) return false
+    return b[0] == 10 ||
+        (b[0] == 172 && b[1] in 16..31) ||
+        (b[0] == 192 && b[1] == 168) ||
+        (b[0] == 169 && b[1] == 254)
+}
+
+private fun notLanMessage(host: String): String =
+    "Perch only connects to a computer on this Wi-Fi network; \"$host\" is not a local " +
+        "network address. Scan the QR code that perch serve shows."
+
+/**
+ * The first step for a connect [link] (any app or web page can open one, so
+ * it never pairs): [ConnectAction.Ignore] for what `parseLink` rejects,
+ * [ConnectAction.ShowError] naming the host when it is not on the local
+ * network ([isLanServerHost]), else [ConnectAction.Prompt] for the user to
+ * confirm with [confirmConnect]. Nothing is saved.
+ */
+fun connectPrompt(link: String?): ConnectAction {
+    val parsed = link?.let { parseLink(it) } ?: return ConnectAction.Ignore
+    if (!isLanServerHost(parsed.host)) return ConnectAction.ShowError(notLanMessage(parsed.host))
+    return ConnectAction.Prompt(parsed.host, parsed.port, parsed.code)
+}
+
+/**
+ * Pairs as the user confirmed [prompt], with [pairWith] (blocking; [pair] in
+ * the app); the only way the app pairs. The host is checked again. A pairing
+ * saves its session in [sessions] BEFORE the answer is [ConnectAction.Restart];
+ * a failure (or an exception, never thrown on) is [ConnectAction.ShowError],
+ * saving nothing and keeping an earlier pairing.
+ */
+fun confirmConnect(
+    prompt: ConnectAction.Prompt,
     sessions: SessionStore,
     pairWith: (ConnectLink) -> PairOutcome,
 ): ConnectAction {
-    val parsed = link?.let { parseLink(it) } ?: return ConnectAction.Ignore
+    if (!isLanServerHost(prompt.host)) return ConnectAction.ShowError(notLanMessage(prompt.host))
+    val link = ConnectLink(prompt.host, prompt.port, prompt.code)
     val outcome = try {
-        pairWith(parsed)
+        pairWith(link)
     } catch (e: Exception) {
         return ConnectAction.ShowError(
-            "Could not connect to ${parsed.host}:${parsed.port}: ${e.message ?: e.javaClass.simpleName}",
+            "Could not connect to ${link.host}:${link.port}: ${e.message ?: e.javaClass.simpleName}",
         )
     }
     return when (outcome) {
@@ -40,7 +78,7 @@ fun handleConnectLink(
             sessions.save(outcome.session)
             ConnectAction.Restart(outcome.session.serverName)
         }
-        is PairOutcome.Failed -> ConnectAction.ShowError(pairingErrorText(outcome.error, parsed))
+        is PairOutcome.Failed -> ConnectAction.ShowError(pairingErrorText(outcome.error, link))
     }
 }
 

@@ -175,7 +175,9 @@ Wi-Fi loader needs".
    first time, your app isn't paired yet, so this stops with instructions, but it
    registers the app with `perch serve`.
 5. Scan the QR code with the phone's camera and tap **Open &lt;app&gt;** on the page.
-   Your app pairs and restarts.
+   Tap **Connect** on the prompt; your app pairs and restarts. Use the QR code and the
+   page's buttons: with both Perch and your app installed, a raw
+   `perch://connect` link may make Android ask which app to open.
 6. Run the same `flutter run` command again.
 
 Dart defines are part of the synced code, so changing them needs no reinstall.
@@ -212,6 +214,14 @@ not verify the laptop's identity. So someone on the same network could:
 
 Also, whenever a Wi-Fi project runs, the phone's VM service listens on its Wi-Fi
 address (protected by its auth code).
+
+This matters more for your own app: pushed code runs with its data and sign-ins.
+So a project app's connect link never pairs by itself. It asks "Connect &lt;app
+label&gt; to perch serve?", shows the address as &lt;host&gt;:&lt;port&gt; under
+"Computer", notes "Only connect to your own computer." and offers **Connect** /
+**Cancel**. It only accepts servers on private LAN addresses (10.x, 172.16–31.x,
+192.168.x, 169.254.x); for any other it shows "Could not connect" instead of
+pairing.
 
 What to do:
 
