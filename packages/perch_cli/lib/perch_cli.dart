@@ -133,7 +133,7 @@ export 'src/template_hash.dart'
 export 'src/vm_service.dart' show parseVmServiceLine;
 
 /// The version of the `perch` CLI.
-const String perchVersion = '0.1.0';
+const String perchVersion = '0.1.1';
 
 const Duration _defaultBannerTimeout = Duration(seconds: 60);
 const Duration _defaultPidPollInterval = Duration(milliseconds: 250);
