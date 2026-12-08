@@ -32,6 +32,7 @@ import dev.perch.shell.wifi.SessionManifest
 import dev.perch.shell.wifi.SessionPoll
 import dev.perch.shell.wifi.SessionStore
 import dev.perch.shell.wifi.ShakeDetector
+import dev.perch.shell.wifi.ShellKind
 import dev.perch.shell.wifi.SyncEngine
 import dev.perch.shell.wifi.engineRevOf
 import dev.perch.shell.wifi.incompatibleProjectMessage
@@ -269,6 +270,7 @@ class WifiController(
             // manifest, as openProject judges it.
             projectShellKeys = manifests.mapValues { it.value?.shellKey },
             projectEngineRevs = manifests.mapValues { it.value?.engineRev },
+            projectShellKinds = manifests.mapValues { it.value?.shellKind ?: ShellKind.GENERIC },
         )
     }
 
@@ -321,7 +323,9 @@ class WifiController(
         // Another engine, or another generic shell (other native plugins):
         // it would not run (ClassNotFoundException). The same judgement as
         // the launcher's badge (launcherStateMap).
-        incompatibleProjectMessage(manifest.engineRev, manifest.shellKey, shellVersion)?.let {
+        incompatibleProjectMessage(
+            manifest.engineRev, manifest.shellKey, shellVersion, manifest.shellKind, manifest.flavor,
+        )?.let {
             throw LauncherError("unavailable", it)
         }
         if (!store.kernelFile(id).isFile) {

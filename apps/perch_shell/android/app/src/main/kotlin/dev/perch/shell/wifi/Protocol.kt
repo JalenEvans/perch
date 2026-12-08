@@ -196,6 +196,11 @@ private val shellKeyPattern = Regex("^[0-9a-f]{8}$")
 /** Whether [key] is a generic shell key: exactly 8 lowercase hex characters. */
 fun isValidShellKey(key: String): Boolean = shellKeyPattern.matches(key)
 
+private val flavorPattern = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+/** Whether [flavor] is a manifest flavor: 1..64 of `A-Za-z0-9_-`. */
+fun isValidFlavor(flavor: String): Boolean = flavorPattern.matches(flavor)
+
 private val attemptIdPattern = Regex("^[A-Za-z0-9_-]{16,64}$")
 
 /** Whether [id] is a pairing attempt id: 16..64 letters, digits, `_` and `-`. */
@@ -259,6 +264,14 @@ data class SessionManifest(
     val shellKey: String? = null,
     val kernel: FileDigest,
     val assets: List<AssetEntry>,
+    /**
+     * The kind of shell [shellKey] names: a generic shell's `-t<key>` (the
+     * default, left out on the wire) or a project shell's `-p<fingerprint>`.
+     * The two are never interchangeable.
+     */
+    val shellKind: ShellKind = ShellKind.GENERIC,
+    /** The project shell's product flavor ([isValidFlavor]), or null. */
+    val flavor: String? = null,
 ) {
     fun toJson(): JSONObject {
         val list = JSONArray()
@@ -270,6 +283,8 @@ data class SessionManifest(
             .put("projectName", projectName)
             .put("engineRev", engineRev)
             .apply { if (shellKey != null) put("shellKey", shellKey) }
+            .apply { if (shellKind != ShellKind.GENERIC) put("shellKind", shellKind.wireName) }
+            .apply { if (flavor != null) put("flavor", flavor) }
             .put("kernel", kernel.toJson())
             .put("assets", list)
     }
@@ -288,6 +303,18 @@ data class SessionManifest(
             if (shellKey != null && !isValidShellKey(shellKey)) {
                 f.fail("\"shellKey\" must be 8 lowercase hex characters")
             }
+            val shellKind = when (val kind = f.raw("shellKind")) {
+                null -> ShellKind.GENERIC
+                is String -> ShellKind.fromWireName(kind)
+                    ?: f.fail("\"shellKind\" must be \"generic\" or \"project\"")
+                else -> f.fail("\"shellKind\" must be \"generic\" or \"project\"")
+            }
+            val flavor = f.raw("flavor")?.let {
+                it as? String ?: f.fail("\"flavor\" must be a string")
+            }
+            if (flavor != null && !isValidFlavor(flavor)) {
+                f.fail("\"flavor\" must be 1 to 64 characters of A-Z, a-z, 0-9, _ and -")
+            }
             val kernel = FileDigest.read(f.obj("kernel"))
             val list = f.array("assets")
             val assets = ArrayList<AssetEntry>(list.length())
@@ -301,7 +328,9 @@ data class SessionManifest(
                 if (!paths.add(path)) f.fail("two assets with the path \"$path\"")
                 assets.add(AssetEntry(path, digest.sha256, digest.size))
             }
-            return SessionManifest(rev, projectId, projectName, engineRev, shellKey, kernel, assets)
+            return SessionManifest(
+                rev, projectId, projectName, engineRev, shellKey, kernel, assets, shellKind, flavor,
+            )
         }
     }
 }

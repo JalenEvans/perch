@@ -177,6 +177,7 @@ fun launcherStateMap(
     link: String?,
     projectShellKeys: Map<String, String?> = emptyMap(),
     projectEngineRevs: Map<String, String?> = emptyMap(),
+    projectShellKinds: Map<String, ShellKind> = emptyMap(),
 ): Map<String, Any?> = mapOf(
     "paired" to paired,
     "server" to server?.let { mapOf("host" to it.host, "port" to it.port, "name" to it.name) },
@@ -185,6 +186,7 @@ fun launcherStateMap(
             projectEngineRevs[it.id],
             projectShellKeys[it.id],
             shellVersion,
+            projectShellKinds[it.id] ?: ShellKind.GENERIC,
         )
         mapOf(
             "id" to it.id,

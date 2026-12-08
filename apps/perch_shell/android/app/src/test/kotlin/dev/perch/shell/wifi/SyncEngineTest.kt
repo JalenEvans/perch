@@ -234,6 +234,18 @@ class SyncEngineTest {
         assertEquals(1, restarts)
     }
 
+    @Test
+    fun theKindMustMatchTooAndAProjectShellTakesProjectManifests() {
+        val (server, http) = serve(hubFor(hello))
+        val projectShell = "3.50.0-perch-371f77202a73-p49e1d99b"
+        val asProject = hello.manifest().copy(shellKind = ShellKind.PROJECT)
+        assertFalse(engine(http).sync(asProject).ok)
+        assertFalse(engineOn(http, projectShell).sync(hello.manifest()).ok)
+        assertEquals(0, fileGets(server).size)
+        assertTrue(engineOn(http, projectShell).sync(asProject).ok)
+        assertEquals(1, restarts)
+    }
+
     // -- a fresh sync ------------------------------------------------------
 
     @Test

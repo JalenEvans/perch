@@ -318,6 +318,48 @@ class ProtocolTest {
         assertNotEquals(a, a.copy(device = a.device.copy(installId = null)))
     }
 
+    private fun projectManifest(edit: (JSONObject) -> Unit = {}): SessionManifest {
+        val json = copyOf(Fixtures.json("session_manifest_project"))
+        edit(json)
+        return SessionManifest.fromJson(json.toString())
+    }
+
+    @Test
+    fun theProjectManifestGoldenFileRoundTrips() {
+        val parsed = projectManifest()
+        assertEquals(ShellKind.PROJECT, parsed.shellKind)
+        assertEquals("dev", parsed.flavor)
+        assertEquals("a1b2c3d4", parsed.shellKey)
+        assertTrue(jsonEquals(parsed.toJson(), Fixtures.json("session_manifest_project")))
+    }
+
+    @Test
+    fun aGenericManifestHasNeitherFieldOnTheWire() {
+        for (edit in listOf<(JSONObject) -> Unit>(
+            {},
+            { it.put("shellKind", JSONObject.NULL) },
+            { it.put("shellKind", "generic") },
+        )) {
+            val json = copyOf(Fixtures.json("session_manifest"))
+            edit(json)
+            val parsed = SessionManifest.fromJson(json.toString())
+            assertEquals(ShellKind.GENERIC, parsed.shellKind)
+            assertNull(parsed.flavor)
+            assertFalse(parsed.toJson().has("shellKind"))
+            assertFalse(parsed.toJson().has("flavor"))
+        }
+    }
+
+    @Test
+    fun anUnknownKindOrABadFlavorIsNamed() {
+        for (value in listOf<Any>("", "Project", "other", 1, true)) {
+            assertRejected("shellKind") { projectManifest { it.put("shellKind", value) } }
+        }
+        for (value in listOf<Any>("", "a b", "a;rm", "`x`", "a".repeat(65), 3)) {
+            assertRejected("flavor") { projectManifest { it.put("flavor", value) } }
+        }
+    }
+
     @Test
     fun theTypesAreChecked() {
         val code = copyOf(Fixtures.json("pair_request")).also { it.put("code", 7) }

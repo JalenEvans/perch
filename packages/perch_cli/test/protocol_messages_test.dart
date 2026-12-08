@@ -185,6 +185,59 @@ void main() {
     });
   });
 
+  group('the kind of shell a manifest needs', () {
+    // `SessionManifest.shellKind` is 'generic' (the default; absent or null on
+    // the wire, and left out of toJson) or 'project' (a project shell: its key
+    // is the `-p` fingerprint). `flavor` (String?, 1..64 of A-Za-z0-9_-) is the
+    // project shell's flavor, left out when null.
+    Map<String, Object?> project() => golden('session_manifest_project');
+
+    test('the project golden file round-trips', () {
+      final parsed = SessionManifest.fromJson(project());
+      expect(parsed.shellKind, 'project');
+      expect(parsed.flavor, 'dev');
+      expect(parsed.shellKey, 'a1b2c3d4');
+      expect(parsed.toJson(), project());
+    });
+
+    test('a generic manifest writes neither field', () {
+      final parsed = SessionManifest.fromJson(golden('session_manifest'));
+      expect(parsed.shellKind, 'generic');
+      expect(parsed.flavor, isNull);
+      expect(parsed.toJson(), golden('session_manifest'));
+      for (final value in <Object?>[null, 'generic']) {
+        final json = copy(golden('session_manifest'))..['shellKind'] = value;
+        final again = SessionManifest.fromJson(json);
+        expect(again.shellKind, 'generic', reason: '$value');
+        expect(again.toJson().containsKey('shellKind'), isFalse);
+      }
+    });
+
+    test('an unknown kind or a bad flavor is an error naming the field', () {
+      for (final value in <Object?>['', 'Project', 'other', 1, true]) {
+        expect(
+          () => SessionManifest.fromJson(project()..['shellKind'] = value),
+          protocolError(contains('shellKind')),
+          reason: '$value',
+        );
+      }
+      for (final value in <Object?>['', 'a b', 'a;rm', '`x`', 'a' * 65, 3]) {
+        expect(
+          () => SessionManifest.fromJson(project()..['flavor'] = value),
+          protocolError(contains('flavor')),
+          reason: '$value',
+        );
+      }
+    });
+
+    test('kind and flavor are part of the equality', () {
+      final a = SessionManifest.fromJson(project());
+      expect(
+          SessionManifest.fromJson(project()..remove('shellKind')), isNot(a));
+      expect(SessionManifest.fromJson(project()..remove('flavor')), isNot(a));
+    });
+  });
+
   group('value equality', () {
     test('equal messages are equal, with equal hash codes', () {
       final a = SessionManifest.fromJson(golden('session_manifest'));

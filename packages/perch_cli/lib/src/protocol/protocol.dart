@@ -360,6 +360,8 @@ class SessionManifest {
     required this.projectName,
     required this.engineRev,
     this.shellKey,
+    this.shellKind = kGenericShell,
+    this.flavor,
     required this.kernel,
     required this.assets,
   });
@@ -383,6 +385,14 @@ class SessionManifest {
       }
       assets.add(asset);
     }
+    final shellKind = f.map['shellKind'] ?? kGenericShell;
+    if (shellKind != kGenericShell && shellKind != kProjectShell) {
+      f.fail('"shellKind" must be "$kGenericShell" or "$kProjectShell"');
+    }
+    final flavor = f.map['flavor'];
+    if (flavor != null && (flavor is! String || !isValidFlavor(flavor))) {
+      f.fail('"flavor" must be 1 to 64 characters of A-Z, a-z, 0-9, _ and -');
+    }
     final shellKey = f.map['shellKey'];
     if (shellKey != null &&
         (shellKey is! String || !isValidShellKey(shellKey))) {
@@ -394,6 +404,8 @@ class SessionManifest {
       projectName: f.string('projectName'),
       engineRev: f.string('engineRev'),
       shellKey: shellKey as String?,
+      shellKind: shellKind as String,
+      flavor: flavor as String?,
       kernel: FileDigest._read(f.object('kernel')),
       assets: List<AssetEntry>.unmodifiable(assets),
     );
@@ -418,6 +430,14 @@ class SessionManifest {
   /// plugins and must not run the project.
   final String? shellKey;
 
+  /// The kind of shell [shellKey] names: [kGenericShell] (its `-t<key>`, the
+  /// default, left out of the JSON) or [kProjectShell] (a project shell's
+  /// `-p<fingerprint>`). The two are never interchangeable.
+  final String shellKind;
+
+  /// The project shell's product flavor ([isValidFlavor]), or null.
+  final String? flavor;
+
   /// The `kernel_blob.bin`.
   final FileDigest kernel;
 
@@ -432,6 +452,8 @@ class SessionManifest {
         'projectName': projectName,
         'engineRev': engineRev,
         if (shellKey != null) 'shellKey': shellKey,
+        if (shellKind != kGenericShell) 'shellKind': shellKind,
+        if (flavor != null) 'flavor': flavor,
         'kernel': kernel.toJson(),
         'assets': <Object?>[for (final asset in assets) asset.toJson()],
       };
@@ -444,6 +466,8 @@ class SessionManifest {
       other.projectName == projectName &&
       other.engineRev == engineRev &&
       other.shellKey == shellKey &&
+      other.shellKind == shellKind &&
+      other.flavor == flavor &&
       other.kernel == kernel &&
       _listEquals(other.assets, assets);
 
@@ -454,6 +478,8 @@ class SessionManifest {
         projectName,
         engineRev,
         shellKey,
+        shellKind,
+        flavor,
         kernel,
         Object.hashAll(assets),
       );
@@ -785,6 +811,17 @@ final RegExp _attemptId = RegExp(r'^[A-Za-z0-9_-]{16,64}$');
 bool isValidInstallId(String id) => _attemptId.hasMatch(id);
 
 final RegExp _shellKey = RegExp(r'^[0-9a-f]{8}$');
+
+/// [SessionManifest.shellKind] of a generic shell (`-t<key>`).
+const String kGenericShell = 'generic';
+
+/// [SessionManifest.shellKind] of a project shell (`-p<fingerprint>`).
+const String kProjectShell = 'project';
+
+final RegExp _flavor = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+
+/// Whether [flavor] is a manifest flavor: 1..64 of `A-Za-z0-9_-`.
+bool isValidFlavor(String flavor) => _flavor.hasMatch(flavor);
 
 /// Whether [key] is a generic shell key: exactly 8 lower-case hex characters.
 bool isValidShellKey(String key) => _shellKey.hasMatch(key);
