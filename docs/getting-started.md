@@ -150,6 +150,55 @@ project runs over Wi-Fi, shake the phone for the dev menu (Back to Perch, Restar
 project, Disconnect). "Back to Perch" returns to the launcher; the menu isn't
 there before a Wi-Fi project is running.
 
+The steps above are for the generic shell.
+
+### Apps with their own native code
+
+Apps that need the [project shell](#generic-vs-project-shell) work over Wi-Fi
+too. Your own app is the client, so the Perch app isn't involved. Its Android app
+module must compile Kotlin; a Java-only app is adb only, and
+`flutter run -d perch-wifi` says its "Android app has no Kotlin, which the Perch
+Wi-Fi loader needs".
+
+1. Install the project shell once over adb: `perch setup --shell project`
+   (add `--flavor <f>` if you use flavors), then `flutter run -d perch` with your
+   defines as usual.
+2. Register the Wi-Fi device:
+
+   ```sh
+   perch setup --wifi --shell project --flavor <f>
+   ```
+
+   Leave out `--shell` to let perch choose, and `--flavor` if you have none.
+3. Start `perch serve`.
+4. Run `flutter run -d perch-wifi --flavor <f> --dart-define=KEY=value`. The
+   first time, your app isn't paired yet, so this stops with instructions, but it
+   registers the app with `perch serve`.
+5. Scan the QR code with the phone's camera and tap **Open &lt;app&gt;** on the page.
+   Your app pairs and restarts.
+6. Run the same `flutter run` command again.
+
+Dart defines are part of the synced code, so changing them needs no reinstall.
+A define or flavor that changes native code does: reinstall over adb (step 1).
+
+While the app runs a Wi-Fi project, shake the phone for the dev menu (it isn't
+available over adb or in the app's own build):
+
+- Restart project
+- Run the app's own build ("Start the version installed with this app")
+- Disconnect
+
+Good to know:
+
+- Android cuts the network of background apps. If `perch serve` or `flutter run`
+  says the phone has not been in touch, bring the app to the front. If
+  `flutter run` stopped meanwhile, run `flutter attach -d perch-wifi`.
+- One `perch serve` serves one project at a time: the latest install wins.
+- The app restarts by killing its own process. Vendor SDKs may treat that as a
+  crash, or lose state they hadn't saved yet.
+- Perch's code goes only into the debug build of a copy of your app. Your source
+  and release builds are untouched.
+
 ### Wi-Fi security
 
 Be clear about what this mode is: **cleartext HTTP on your local network.** The
@@ -159,7 +208,7 @@ not verify the laptop's identity. So someone on the same network could:
 
 - read your session, and
 - impersonate `perch serve` and push code to the phone, which runs with the
-  permissions Perch already has.
+  permissions Perch (or, with a project shell, your app) already has.
 
 Also, whenever a Wi-Fi project runs, the phone's VM service listens on its Wi-Fi
 address (protected by its auth code).
@@ -190,8 +239,8 @@ blocks the phone:
 
 **Wi-Fi mode**
 
-- **Keep the phone unlocked with Perch in front.** Android blocks the network of
-  a locked or backgrounded app.
+- **Keep the phone unlocked with Perch (or your app) in front.** Android blocks
+  the network of a locked or backgrounded app.
 - **Phone can't reach the laptop.** See [Firewall and network](#firewall-and-network).
 - **Client isolation.** Some Wi-Fi networks (guest or public) stop devices from
   seeing each other; use another network or a hotspot.

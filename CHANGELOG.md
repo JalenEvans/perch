@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0
+
+### Features
+
+- Wi-Fi mode for the project shell: apps with their own native code run with
+  `flutter run -d perch-wifi`, after one adb install. The app module must compile
+  Kotlin; Java-only apps stay on adb.
+- A Perch-branded shake menu in project shells running a Wi-Fi project: Restart
+  project, Run the app's own build, Disconnect.
+- The `perch serve` landing page offers "Open <app>" to pair your own app.
+- Builds are published for a shell kind (generic or project), so only phones with
+  the matching build run them.
+- When a running phone goes quiet, perch says to bring the app to the front, and
+  how to reattach with `flutter attach -d perch-wifi`.
+
+### Changes
+
+- `perch setup --wifi` now accepts `--shell` and `--flavor`.
+
 ## 0.1.1
 
 ### Fixes
