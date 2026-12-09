@@ -26,7 +26,7 @@ import dev.perch.shell.wifi.SessionStore
 import dev.perch.shell.wifi.ShakeDetector
 import dev.perch.shell.wifi.FileSwapMarker
 import dev.perch.shell.wifi.engineArgsFor
-import dev.perch.shell.wifi.lastVmServiceUri
+import dev.perch.shell.wifi.VmServiceUriCache
 import dev.perch.shell.wifi.resolveBootPlan
 import dev.perch.shell.wifi.performSwap
 import dev.perch.shell.wifi.vmServiceEngineArgs
@@ -136,6 +136,9 @@ object PerchProjectWifi {
         // when it does not.
         if (onShake == null) onShake = { activity -> showDevMenu(activity, root, version, booted) }
         (app as? Application)?.let { register(it, root, version, booted) }
+        // The VM service line is read as soon as it is printed: Android's
+        // log rotates.
+        if (booted.source is dev.perch.shell.wifi.BootSource.Wifi) startReadingVmService()
         return booted.overlayRoot?.path
     }
 
@@ -187,9 +190,12 @@ object PerchProjectWifi {
             // None when perch serve forgot this phone: the menu still opens,
             // so the user can get back to the app's own build.
             val session = sessions.session()
-            val project = (plan.source as? dev.perch.shell.wifi.BootSource.Wifi)
-                ?.let { store.manifest(it.projectId)?.projectName }
-                ?: activity.applicationInfo.loadLabel(activity.packageManager).toString().ifEmpty { null }
+            // The app's own name first (what the user sees on the phone),
+            // the synced project's name only when the app has no label.
+            val project = activity.applicationInfo.loadLabel(activity.packageManager).toString()
+                .ifEmpty { null }
+                ?: (plan.source as? dev.perch.shell.wifi.BootSource.Wifi)
+                    ?.let { store.manifest(it.projectId)?.projectName }
             val model = PerchDevMenuSheet.Model(
                 projectName = project,
                 serverName = session?.serverName,
@@ -359,10 +365,12 @@ object PerchProjectWifi {
                 shellVersionName = version,
                 awake = awake,
                 isResumed = { current(gen) },
-                vmServiceUri = { waitForVmService(gen) },
+                // Never waits: the loop asks again each round until found.
+                vmServiceUri = vmServiceUris::get,
                 restart = { restart() },
                 sleep = { ms -> sleep(ms) },
                 onAwakeChanged = { main.post { refreshScreen() } },
+                packageName = activity.packageName,
             ).run()
         }
 
@@ -406,27 +414,6 @@ object PerchProjectWifi {
             } else {
                 activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
-        }
-
-        /** This process's VM service URI, read from its own log. */
-        private fun waitForVmService(gen: Int): String? {
-            repeat(VM_TRIES) {
-                if (!current(gen)) return null
-                readVmServiceUri()?.let { return it }
-                sleep(VM_RETRY_MS)
-            }
-            Log.w(TAG, "No VM service URI in this process's log")
-            return null
-        }
-
-        private fun readVmServiceUri(): String? = try {
-            val process = ProcessBuilder("logcat", "-v", "raw", "-d", "--pid=${Process.myPid()}")
-                .redirectErrorStream(true).start()
-            val uri = process.inputStream.bufferedReader().useLines { lastVmServiceUri(it.asIterable()) }
-            process.waitFor()
-            uri
-        } catch (e: Exception) {
-            null
         }
 
         private fun startShake() {
@@ -476,6 +463,30 @@ object PerchProjectWifi {
     private const val GATE_MS = 15_000L
     private const val VM_TRIES = 60
     private const val VM_RETRY_MS = 500L
+
+    /** This process's VM service URI, read from its own log once found. */
+    private val vmServiceUris = VmServiceUriCache {
+        val process = ProcessBuilder("logcat", "-v", "raw", "-d", "--pid=${Process.myPid()}")
+            .redirectErrorStream(true).start()
+        val lines = process.inputStream.bufferedReader().readLines()
+        process.waitFor()
+        lines
+    }
+
+    /** Primes [vmServiceUris] in the background until the line is there. */
+    private fun startReadingVmService() {
+        Thread({
+            repeat(VM_TRIES) {
+                if (vmServiceUris.get() != null) return@Thread
+                try {
+                    Thread.sleep(VM_RETRY_MS)
+                } catch (e: InterruptedException) {
+                    return@Thread
+                }
+            }
+            Log.w(TAG, "No VM service URI in this process's log")
+        }, "perch-vm-service").apply { isDaemon = true }.start()
+    }
 }
 
 /** What the loader needs to know about the app, and how it restarts it. */

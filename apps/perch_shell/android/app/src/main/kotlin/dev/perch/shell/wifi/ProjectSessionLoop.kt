@@ -36,6 +36,8 @@ class ProjectSessionLoop(
     private val restart: () -> Unit,
     private val sleep: (Long) -> Unit,
     private val onAwakeChanged: () -> Unit = {},
+    /** This app's package, sent with the build on every request ([ClientIdentity]). */
+    private val packageName: String? = null,
 ) {
     /** Runs until paused, unpaired or restarting. */
     fun run() {
@@ -43,18 +45,26 @@ class ProjectSessionLoop(
         awake.setPaired(true)
         onAwakeChanged()
         val backoff = Backoff()
-        var statusSent = false
+        var http: PerchHttp? = null
+        // Tried every round until it can be sent (the VM service URI may not
+        // be in the log yet), then once more after each network error.
+        val announcer = StatusAnnouncer({ currentStatus() }) { post(http!!, it) }
         while (true) {
             if (!isResumed()) return
             val session = sessions.session() ?: return
-            val http = PerchHttp(session.host, session.port, session.token, CONNECT_MS, POLL_READ_MS)
+            val client = PerchHttp(
+                session.host, session.port, session.token, CONNECT_MS, POLL_READ_MS,
+                identity = { ClientIdentity(shellVersionName, packageName) },
+            )
+            http = client
             try {
-                if (!statusSent) {
-                    postStatus(http)
-                    statusSent = true
-                    if (!isResumed()) return
-                }
-                val poll = pollSession(http, session.lastRev, POLL_READ_MS)
+                val sent = announcer.announce()
+                if (!isResumed()) return
+                // While the status is unsent, a short poll, so it is tried
+                // again soon.
+                val poll = pollSession(
+                    client, session.lastRev, POLL_READ_MS, if (sent) null else UNSENT_WAIT_S,
+                )
                 // A pause while the poll was held: whatever came is not acted on.
                 if (!isResumed()) return
                 when (poll) {
@@ -65,7 +75,7 @@ class ProjectSessionLoop(
                     is SessionPoll.Changed -> {
                         contact()
                         backoff.reset()
-                        when (take(poll.manifest, http, session)) {
+                        when (take(poll.manifest, client, session)) {
                             Taken.RESTARTED -> return
                             Taken.DONE -> {}
                             Taken.FAILED -> sleep(backoff.nextDelayMs())
@@ -85,7 +95,7 @@ class ProjectSessionLoop(
             } catch (e: IOException) {
                 // Not reachable now: tell the status again once it is.
                 failure()
-                statusSent = false
+                announcer.reset()
                 sleep(backoff.nextDelayMs())
             }
         }
@@ -120,17 +130,16 @@ class ProjectSessionLoop(
         return Taken.FAILED
     }
 
-    /** The status of this process: the Wi-Fi project running, or the launcher. */
-    private fun postStatus(http: PerchHttp) {
+    /**
+     * The status of this process: the Wi-Fi project running (null until its
+     * VM service URI is known), or the launcher.
+     */
+    private fun currentStatus(): DeviceStatus? {
         val source = plan.source
-        val status = if (source is BootSource.Wifi) {
-            val manifest = store.manifest(source.projectId) ?: return
-            val uri = vmServiceUri() ?: return
-            DeviceStatus(manifest.projectId, manifest.rev, DeviceState.RUNNING, vmServiceUri = uri)
-        } else {
-            DeviceStatus(LAUNCHER_PROJECT, 0, DeviceState.LAUNCHER)
-        }
-        post(http, status)
+        if (source !is BootSource.Wifi) return DeviceStatus(LAUNCHER_PROJECT, 0, DeviceState.LAUNCHER)
+        val manifest = store.manifest(source.projectId) ?: return null
+        val uri = vmServiceUri() ?: return null
+        return DeviceStatus(manifest.projectId, manifest.rev, DeviceState.RUNNING, vmServiceUri = uri)
     }
 
     private fun post(http: PerchHttp, status: DeviceStatus) {
@@ -154,5 +163,8 @@ class ProjectSessionLoop(
 
         // perch serve holds a session poll up to 25 s.
         const val POLL_READ_MS = 35_000
+
+        // The poll's hold while the status is still unsent.
+        const val UNSENT_WAIT_S = 2
     }
 }

@@ -629,6 +629,53 @@ class PerchHttpTest {
         assertFalse(target.exists())
     }
 
+    // -- who is asking -------------------------------------------------------
+
+    private fun identified(
+        s: FakeHttpServer,
+        token: String? = "t",
+        identity: () -> ClientIdentity?,
+    ) = PerchHttp("127.0.0.1", s.port, token, 2_000, 5_000, identity = identity)
+
+    @Test
+    fun everyAuthenticatedRequestCarriesTheBuildAndTheApp() {
+        val s = server { Reply.Plain(200, bytes("x")) }
+        var shell = "3.50.0-perch-371f77202a73-p49e1d99b"
+        val c = identified(s) { ClientIdentity(shell, "com.example.app") }
+        c.get("/a")
+        c.postJson("/b", "{}")
+        c.download("/c", File(tmp.root, "id.bin"))
+        for (request in s.requests) {
+            assertEquals(shell, request.header("x-perch-shell"))
+            assertEquals("com.example.app", request.header("x-perch-app"))
+        }
+        shell = "3.50.0-perch-371f77202a73-t00000000"
+        c.get("/d")
+        assertEquals("asked each time", shell, s.requests.last().header("x-perch-shell"))
+    }
+
+    @Test
+    fun withoutATokenOrAProviderThereAreNone() {
+        val s = server { Reply.Plain(200) }
+        identified(s, token = null) { ClientIdentity("v", "com.example.app") }.get("/a")
+        client(s, token = "t").get("/b")
+        identified(s) { null }.get("/c")
+        for (request in s.requests) {
+            assertNull(request.header("x-perch-shell"))
+            assertNull(request.header("x-perch-app"))
+        }
+    }
+
+    @Test
+    fun aValueThatCouldBreakTheRequestIsLeftOut() {
+        val s = server { Reply.Plain(200) }
+        identified(s) { ClientIdentity("1.0\r\nX-Evil: 1", "com.example.app") }.get("/a")
+        val sent = s.requests.single()
+        assertNull(sent.header("x-evil"))
+        assertNull(sent.header("x-perch-shell"))
+        assertEquals("com.example.app", sent.header("x-perch-app"))
+    }
+
     @Test
     fun noRequestCarriesAnOriginHeader() {
         val s = server { Reply.Plain(200, bytes("x")) }

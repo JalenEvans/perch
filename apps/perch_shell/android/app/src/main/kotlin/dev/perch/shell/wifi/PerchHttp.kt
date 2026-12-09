@@ -13,6 +13,14 @@ import java.net.Socket
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
+/** What a client says it is: its build's versionName and its app's package. */
+data class ClientIdentity(val shellVersionName: String?, val packageName: String?)
+
+private val safeHeaderValue = Regex("^[\\x21-\\x7E]{1,128}$")
+
+/** 1..128 printable ASCII characters, no spaces or controls: never breaks a request. */
+private fun isSafeHeaderValue(value: String): Boolean = safeHeaderValue.matches(value)
+
 /** A download whose body is longer than the size it may have. */
 class ResponseTooLargeException(message: String) : IOException(message) {
     constructor(maxBytes: Long) : this("The file is larger than the $maxBytes bytes it should have")
@@ -66,6 +74,13 @@ class PerchHttp(
     private val token: String? = null,
     private val connectTimeoutMs: Int = 5_000,
     private val readTimeoutMs: Int = 30_000,
+    /**
+     * What this client is (asked on every request): sent as `X-Perch-Shell`
+     * and `X-Perch-App` with the token, so `perch serve` knows the build a
+     * reinstalled app runs without pairing again. A value that could break
+     * the request is left out.
+     */
+    private val identity: (() -> ClientIdentity?)? = null,
 ) {
     /** `GET [path]`; [readTimeoutMs] replaces the default for this call. */
     fun get(path: String, readTimeoutMs: Int? = null): HttpResponse =
@@ -132,7 +147,15 @@ class PerchHttp(
                 .append("$method $path HTTP/1.1\r\n")
                 .append("Host: $host:$port\r\n")
                 .append("Connection: close\r\n")
-            if (token != null) head.append("Authorization: Bearer $token\r\n")
+            if (token != null) {
+                head.append("Authorization: Bearer $token\r\n")
+                identity?.invoke()?.let { id ->
+                    id.shellVersionName?.takeIf(::isSafeHeaderValue)
+                        ?.let { head.append("X-Perch-Shell: $it\r\n") }
+                    id.packageName?.takeIf(::isSafeHeaderValue)
+                        ?.let { head.append("X-Perch-App: $it\r\n") }
+                }
+            }
             if (body != null) {
                 head.append("Content-Type: application/json; charset=utf-8\r\n")
                 head.append("Content-Length: ${body.size}\r\n")

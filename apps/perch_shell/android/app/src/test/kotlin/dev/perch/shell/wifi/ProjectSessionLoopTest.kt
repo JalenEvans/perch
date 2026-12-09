@@ -191,6 +191,72 @@ class ProjectSessionLoopTest {
         assertEquals(1, polls(s).size)
     }
 
+    private fun loopWith(plan: BootPlan, uri: () -> String?, packageName: String? = null) =
+        ProjectSessionLoop(
+            sessions = sessions, store = store, plan = plan, shellVersionName = shell, awake = awake,
+            isResumed = { resumed }, vmServiceUri = uri, restart = {}, sleep = { sleeps.add(it) },
+            packageName = packageName,
+        ).run()
+
+    @Test
+    fun aMissingVmServiceIsTriedAgainEachRoundAndSentOnce() {
+        val plan = wifiPlan()
+        val s = serve(noContent(), noContent(), noContent())
+        var asked = 0
+        loopWith(plan, { if (++asked < 3) null else "http://10.0.0.2:1/x=/" })
+        assertEquals(1, statuses(s).size)
+        assertEquals("http://10.0.0.2:1/x=/", statuses(s).single().vmServiceUri)
+        assertEquals(4, polls(s).size)
+        assertEquals("no more asking once sent", 3, asked)
+    }
+
+    @Test
+    fun whileTheStatusIsUnsentThePollsWaitOnlyTwoSeconds() {
+        val plan = wifiPlan()
+        val s = serve(noContent(), noContent(), noContent())
+        var asked = 0
+        loopWith(plan, { if (++asked < 3) null else "http://10.0.0.2:1/x=/" })
+        assertEquals(
+            listOf("since=0&wait=2", "since=0&wait=2", "since=0", "since=0"),
+            polls(s).map { it.query },
+        )
+    }
+
+    @Test
+    fun aStatusSentAtOnceNeverShortensThePoll() {
+        val s = serve(noContent())
+        run()
+        assertTrue(polls(s).none { it.query.contains("wait") })
+    }
+
+    @Test
+    fun theCachedUriIsInEveryLaterStatus() {
+        val plan = wifiPlan()
+        val s = serve(Reply.Reset, noContent())
+        var log = listOf("The Dart VM service is listening on http://10.0.0.2:1/x=/")
+        val cache = VmServiceUriCache { log.also { log = emptyList() } }
+        loopWith(plan, cache::get)
+        // A second stretch in the foreground, the log long rotated.
+        resumed = true
+        val again = serve()
+        loopWith(plan, cache::get)
+        val all = statuses(s) + statuses(again)
+        assertEquals(3, all.size)
+        assertTrue(all.all { it.vmServiceUri == "http://10.0.0.2:1/x=/" })
+    }
+
+    @Test
+    fun everyRequestSaysWhichBuildAndAppThisIs() {
+        val m = manifest(rev = 2)
+        val s = serve(ok(m), files = mapOf(m.kernel.sha256 to "kernel-2"))
+        loopWith(BootPlan(BootSource.OwnBuild, null, null, null), { null }, "com.example.app")
+        assertTrue(s.requests.any { it.path.startsWith("/v1/files/") })
+        for (request in s.requests) {
+            assertEquals(request.path, shell, request.header("x-perch-shell"))
+            assertEquals(request.path, "com.example.app", request.header("x-perch-app"))
+        }
+    }
+
     @Test
     fun anUnauthorizedAnswerUnpairs() {
         for (code in listOf(401, 403)) {
