@@ -132,6 +132,9 @@ only.
    perch setup --wifi
    ```
 
+   This one `perch-wifi` device serves all your projects; perch chooses the shell
+   per project, so there is no `--shell` here.
+
 3. On the laptop, start the server and leave it running:
 
    ```sh
@@ -163,15 +166,18 @@ Wi-Fi loader needs".
 1. Install the project shell once over adb: `perch setup --shell project`
    (add `--flavor <f>` if you use flavors), then `flutter run -d perch` with your
    defines as usual.
-2. Register the Wi-Fi device:
+2. Register the Wi-Fi device (once, if you haven't): `perch setup --wifi`. For a
+   flavored app, run this once inside the project:
 
    ```sh
-   perch setup --wifi --shell project --flavor <f>
+   perch setup --wifi --flavor <f>
    ```
 
-   Leave out `--shell` to let perch choose, and `--flavor` if you have none.
+   The flavor is saved for that project in `~/.perch/projects.json`. Without a
+   saved one, perch uses the pubspec's `flutter: default-flavor`, or the app's
+   only flavor.
 3. Start `perch serve`.
-4. Run `flutter run -d perch-wifi --flavor <f> --dart-define=KEY=value`. The
+4. Run `flutter run -d perch-wifi --dart-define=KEY=value` (no `--flavor`). The
    first time, your app isn't paired yet, so this stops with instructions, but it
    registers the app with `perch serve`.
 5. Scan the QR code with the phone's camera and tap **Open &lt;app&gt;** on the page.
@@ -182,6 +188,9 @@ Wi-Fi loader needs".
 
 Dart defines are part of the synced code, so changing them needs no reinstall.
 A define or flavor that changes native code does: reinstall over adb (step 1).
+After reinstalling, open the app once with `perch serve` running so it learns the
+new build; you don't need to pair again. When perch lists remembered phones, it
+labels them with the app and shell kind.
 
 While the app runs a Wi-Fi project, shake the phone for the dev menu (it isn't
 available over adb or in the app's own build):
@@ -193,8 +202,10 @@ available over adb or in the app's own build):
 Good to know:
 
 - Android cuts the network of background apps. If `perch serve` or `flutter run`
-  says the phone has not been in touch, bring the app to the front. If
-  `flutter run` stopped meanwhile, run `flutter attach -d perch-wifi`.
+  says the phone has not been in touch, bring the app to the front.
+- If `flutter run` stops (the app went to the background or restarted), bring the
+  app to the front and run the same `flutter run -d perch-wifi` command again,
+  with the same `--dart-define` flags.
 - One `perch serve` serves one project at a time: the latest install wins.
 - The app restarts by killing its own process. Vendor SDKs may treat that as a
   crash, or lose state they hadn't saved yet.
@@ -257,7 +268,8 @@ blocks the phone:
 - **"Needs a different shell" badge, or "No paired phone has a Perch shell for
   this project's Flutter engine."** A project is tied to the generic shell built
   for its engine and native plugins. Run `perch prepare` and
-  `flutter run -d perch` once over adb from that project, then open Perch again.
+  `flutter run -d perch` once over adb from that project, then open Perch again
+  (no new pairing needed).
 - **Several network adapters.** If the QR code carries the wrong address, pass
   the right one: `perch serve --host <ip>`.
 - **Security.** See [Wi-Fi security](#wi-fi-security): trusted networks only.

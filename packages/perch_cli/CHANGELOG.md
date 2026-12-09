@@ -13,11 +13,13 @@
 - Builds are published for a shell kind (generic or project), so only phones with
   the matching build run them.
 - When a running phone goes quiet, perch says to bring the app to the front, and
-  how to reattach with `flutter attach -d perch-wifi`.
+  to run `flutter run` again if it stopped.
+- Remembered phones are labelled with their app and shell kind.
 
 ### Changes
 
-- `perch setup --wifi` now accepts `--shell` and `--flavor`.
+- One `perch-wifi` device serves all projects: `perch setup --wifi` takes no
+  `--shell` (it is chosen per project), and `--flavor` is saved per project.
 
 ## 0.1.1
 
