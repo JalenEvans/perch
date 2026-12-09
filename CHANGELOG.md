@@ -21,6 +21,15 @@
 - One `perch-wifi` device serves all projects: `perch setup --wifi` takes no
   `--shell` (it is chosen per project), and `--flavor` is saved per project.
 
+### API changes
+
+For library users of `perch_cli` (the `perch` command is unaffected):
+
+- `run()`'s `environment` now defaults to an empty map. The `perch` executable
+  passes the process environment.
+- `PerchServeConfig.devicesFile` now defaults to none (no file) instead of
+  `~/.perch/serve-devices.json`.
+
 ## 0.1.1
 
 ### Fixes
