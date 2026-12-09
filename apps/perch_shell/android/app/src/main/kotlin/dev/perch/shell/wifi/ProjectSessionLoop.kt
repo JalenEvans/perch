@@ -38,14 +38,27 @@ class ProjectSessionLoop(
     private val onAwakeChanged: () -> Unit = {},
     /** This app's package, sent with the build on every request ([ClientIdentity]). */
     private val packageName: String? = null,
+    /**
+     * One line per state change (the app logs it): where it talks to, what
+     * each poll and status got, each backoff. Never the token.
+     */
+    private val log: (String) -> Unit = {},
 ) {
     /** Runs until paused, unpaired or restarting. */
     fun run() {
-        if (!isResumed() || sessions.session() == null) return
+        if (!isResumed()) return
+        val first = sessions.session()
+        if (first == null) {
+            log("Not paired: no session to talk to")
+            return
+        }
+        log("Talking to ${first.serverName} at ${first.host}:${first.port} (since rev ${first.lastRev})")
         awake.setPaired(true)
         onAwakeChanged()
         val backoff = Backoff()
+        var failures = 0
         var http: PerchHttp? = null
+        var waitingLogged = false
         // Tried every round until it can be sent (the VM service URI may not
         // be in the log yet), then once more after each network error.
         val announcer = StatusAnnouncer({ currentStatus() }) { post(http!!, it) }
@@ -59,6 +72,10 @@ class ProjectSessionLoop(
             http = client
             try {
                 val sent = announcer.announce()
+                if (!sent && !waitingLogged) {
+                    log("Status not sent yet (no VM service URI in the log yet); short polls")
+                    waitingLogged = true
+                }
                 if (!isResumed()) return
                 // While the status is unsent, a short poll, so it is tried
                 // again soon.
@@ -69,65 +86,73 @@ class ProjectSessionLoop(
                 if (!isResumed()) return
                 when (poll) {
                     is SessionPoll.NoChange -> {
+                        if (failures > 0) log("Reached perch serve again")
+                        failures = 0
                         contact()
                         backoff.reset()
                     }
                     is SessionPoll.Changed -> {
+                        failures = 0
                         contact()
                         backoff.reset()
+                        log("New session: ${poll.manifest.projectName} rev ${poll.manifest.rev}")
                         when (take(poll.manifest, client, session)) {
                             Taken.RESTARTED -> return
                             Taken.DONE -> {}
-                            Taken.FAILED -> sleep(backoff.nextDelayMs())
+                            Taken.FAILED -> backOff(backoff, "the sync failed")
                         }
                     }
                     is SessionPoll.Unauthorized -> {
+                        log("perch serve no longer knows this phone (401/403): unpaired; scan its QR code again")
                         sessions.clear()
                         awake.setPaired(false)
                         onAwakeChanged()
                         return
                     }
                     is SessionPoll.Failed -> {
+                        failures++
                         failure()
-                        sleep(backoff.nextDelayMs())
+                        backOff(backoff, "poll: ${poll.message}")
                     }
                 }
             } catch (e: IOException) {
                 // Not reachable now: tell the status again once it is.
+                failures++
                 failure()
                 announcer.reset()
-                sleep(backoff.nextDelayMs())
+                backOff(
+                    backoff,
+                    "cannot reach perch serve at ${session.host}:${session.port} " +
+                        "(${e.message ?: e.javaClass.simpleName}); if its address changed, " +
+                        "scan its QR code again",
+                )
             }
         }
     }
 
     private enum class Taken { RESTARTED, DONE, FAILED }
 
+    /** [takeSession], as the generic shell does it, with this loop's bookkeeping. */
     private fun take(manifest: SessionManifest, http: PerchHttp, session: PairedSession): Taken {
-        val problem = incompatibleProjectMessage(
-            manifest.engineRev, manifest.shellKey, shellVersionName, manifest.shellKind, manifest.flavor,
+        val outcome = takeSession(
+            manifest, shellVersionName, sessions, store, http, session.serverName, restart,
         )
-        if (problem != null) {
-            // The same session would fail again: mark it, then say why.
-            sessions.markRev(manifest.rev)
-            post(http, DeviceStatus(manifest.projectId, manifest.rev, DeviceState.ERROR, message = problem))
-            return Taken.DONE
+        return when (outcome.result) {
+            TakeResult.RESTARTED -> Taken.RESTARTED
+            TakeResult.DONE -> {
+                if (outcome.message != null) {
+                    log("Rev ${manifest.rev} cannot run in this build: ${outcome.message}")
+                } else {
+                    contact() // already current
+                }
+                Taken.DONE
+            }
+            TakeResult.FAILED -> {
+                log("Rev ${manifest.rev} not taken (will retry): ${outcome.message}")
+                failure()
+                Taken.FAILED
+            }
         }
-        var restarted = false
-        val result = SyncEngine(store, http, session.serverName, shellVersionName) {
-            sessions.markRev(manifest.rev)
-            restarted = true
-            restart()
-        }.sync(manifest)
-        if (restarted) return Taken.RESTARTED
-        if (result.ok) {
-            // Already current (no restart): remember it was taken.
-            contact()
-            sessions.markRev(manifest.rev)
-            return Taken.DONE
-        }
-        failure()
-        return Taken.FAILED
     }
 
     /**
@@ -144,7 +169,15 @@ class ProjectSessionLoop(
 
     private fun post(http: PerchHttp, status: DeviceStatus) {
         val response = http.postJson("/v1/status", status.toJson().toString())
+        log("Status ${status.state.wire} (rev ${status.rev}): HTTP ${response.status}")
         if (response.status in 200..299) contact() else failure()
+    }
+
+    /** Sleeps the next backoff delay, saying why. */
+    private fun backOff(backoff: Backoff, why: String) {
+        val delay = backoff.nextDelayMs()
+        log("Retrying in $delay ms: $why")
+        sleep(delay)
     }
 
     private fun contact() {

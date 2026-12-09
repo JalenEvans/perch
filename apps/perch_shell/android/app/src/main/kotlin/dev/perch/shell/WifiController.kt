@@ -36,8 +36,8 @@ import dev.perch.shell.wifi.SessionPoll
 import dev.perch.shell.wifi.SessionStore
 import dev.perch.shell.wifi.ShakeDetector
 import dev.perch.shell.wifi.ShellKind
-import dev.perch.shell.wifi.SyncEngine
-import dev.perch.shell.wifi.engineRevOf
+import dev.perch.shell.wifi.TakeResult
+import dev.perch.shell.wifi.takeSession
 import dev.perch.shell.wifi.incompatibleProjectMessage
 import dev.perch.shell.wifi.isSafeProjectId
 import dev.perch.shell.wifi.launcherStateMap
@@ -501,34 +501,34 @@ class WifiController(
     }
 
     /** Syncs [manifest] (and restarts into it); false after a failure. */
+    /**
+     * [takeSession] (shared with the project shell); a refusal or a failed
+     * sync is shown in the launcher. False after a failure (back off).
+     */
     private fun take(manifest: SessionManifest, http: PerchHttp, session: PairedSession): Boolean {
-        val engine = engineRevOf(shellVersion)
-        if (manifest.engineRev != engine) {
-            val message = "This project needs Flutter engine ${manifest.engineRev}; this Perch " +
-                "is for ${engine ?: "an unknown engine"}. Install the matching shell over adb " +
-                "(perch prepare, then flutter run -d perch)."
-            post(http, DeviceStatus(manifest.projectId, manifest.rev, DeviceState.ERROR, message = message))
-            sessions.markRev(manifest.rev) // the same session would fail again
-            lastError = message
-            pushState()
-            return true
-        }
-        Log.i(TAG, "Syncing ${manifest.projectName} rev ${manifest.rev}")
-        val engineSync = SyncEngine(store, http, session.serverName, shellVersion) {
-            sessions.markRev(manifest.rev)
+        Log.i(TAG, "Taking ${manifest.projectName} rev ${manifest.rev}")
+        val outcome = takeSession(manifest, shellVersion, sessions, store, http, session.serverName) {
             restart()
         }
-        val result = engineSync.sync(manifest)
-        if (result.ok) noteContact() else noteFailure()
-        if (result.ok) {
-            // Already current (no restart): remember it was taken.
-            sessions.markRev(manifest.rev)
-            return true
+        when (outcome.result) {
+            TakeResult.RESTARTED -> return true
+            TakeResult.DONE -> {
+                noteContact()
+                outcome.message?.let {
+                    Log.w(TAG, "Refused rev ${manifest.rev}: $it")
+                    lastError = it
+                    pushState()
+                }
+                return true
+            }
+            TakeResult.FAILED -> {
+                noteFailure()
+                Log.w(TAG, "Sync failed: ${outcome.message}")
+                lastError = outcome.message
+                pushState()
+                return false
+            }
         }
-        Log.w(TAG, "Sync failed: ${result.message}")
-        lastError = result.message
-        pushState()
-        return false
     }
 
     /** The status of this process: the launcher, or the running project. */
