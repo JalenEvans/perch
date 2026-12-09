@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:perch_cli/perch_cli.dart';
+import 'package:perch_cli/src/project_settings.dart' show projectKey;
 import 'package:test/test.dart';
 
 import 'support/project_rig.dart';
@@ -113,13 +114,15 @@ void main() {
       await Setup(home).go(a.path, <String>['--flavor', 'dev']);
       await Setup(home).go(b.path, <String>['--flavor', 'prod']);
       expect(savedJson(home), <String, Object?>{
-        a.path: <String, Object?>{'flavor': 'dev'},
-        b.path: <String, Object?>{'flavor': 'prod'},
+        projectKey(a.path): <String, Object?>{'flavor': 'dev'},
+        projectKey(b.path): <String, Object?>{'flavor': 'prod'},
       });
       await Setup(home).go(a.path);
-      expect(savedJson(home)[a.path], <String, Object?>{'flavor': 'dev'});
+      expect(savedJson(home)[projectKey(a.path)],
+          <String, Object?>{'flavor': 'dev'});
       await Setup(home).go(a.path, <String>['--flavor', 'prod']);
-      expect(savedJson(home)[a.path], <String, Object?>{'flavor': 'prod'});
+      expect(savedJson(home)[projectKey(a.path)],
+          <String, Object?>{'flavor': 'prod'});
     });
 
     test('--print saves nothing', () async {
@@ -147,11 +150,27 @@ void main() {
         ..writeAsStringSync('not json');
       expect(
           await Setup(home).go(project.path, <String>['--flavor', 'dev']), 0);
-      expect(savedJson(home)[project.path], <String, Object?>{'flavor': 'dev'});
+      expect(savedJson(home)[projectKey(project.path)],
+          <String, Object?>{'flavor': 'dev'});
     });
   });
 
   group('wifi install resolves the flavor', () {
+    // Keys are the production projectKey (forward slashes). A hand-written
+    // file may use backslashes (a Windows path as typed): found all the same.
+    test('a hand-written key with backslashes is still found', () async {
+      final rig = await WifiRig.start();
+      final dir = flavored();
+      final key = projectKey(dir.path);
+      expect(projectKey(key.replaceAll('/', r'\')), key);
+      saved(rig.home)
+        ..createSync(recursive: true)
+        ..writeAsStringSync(jsonEncode(<String, Object?>{
+          key.replaceAll('/', r'\'): <String, Object?>{'flavor': 'prod'},
+        }));
+      expect(await published(rig, dir, 'prod'), 'prod');
+    });
+
     test('two projects, two flavors, one device entry', () async {
       final rig = await WifiRig.start();
       final a = flavored();
@@ -336,7 +355,7 @@ android {
           saved(rig.home)
             ..createSync(recursive: true)
             ..writeAsStringSync(jsonEncode(<String, Object?>{
-              dir.path: <String, Object?>{'flavor': 'staging'},
+              projectKey(dir.path): <String, Object?>{'flavor': 'staging'},
             }));
         },
       );
@@ -374,7 +393,7 @@ android {
           saved(rig.home)
             ..createSync(recursive: true)
             ..writeAsStringSync(jsonEncode(<String, Object?>{
-              dir.path: <String, Object?>{'flavor': 'staging'},
+              projectKey(dir.path): <String, Object?>{'flavor': 'staging'},
             }));
         },
       );
@@ -427,7 +446,7 @@ android {
         saved(rig.home)
           ..createSync(recursive: true)
           ..writeAsStringSync(jsonEncode(<String, Object?>{
-            dir.path: <String, Object?>{'flavor': flavor},
+            projectKey(dir.path): <String, Object?>{'flavor': flavor},
           }));
       });
       return err;

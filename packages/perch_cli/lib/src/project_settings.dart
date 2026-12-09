@@ -19,17 +19,27 @@ String? projectsFilePath({
   return home == null ? null : '$home/.perch/projects.json';
 }
 
-/// The key of [projectDir] in projects.json: its absolute, normalized path.
-String projectKey(String projectDir) =>
-    normalizePath(Directory(projectDir).absolute.path);
+/// The key of [projectDir] in projects.json: its absolute, normalized path
+/// with `/` separators. Backslashes count as separators whatever the host
+/// (a key written by hand on Windows matches), and an absolute path with
+/// them is not taken as relative to the working directory.
+String projectKey(String projectDir) => isAbsolutePath(projectDir)
+    ? normalizePath(projectDir)
+    : absolutePath(projectDir, base: Directory.current.path);
 
-/// The settings in [file], or empty when it is missing or broken.
+/// The settings in [file], by normalized key ([projectKey]), or empty when it
+/// is missing or broken. Two keys that name the same project (`C:\a\b` and
+/// `C:/a/b`) collapse into one: the LAST in file order wins, so the entry
+/// written or edited most recently below the others is the one used.
 Map<String, Object?> _read(String file) {
   try {
     final f = File(file);
     if (!f.existsSync()) return <String, Object?>{};
     final json = jsonDecode(f.readAsStringSync());
-    return json is Map<String, Object?> ? json : <String, Object?>{};
+    if (json is! Map<String, Object?>) return <String, Object?>{};
+    return <String, Object?>{
+      for (final entry in json.entries) projectKey(entry.key): entry.value,
+    };
   } on FormatException {
     return <String, Object?>{};
   } on FileSystemException {
@@ -45,7 +55,8 @@ String? savedFlavor(String file, String projectDir) {
 }
 
 /// Saves [flavor] for [projectDir] in [file], keeping the other projects (a
-/// broken file is replaced). Throws [FileSystemException].
+/// broken file is replaced). The file is rewritten with normalized keys
+/// (see [_read] for keys that collapse). Throws [FileSystemException].
 void saveFlavor(String file, String projectDir, String flavor) {
   final settings = _read(file);
   final key = projectKey(projectDir);
