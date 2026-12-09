@@ -192,7 +192,19 @@ void main() {
           await ServeRig.start(longPollTimeout: const Duration(seconds: 15));
       final token = await rig.pair();
       final held = poll(rig, token).then<void>((_) {}, onError: (Object _) {});
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Only a held poll makes serve report a phone as seen "now": move the
+      // clock a second at a time until it does, so the poll is known to be held.
+      var registered = false;
+      for (var i = 0; i < 300 && !registered; i++) {
+        rig.clock.advance(const Duration(seconds: 1));
+        final seenNow =
+            DateTime.parse((await listed(rig))['lastSeen']! as String);
+        registered = seenNow == rig.clock.now;
+        if (!registered) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }
+      expect(registered, isTrue, reason: 'the poll was never held');
       rig.clock.advance(const Duration(minutes: 2));
       await rig.server.close();
       await held;
@@ -214,6 +226,76 @@ void main() {
       final rig = await ServeRig.start();
       await rig.server.close();
       expect(File(rig.devicesFile).existsSync(), isFalse);
+    });
+  });
+
+  group('which phone is which (A8)', () {
+    // `/control/devices` gives every phone its `id` (the id of the devices
+    // file: from the token, but not the token), so two entries of one model
+    // are told apart; `ControlDevice.id`, `PairedDevice.id`.
+    test('each phone has an id; it is the file id, never the token', () async {
+      final rig = await ServeRig.start();
+      final a = await rig.pair(installId: 'install-aaaaaaaaaaaaaaaa');
+      await rig.pair(installId: 'install-bbbbbbbbbbbbbbbb');
+      final list = ((await rig.send('GET', rig.control('/control/devices'),
+                  headers: rig.secret))
+              .map['devices']! as List)
+          .cast<Map<String, Object?>>();
+      final file = ((jsonDecode(File(rig.devicesFile).readAsStringSync())
+              as Map<String, Object?>)['devices']! as List)
+          .cast<Map<String, Object?>>();
+      expect(list.map((d) => d['id']).toSet(), hasLength(2));
+      expect(
+          list.map((d) => d['id']).toList(), file.map((d) => d['id']).toList());
+      expect(jsonEncode(list), isNot(contains(a)));
+      expect(rig.server.pairedDevices.map((d) => d.id).toList(),
+          list.map((d) => d['id']).toList());
+    });
+
+    test('a phone pairing again keeps its id', () async {
+      final rig = await ServeRig.start();
+      await rig.pair(installId: 'install-aaaaaaaaaaaaaaaa');
+      final before = (await listed(rig))['id'];
+      await rig.pair(installId: 'install-aaaaaaaaaaaaaaaa');
+      expect((await listed(rig))['id'], before);
+    });
+  });
+
+  group('the host a phone paired with (A9)', () {
+    // The devices file keeps `pairedHost`: the host of the request that
+    // paired (the `Host` header without its port); a phone that pairs again
+    // gets the new one. Not in `/control/devices`.
+    test('it is stored at pairing', () async {
+      final rig = await ServeRig.start();
+      await rig.pair();
+      expect(stored(rig)['pairedHost'], '127.0.0.1');
+      expect((await listed(rig)).containsKey('pairedHost'), isFalse);
+    });
+
+    test('a phone pairing again from another host gets the new one', () async {
+      final rig = await ServeRig.start();
+      await rig.pair(installId: 'install-aaaaaaaaaaaaaaaa');
+      final file = File(rig.devicesFile);
+      file.writeAsStringSync(
+          file.readAsStringSync().replaceAll('127.0.0.1', '192.168.1.20'));
+      await rig.server.close();
+      final second = await ServeRig.start(devicesFile: rig.devicesFile);
+      await second.pair(installId: 'install-aaaaaaaaaaaaaaaa');
+      expect(stored(second)['pairedHost'], '127.0.0.1');
+    });
+
+    test('it survives a restart, and an old file without it loads', () async {
+      final first = await ServeRig.start();
+      await first.pair();
+      final file = File(first.devicesFile);
+      final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      ((json['devices']! as List).single as Map<String, Object?>)
+          .remove('pairedHost');
+      file.writeAsStringSync(jsonEncode(json));
+      await first.server.close();
+      final second = await ServeRig.start(devicesFile: first.devicesFile);
+      expect(await listed(second), isNotNull);
+      expect(stored(second).containsKey('pairedHost'), isFalse);
     });
   });
 

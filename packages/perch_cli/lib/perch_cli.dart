@@ -46,7 +46,7 @@ export 'src/build_hooks.dart'
         flutterBreaksBuildHooks,
         packagesWithBuildHooks;
 export 'src/common.dart' show ProcessRunner, ProcessStarter;
-export 'src/device_label.dart' show deviceLabel;
+export 'src/device_label.dart' show deviceLabel, sanitizeForTerminal;
 export 'src/serve/serve.dart' show formatCooldown;
 export 'src/jdk.dart'
     show

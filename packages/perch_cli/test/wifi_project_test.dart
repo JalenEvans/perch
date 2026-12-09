@@ -287,6 +287,108 @@ void main() {
     });
   });
 
+  group('run: the quiet-phone watch is per device (A8)', () {
+    // No background polls here: a status post sets a phone's last-seen to the
+    // clock at that moment, so staging the posts between clock jumps decides
+    // exactly which phone is quiet when. Nothing waits for a timer.
+    int fronts(WifiRig rig) =>
+        'bring the app to the front'.allMatches(rig.outText).length;
+    Future<void> pause([int ms = 700]) =>
+        Future<void>.delayed(Duration(milliseconds: ms));
+    const twenty = Duration(seconds: 20);
+    const fifteen = Duration(seconds: 15);
+
+    test('an in-touch phone never triggers it, whatever sits beside it',
+        () async {
+      final rig = await WifiRig.start();
+      final a = await rig.pair(model: 'SM-S936U');
+      final b = await rig.pair(
+          model: 'SM-S936U', shellVersionName: projectShell(rig, '0f0f0f0f'));
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0);
+      await rig.serve.postStatus(a, phoneStatus());
+      await rig.serve.postStatus(b, phoneStatus(vm: 'http://10.0.0.9:1/b=/'));
+      final done = Completer<void>();
+      final result = rig.go(<String>['wifi', 'run'],
+          terminate: done.future, wifiFreshness: const Duration(seconds: 30));
+      await waitFor(() => rig.outText.contains('listening on'));
+      expect(rig.outText, isNot(contains('10.0.0.9')));
+      rig.serve.clock.advance(twenty);
+      await rig.serve.postStatus(a, phoneStatus()); // a is in touch
+      rig.serve.clock.advance(fifteen);
+      // a: 15 s ago. b: 35 s ago, quiet, but not a phone of this session.
+      await pause();
+      expect(fronts(rig), 0, reason: rig.outText);
+      done.complete();
+      expect(await result, 0);
+    });
+
+    test('one line per lapse per device, not a flip between two', () async {
+      final rig = await WifiRig.start();
+      final a = await rig.pair(model: 'SM-S936U');
+      final b = await rig.pair(model: 'SM-S936U');
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0);
+      await rig.serve.postStatus(a, phoneStatus());
+      await rig.serve.postStatus(b, phoneStatus());
+      final done = Completer<void>();
+      final result = rig.go(<String>['wifi', 'run'],
+          terminate: done.future, wifiFreshness: const Duration(seconds: 30));
+      await waitFor(() => rig.outText.contains('listening on'));
+      rig.serve.clock.advance(twenty);
+      await rig.serve.postStatus(b, phoneStatus());
+      rig.serve.clock.advance(fifteen); // a: 35 s, b: 15 s
+      await waitFor(() => fronts(rig) == 1);
+      await pause(1000);
+      expect(fronts(rig), 1, reason: 'a is quiet once, and b is in touch');
+      rig.serve.clock.advance(twenty); // now b: 35 s
+      await waitFor(() => fronts(rig) == 2);
+      await pause(500);
+      expect(fronts(rig), 2, reason: 'b lapsed once; a is not repeated');
+      done.complete();
+      expect(await result, 0);
+    });
+
+    test("another app's phone is not watched: kind, key, engine and app",
+        () async {
+      final rig = await WifiRig.start();
+      const key = 'a1b2c3d4';
+      final mine = await rig.pair(
+          model: 'SM-S936U', shellVersionName: projectShell(rig, key));
+      final other = await rig.pair(
+          model: 'SM-S936U', shellVersionName: projectShell(rig, key));
+      await rig.serve.publish(rig.serve.publishBody()
+        ..['shellKind'] = 'project'
+        ..['appId'] = 'com.example.app');
+      for (final (t, app) in <(String, String)>[
+        (mine, 'com.example.app'),
+        (other, 'com.other.app'),
+      ]) {
+        await rig.serve.send(
+          'GET',
+          rig.serve.main('/v1/session', <String, String>{'since': '0'}),
+          headers: <String, String>{
+            ...rig.serve.bearer(t),
+            'x-perch-app': app,
+          },
+        );
+      }
+      await rig.serve.postStatus(mine, phoneStatus());
+      await rig.serve
+          .postStatus(other, phoneStatus(vm: 'http://10.0.0.9:1/o=/'));
+      final done = Completer<void>();
+      final result = rig.go(<String>['wifi', 'run'],
+          terminate: done.future, wifiFreshness: const Duration(seconds: 30));
+      await waitFor(() => rig.outText.contains('listening on'));
+      expect(rig.outText, isNot(contains('10.0.0.9')));
+      rig.serve.clock.advance(twenty);
+      await rig.serve.postStatus(mine, phoneStatus());
+      rig.serve.clock.advance(fifteen); // other: 35 s, mine: 15 s
+      await pause();
+      expect(fronts(rig), 0, reason: 'the other app is quiet, not watched');
+      done.complete();
+      expect(await result, 0);
+    });
+  });
+
   group('run judges only the phones the session is for', () {
     const key = 'a1b2c3d4';
 

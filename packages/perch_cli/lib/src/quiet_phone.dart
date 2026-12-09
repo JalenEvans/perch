@@ -1,3 +1,5 @@
+import 'device_label.dart' show sanitizeForTerminal;
+
 /// Notices when a phone that runs the app goes quiet (the app went to the
 /// background, the phone locked or left the Wi-Fi), for `perch serve` and
 /// `perch wifi run`: one line per lapse, and how to reattach once.
@@ -29,6 +31,7 @@ class QuietPhoneWatch {
       return const <String>[];
     }
     if (!_quiet.add(key)) return const <String>[];
+    model = sanitizeForTerminal(model); // the phone's text
     final lines = <String>[
       '$model has not been in touch for ${freshness.inSeconds} s: bring the '
           'app to the front (unlock the phone and open it) so it reconnects.',

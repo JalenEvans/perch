@@ -10,6 +10,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../device_label.dart' show sanitizeForTerminal;
 import '../host_env.dart';
 import '../paths.dart';
 import '../protocol/protocol.dart';
@@ -334,7 +335,16 @@ class PairedDevice {
     this.status,
     required this.lastSeen,
     this.appId,
+    this.id = '',
+    this.pairedHost,
   });
+
+  /// The id of its entry in the devices file (from its token, but not the
+  /// token): tells two phones of one model apart.
+  final String id;
+
+  /// The host it paired with (the `Host` of its pairing request), if known.
+  final String? pairedHost;
 
   /// The device, as it described itself when it paired (its
   /// `shellVersionName` as its latest request said).
@@ -401,6 +411,9 @@ class _Device {
 
   /// The app it talks from (`X-Perch-App`), once known.
   String? appId;
+
+  /// The host of its pairing request (no port), if known.
+  String? pairedHost;
   final DateTime pairedAt;
   DateTime lastSeen;
   DeviceStatus? status;
@@ -423,6 +436,23 @@ class _Device {
 }
 
 /// A published session: the manifest and the bytes it names, by SHA-256.
+final RegExp _hostName = RegExp(r'^[A-Za-z0-9.-]{1,253}$');
+
+/// [host] when it may be kept as the host a phone paired with: a host name
+/// or IPv4 address (`^[A-Za-z0-9.-]{1,253}$`) or a bracketed IPv6 literal
+/// (`[fd00::1]`; a bare IPv6 address is bracketed); else null. It is printed
+/// in a warning, so nothing else is kept.
+String? safePairedHost(String? host) {
+  if (host == null) return null;
+  if (_hostName.hasMatch(host)) return host;
+  final bracketed = host.startsWith('[') && host.endsWith(']');
+  final inner = bracketed ? host.substring(1, host.length - 1) : host;
+  if (!inner.contains(':')) return null;
+  final address = InternetAddress.tryParse(inner);
+  if (address == null || address.type != InternetAddressType.IPv6) return null;
+  return '[$inner]';
+}
+
 /// A project app the landing page offers next to the generic shell.
 class _OfferedApp {
   _OfferedApp(this.appId, this.projectName);
@@ -562,6 +592,8 @@ class PerchServer {
       for (final device in _devices)
         PairedDevice(
           appId: device.appId,
+          id: device.id,
+          pairedHost: device.pairedHost,
           info: device.info,
           status: device.status,
           lastSeen: device.seenAt(_config.clock()),
@@ -808,6 +840,10 @@ class PerchServer {
       );
       return _error(request, HttpStatus.forbidden, 'wrong_code');
     }
+    // The address the phone reached this computer on (the Host of its
+    // request, no port): a serve started on another one says so.
+    final pairedHost =
+        safePairedHost(request.headers.host ?? request.requestedUri.host);
     // A pairing ends the escalation.
     _lockCount = 0;
     _reopensAt = null;
@@ -821,17 +857,20 @@ class PerchServer {
         ? -1
         : _devices.indexWhere((d) => d.info.installId == installId);
     if (same < 0) {
-      _devices.add(_Device.paired(token, pair.device, now));
+      _devices.add(
+          _Device.paired(token, pair.device, now)..pairedHost = pairedHost);
     } else {
       _devices[same] =
-          _Device.paired(token, pair.device, now, id: _devices[same].id);
+          _Device.paired(token, pair.device, now, id: _devices[same].id)
+            ..pairedHost = pairedHost;
     }
     _pairedModels.add(pair.device.model);
     final response = PairResponse(token: token, serverName: _config.serverName);
     _usedCodes.add(_UsedCode(code, pair.attemptId, response, now));
     issuePairingCode();
     _config.log(
-      'Paired ${pair.device.model} (Android SDK ${pair.device.androidSdk})',
+      'Paired ${sanitizeForTerminal(pair.device.model)} '
+      '(Android SDK ${pair.device.androidSdk})',
     );
     // Remembered before the phone gets its token, so a restart right after
     // still knows it.
@@ -885,6 +924,8 @@ class PerchServer {
               ...d.infoJson,
               if (d.info.installId != null) 'installId': d.info.installId,
               if (d.appId != null) 'appId': d.appId,
+              if (safePairedHost(d.pairedHost) != null)
+                'pairedHost': d.pairedHost,
               'tokenSha256': d.tokenSha256,
               'pairedAt': d.pairedAt.toUtc().toIso8601String(),
               'lastSeen': d.seenAt(now).toUtc().toIso8601String(),
@@ -970,6 +1011,7 @@ class PerchServer {
     final lastSeen = entry['lastSeen'];
     final installId = entry['installId'];
     final appId = entry['appId'];
+    final pairedHost = entry['pairedHost'];
     if (appId != null && (appId is! String || !isValidAppId(appId))) {
       return null;
     }
@@ -997,7 +1039,9 @@ class PerchServer {
       ),
       pairedAt: paired,
       lastSeen: seen,
-    )..appId = appId as String?;
+    )
+      ..appId = appId as String?
+      ..pairedHost = pairedHost is String ? safePairedHost(pairedHost) : null;
   }
 
   /// Takes a valid `X-Perch-Shell` / `X-Perch-App` of an authorized request
@@ -1172,7 +1216,8 @@ $appButton<p><a class="button" href="$intent">Open in Perch</a></p>
       ..statusSeq = ++_statusSeq;
     if (previous?.state != status.state || previous?.rev != status.rev) {
       _config.log(
-        '${device.info.model}: ${status.state.name} (rev ${status.rev})',
+        '${sanitizeForTerminal(device.info.model)}: ${status.state.name} '
+        '(rev ${status.rev})',
       );
     }
     _statused.fire();
@@ -1225,6 +1270,7 @@ $appButton<p><a class="button" href="$intent">Open in Perch</a></p>
             'engineRev': manifest.engineRev,
             'shellKey': manifest.shellKey,
             'shellKind': manifest.shellKind,
+            if (manifest.appId != null) 'appId': manifest.appId,
           },
         });
       case '/control/app':
@@ -1415,6 +1461,7 @@ $appButton<p><a class="button" href="$intent">Open in Perch</a></p>
           'devices': <Object?>[
             for (final device in _devices)
               <String, Object?>{
+                'id': device.id,
                 ...device.infoJson,
                 if (device.appId != null) 'appId': device.appId,
                 'status': device.status?.toJson(),

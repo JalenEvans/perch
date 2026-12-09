@@ -46,6 +46,7 @@ class ControlSession {
     this.engineRev,
     this.shellKey,
     this.shellKind,
+    this.appId,
   });
 
   /// The published revision; 0 before anything is published.
@@ -55,6 +56,9 @@ class ControlSession {
   final String? engineRev;
   final String? shellKey;
   final String? shellKind;
+
+  /// The project app a project session is for, when known.
+  final String? appId;
 }
 
 /// A device as `GET /control/devices` describes it.
@@ -66,7 +70,12 @@ class ControlDevice {
     required this.status,
     required this.lastSeen,
     this.appId,
+    this.id = '',
   });
+
+  /// The id of its entry in serve's devices file (tells two phones of one
+  /// model apart; never the token).
+  final String id;
 
   /// `Build.MODEL`.
   final String model;
@@ -148,6 +157,7 @@ class ControlClient {
       engineRev: text('engineRev'),
       shellKey: text('shellKey'),
       shellKind: text('shellKind'),
+      appId: text('appId'),
     );
   }
 
@@ -189,6 +199,7 @@ class ControlClient {
       status: status,
       lastSeen: seen is String ? DateTime.tryParse(seen) : null,
       appId: item['appId'] is String ? item['appId'] as String : null,
+      id: item['id'] is String ? item['id'] as String : '',
     );
   }
 

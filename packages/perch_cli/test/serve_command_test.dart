@@ -796,6 +796,115 @@ void main() {
     });
   });
 
+  group('two phones of one model: the quiet line is per device', () {
+    int fronts(ServeCli cli) => 'bring the app to the front'
+        .allMatches(cli.outText.toLowerCase())
+        .length;
+    Future<void> pause() =>
+        Future<void>.delayed(const Duration(milliseconds: 400));
+
+    test('one line each, however often it looks', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final a = await cli.pair(installId: 'install-aaaaaaaaaaaaaaaa');
+      await waitFor(() => cli.banners == 2);
+      final b = await cli.pair(installId: 'install-bbbbbbbbbbbbbbbb');
+      // Staged by status posts (each sets that phone's last-seen to the clock
+      // then), so no tick of serve can see the wrong phone as quiet.
+      await cli.status(a, phoneStatus());
+      cli.clock.advance(const Duration(seconds: 20));
+      await cli.status(b, phoneStatus());
+      cli.clock.advance(const Duration(seconds: 15)); // a: 35 s, b: 15 s
+      await waitFor(() => fronts(cli) == 1);
+      await pause();
+      await pause();
+      expect(fronts(cli), 1, reason: cli.outText);
+      cli.clock.advance(const Duration(seconds: 20)); // now b: 35 s
+      await waitFor(() => fronts(cli) == 2);
+      await pause();
+      expect(fronts(cli), 2, reason: 'b lapsed once; a is not repeated');
+      await cli.finish();
+    });
+  });
+
+  group('a computer with a new address (A9)', () {
+    const line = 'this computer is now 127.0.0.1: scan the new QR code on '
+        'each phone.';
+
+    Future<ServeCli> restarted(
+      void Function(List<Map<String, Object?>> phones) edit, {
+      int phones = 1,
+    }) async {
+      final first = ServeCli.create();
+      await first.serve();
+      for (var i = 0; i < phones; i++) {
+        if (i > 0) await waitFor(() => first.banners == i + 1);
+        await first.pair(installId: 'install-${'abcdef'[i] * 16}');
+      }
+      await first.finish();
+      final file = File(first.devicesPath);
+      final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      edit((json['devices']! as List).cast<Map<String, Object?>>());
+      file.writeAsStringSync(jsonEncode(json));
+      final second = ServeCli.create(sameHomeAs: first);
+      // The warning is printed in the same step as the banner serve() waits
+      // for: nothing left to wait for.
+      await second.serve();
+      return second;
+    }
+
+    test('one line names the old host and the new one', () async {
+      final cli = await restarted(
+          (phones) => phones.single['pairedHost'] = '192.168.1.20');
+      expect(
+        cli.outText,
+        contains('Remembered phones paired with 192.168.1.20; $line'),
+      );
+      expect('Remembered phones paired with'.allMatches(cli.outText),
+          hasLength(1));
+      expect(cli.outText, isNot(contains('install-')));
+      await cli.finish();
+    });
+
+    test('several old hosts: sorted, once each', () async {
+      final cli = await restarted((phones) {
+        phones[0]['pairedHost'] = '192.168.1.20';
+        phones[1]['pairedHost'] = '10.0.0.5';
+        phones[2]['pairedHost'] = '192.168.1.20';
+      }, phones: 3);
+      expect(
+        cli.outText,
+        contains('Remembered phones paired with 10.0.0.5, 192.168.1.20; '
+            '$line'),
+      );
+      await cli.finish();
+    });
+
+    test('phones that paired with this address are not counted', () async {
+      final cli = await restarted((phones) {
+        phones[0]['pairedHost'] = '192.168.1.20';
+      }, phones: 2);
+      expect(
+        cli.outText,
+        contains('Remembered phones paired with 192.168.1.20; $line'),
+      );
+      await cli.finish();
+    });
+
+    test('the same address: nothing', () async {
+      final cli = await restarted((phones) {});
+      expect(cli.outText, isNot(contains('Remembered phones paired with')));
+      await cli.finish();
+    });
+
+    test('an old file without the field: nothing', () async {
+      final cli =
+          await restarted((phones) => phones.single.remove('pairedHost'));
+      expect(cli.outText, isNot(contains('Remembered phones paired with')));
+      await cli.finish();
+    });
+  });
+
   group('stopping perch serve (Ctrl-C)', () {
     test('saves when the phone was last seen', () async {
       final cli = ServeCli.create();

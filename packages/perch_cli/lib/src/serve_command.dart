@@ -204,13 +204,28 @@ Future<int> runServe(
                 lastSeen: d.lastSeen,
                 now: now,
               )).join(', ')}');
+      // Phones paired with another address of this computer (DHCP gave it a
+      // new one) keep calling the old one: say so once.
+      final here = config.host;
+      final old = remembered
+          .map((d) => d.pairedHost)
+          .whereType<String>()
+          .where((h) => h != here)
+          .toSet()
+          .toList()
+        ..sort();
+      if (old.isNotEmpty) {
+        out.writeln('Remembered phones paired with ${old.join(', ')}; this '
+            'computer is now $here: scan the new QR code on each phone.');
+      }
     }
 
     final ttl = config.pairingTtl;
     // Every successful pairing of this run, a phone pairing again included.
     var known = server.pairedModels.length;
     var seenLocks = server.pairingLockCount;
-    final shown = <int, String>{};
+    // Per phone, by its devices-file id: two phones of one model are two.
+    final shown = <String, String>{};
     final quiet = QuietPhoneWatch(_quietAfter);
     final stop = terminate ?? Completer<void>().future;
     var stopping = false;
@@ -225,36 +240,38 @@ Future<int> runServe(
 
       final paired = server.pairedModels;
       for (; known < paired.length; known++) {
-        out.writeln('Phone paired: ${paired[known]}');
+        out.writeln('Phone paired: ${sanitizeForTerminal(paired[known])}');
       }
       final devices = server.pairedDevices;
-      for (var i = 0; i < devices.length; i++) {
-        final status = devices[i].status;
+      for (final device in devices) {
+        final status = device.status;
         if (status == null) {
           // No status yet (or a phone that paired again): its next one is new.
-          shown.remove(i);
+          shown.remove(device.id);
           continue;
         }
         final message = status.message;
-        final line = '${devices[i].info.model}: ${status.state.name}'
-            '${message == null || message.isEmpty ? '' : ' - $message'}';
-        if (shown[i] != line) {
-          shown[i] = line;
+        // The model and message are the phone's text.
+        final line = '${sanitizeForTerminal(device.info.model)}: '
+            '${status.state.name}'
+            '${message == null || message.isEmpty ? '' : ' - ${sanitizeForTerminal(message)}'}';
+        if (shown[device.id] != line) {
+          shown[device.id] = line;
           out.writeln(line);
         }
       }
       // A phone running the app that went quiet: one line per lapse.
       final now = clock();
-      for (var i = 0; i < devices.length; i++) {
-        final status = devices[i].status;
+      for (final device in devices) {
+        final status = device.status;
         quiet
             .check(
-              i,
-              model: devices[i].info.model,
+              device.id,
+              model: device.info.model,
               running: status != null &&
                   status.state == DeviceState.running &&
                   status.vmServiceUri != null,
-              lastSeen: devices[i].lastSeen,
+              lastSeen: device.lastSeen,
               now: now,
             )
             .forEach(out.writeln);

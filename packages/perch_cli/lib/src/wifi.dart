@@ -179,7 +179,8 @@ Future<int> _ping(
     if (device.status != null &&
         seen != null &&
         now.difference(seen) <= freshness) {
-      out.writeln('${device.model} is connected to perch serve.');
+      out.writeln(
+          '${sanitizeForTerminal(device.model)} is connected to perch serve.');
       return exitOk;
     }
   }
@@ -408,8 +409,8 @@ String _described(ControlDevice d, DateTime now) {
   );
   return parseShellBuildId(d.shellVersionName) == null &&
           parseProjectBuildId(d.shellVersionName) == null
-      ? '$label has ${d.shellVersionName} (not a Perch build)'
-      : '$label has ${d.shellVersionName}';
+      ? '$label has ${sanitizeForTerminal(d.shellVersionName)} (not a Perch build)'
+      : '$label has ${sanitizeForTerminal(d.shellVersionName)}';
 }
 
 /// A phone keeps its pairing when its app is reinstalled; it reports the new
@@ -500,6 +501,12 @@ Future<int> _run(
     final kind = session.shellKind;
     final key = session.shellKey;
     if (kind == null || key == null) return true;
+    // Another project app with the same build (same native code) is not
+    // this run's, when both apps are known.
+    final app = session.appId;
+    if (app != null && device.appId != null && device.appId != app) {
+      return false;
+    }
     final name = device.shellVersionName;
     if (kind == kProjectShell) {
       final id = parseProjectBuildId(name);
@@ -523,8 +530,8 @@ Future<int> _run(
       if (status.state == DeviceState.running && uri != null) {
         out.writeln('The Dart VM service is listening on $uri');
         if (terminate == null) return exitOk;
-        await _watchQuiet(
-            client, device.model, out, stop, clock, freshness, () => stopping);
+        await _watchQuiet(client, forThisSession, out, stop, clock, freshness,
+            () => stopping);
         return exitOk;
       }
       if (status.state == DeviceState.error) failed ??= device;
@@ -533,14 +540,15 @@ Future<int> _run(
           message != null &&
           relayed[device.model] != message) {
         relayed[device.model] = message;
-        out.writeln('${device.model}: $message');
+        out.writeln('${sanitizeForTerminal(device.model)}: '
+            '${sanitizeForTerminal(message)}');
       }
     }
     if (failed != null) {
       final message = failed.status!.message;
       err.writeln(
-        '${failed.model} could not run rev $rev: '
-        '${message == null || message.isEmpty ? 'an error' : message}.',
+        '${sanitizeForTerminal(failed.model)} could not run rev $rev: '
+        '${message == null || message.isEmpty ? 'an error' : sanitizeForTerminal(message)}.',
       );
       return exitProblem;
     }
@@ -561,13 +569,14 @@ Future<int> _run(
   return exitOk;
 }
 
-/// While `flutter run` holds the session (until [stop]): when the phone
-/// [model] that runs it goes quiet for [freshness] (the app went to the
-/// background, the phone locked), says so once per lapse, and once per run
-/// how to reattach.
+/// While `flutter run` holds the session (until [stop]): when a phone of the
+/// session ([watched]) that runs it goes quiet for [freshness] (the app went
+/// to the background, the phone locked), says so once per lapse of that
+/// phone (by its id: two phones of one model are two), and once per run how
+/// to start again. A phone in touch never does.
 Future<void> _watchQuiet(
   ControlClient client,
-  String model,
+  bool Function(ControlDevice device) watched,
   StringSink out,
   Future<void> stop,
   DateTime Function() clock,
@@ -587,13 +596,12 @@ Future<void> _watchQuiet(
     } on ControlException {
       continue; // perch serve went away for a moment: look again.
     }
-    for (final device in devices) {
-      if (device.model != model) continue;
+    for (final device in devices.where(watched)) {
       final status = device.status;
       quiet
           .check(
-            model,
-            model: model,
+            device.id.isEmpty ? device.model : device.id,
+            model: device.model,
             running: status != null &&
                 status.state == DeviceState.running &&
                 status.vmServiceUri != null,

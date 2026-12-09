@@ -217,6 +217,7 @@ void main() {
       await rig.pair(installId: phone);
       final d = (await listed(rig)).single;
       expect(d.keys.toSet(), <String>{
+        'id',
         'model',
         'androidSdk',
         'shellVersionName',

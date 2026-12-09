@@ -129,6 +129,7 @@ void main() {
       expect(devices, hasLength(1));
       final d = devices.single;
       expect(d.keys.toSet(), <String>{
+        'id',
         'model',
         'androidSdk',
         'shellVersionName',
@@ -207,6 +208,7 @@ void main() {
         'tokenSha256',
         'pairedAt',
         'lastSeen',
+        'pairedHost',
       });
       expect(entry['id'], isA<String>());
       expect(entry['id'], isNotEmpty);

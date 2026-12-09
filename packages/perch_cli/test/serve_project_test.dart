@@ -8,7 +8,7 @@ import 'support/serve_rig.dart';
 ///   `project`), `flavor` and `appId` (the last two only with `project`); they
 ///   go into the manifest; invalid ones are 400 naming the field;
 /// - `GET /control/session` is `{rev}` before anything is published, then
-///   `{rev, engineRev, shellKey, shellKind}`;
+///   `{rev, engineRev, shellKey, shellKind}` and `appId` of a project session;
 /// - the landing page always has the generic shell's link; while the published
 ///   session is a project's with an `appId`, it also has `Open <projectName>`
 ///   with `package=<appId>`.
@@ -92,6 +92,7 @@ void main() {
         'engineRev': '371f77202a73',
         'shellKey': 'a1b2c3d4',
         'shellKind': 'project',
+        'appId': 'com.example.app.dev',
       });
       await rig.publish();
       expect((await session())['shellKind'], 'generic');
