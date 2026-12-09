@@ -27,7 +27,8 @@ import 'support/wifi_rig.dart';
 ///   engine;
 /// - once a running phone is quiet for `wifiFreshness`, `run` prints one line
 ///   with `bring the app to the front` per lapse, recovers silently, and gives
-///   the `flutter attach` hint once per run.
+///   once per run, to run `flutter run -d perch-wifi` again with the same
+///   `--dart-define` flags (never `flutter attach`).
 String fp(Directory project, WifiRig rig, {String? flavor}) =>
     computeNativeFingerprint(
       projectDir: project.path,
@@ -236,6 +237,56 @@ void main() {
     });
   });
 
+  group('after the app was reinstalled', () {
+    test('its first request is enough: no new pairing', () async {
+      final rig = await WifiRig.start();
+      final dir = makeProject(const ProjectSpec(helper: true));
+      final token =
+          await rig.pair(shellVersionName: projectShell(rig, '00000000'));
+      expect(await install(rig, dir), 1);
+      expect(rig.errText.toLowerCase(), contains('once after reinstalling'));
+      await rig.serve.send(
+        'GET',
+        rig.serve.main('/v1/session', <String, String>{'since': '0'}),
+        headers: <String, String>{
+          ...rig.serve.bearer(token),
+          'x-perch-shell': projectShell(rig, fp(dir, rig)),
+          'x-perch-app': 'com.example.app',
+        },
+      );
+      expect(await install(rig, dir), 0, reason: rig.errText);
+      expect(rig.serve.server.rev, 1);
+    });
+
+    test('the refusal names each phone with its app and kind', () async {
+      final rig = await WifiRig.start();
+      final token = await rig.serve.pair(
+        shellVersionName: projectShell(rig, '00000000'),
+        installId: 'install-0123456789abcdef',
+      );
+      await rig.serve.send(
+        'GET',
+        rig.serve.main('/v1/session', <String, String>{'since': '0'}),
+        headers: <String, String>{
+          ...rig.serve.bearer(token),
+          'x-perch-app': 'com.example.app',
+        },
+      );
+      await install(rig, makeProject(const ProjectSpec(helper: true)));
+      expect(rig.errText,
+          contains('SM-S936U (com.example.app, project shell, seen '));
+      expect(rig.errText, isNot(contains('install-0123456789abcdef')));
+    });
+
+    test('the generic refusal says so too, with labels', () async {
+      final rig = await WifiRig.start();
+      await rig.pair(shellVersionName: '3.50.0-perch-${rig.engine}-t00000000');
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 1);
+      expect(rig.errText.toLowerCase(), contains('once after reinstalling'));
+      expect(rig.errText, contains('SM-S936U (generic shell, seen '));
+    });
+  });
+
   group('run judges only the phones the session is for', () {
     const key = 'a1b2c3d4';
 
@@ -302,7 +353,10 @@ void main() {
           () => times(rig.outText, 'bring the app to the front') == 1);
       await pause();
       expect(times(rig.outText, 'bring the app to the front'), 1);
-      expect(times(rig.outText, 'flutter attach'), 1);
+      // No `flutter attach`: it would drop the --dart-define values.
+      expect(times(rig.outText, 'flutter attach'), 0);
+      expect(times(rig.outText, '--dart-define'), 1);
+      expect(times(rig.outText, 'flutter run -d perch-wifi'), 1);
 
       await rig.serve.postStatus(token, phoneStatus());
       await pause();
@@ -314,7 +368,8 @@ void main() {
       await waitFor(
           () => times(rig.outText, 'bring the app to the front') == 2);
       await pause();
-      expect(times(rig.outText, 'flutter attach'), 1);
+      expect(times(rig.outText, '--dart-define'), 1);
+      expect(times(rig.outText, 'flutter attach'), 0);
       done.complete();
       expect(await result, 0);
     });

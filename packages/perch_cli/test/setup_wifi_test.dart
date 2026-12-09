@@ -266,31 +266,23 @@ void main() {
       expect(r.calls, isEmpty);
     });
 
-    test('--shell and --flavor go into the perch-wifi commands', () async {
-      for (final (args, options) in <(List<String>, List<String>)>[
-        (<String>['--shell', 'project'], <String>['--shell', 'project']),
-        (<String>['--shell', 'generic'], <String>['--shell', 'generic']),
-        (<String>['--flavor', 'dev'], <String>['--flavor', 'dev']),
-        (
-          <String>['--shell', 'project', '--flavor', 'dev'],
-          <String>['--shell', 'project', '--flavor', 'dev'],
-        ),
-        (<String>['--shell', 'auto'], <String>[]),
-      ]) {
+    // One device entry serves every project: nothing per-project in it.
+    test('--shell generic or project is refused: it is chosen per project',
+        () async {
+      for (final shell in <String>['generic', 'project']) {
         final r = Recorder();
-        expect(await r.go(<String>['setup', '--wifi', '--print', ...args]), 0,
-            reason: '$args ${r.err}');
-        final json = jsonDecode(r.out.toString()) as Map<String, Object?>;
-        final head = <String>[
-          (json['ping']! as List).first as String,
-          'wifi',
-          ...options,
-        ];
-        expect(json['ping'], <String>[...head, 'ping'], reason: '$args');
-        expect(json['install'], <String>[...head, 'install', r'${localPath}']);
-        expect(json['uninstall'], <String>[...head, 'uninstall']);
-        expect(json['runDebug'], <String>[...head, 'run']);
+        expect(await r.go(<String>['setup', '--wifi', '--shell', shell]), 64);
+        expect(r.err.toString(), contains('per project'));
+        expect(r.calls, isEmpty);
       }
+    });
+
+    test('--shell auto is accepted and not written', () async {
+      final r = Recorder();
+      expect(
+          await r.go(<String>['setup', '--wifi', '--print', '--shell', 'auto']),
+          0);
+      expect(r.out.toString(), isNot(contains('--shell')));
     });
 
     test('--flavor with --shell generic is a usage error', () async {

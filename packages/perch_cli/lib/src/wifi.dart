@@ -15,6 +15,8 @@ import 'serve/serve.dart';
 import 'android.dart' show projectDebugApplicationId;
 import 'project_build.dart' show planProjectShell, projectUsesKotlin;
 import 'project_inputs.dart' show nativePluginNames;
+import 'device_label.dart';
+import 'project_settings.dart';
 import 'quiet_phone.dart';
 import 'shell_build.dart' show ShellHost, planGenericShell, resolveFlutterSdk;
 import 'shell_choice.dart';
@@ -125,7 +127,7 @@ Future<int> runWifi(
       return _guard(
         err,
         () => _install(host, rest.single, out, err,
-            preference: preference, flavor: flavor),
+            preference: preference, flavor: flavor, now: clock()),
       );
     default: // run
       return _guard(err, () async {
@@ -197,6 +199,7 @@ Future<int> _install(
   StringSink err, {
   required ShellPreference preference,
   required String? flavor,
+  required DateTime now,
 }) async {
   final bundle = localPath.length > 1
       ? localPath.replaceFirst(RegExp(r'[/\\]+$'), '')
@@ -217,7 +220,7 @@ Future<int> _install(
   );
   if (choice.kind == ShellKind.project) {
     return _installProject(
-        host, client, project, bundle, kernel, out, err, flavor);
+        host, client, project, bundle, kernel, out, err, flavor, now);
   }
 
   final devices = await client.devices();
@@ -242,7 +245,7 @@ Future<int> _install(
         id.templateHash == plan.key;
   });
   if (matching.isEmpty) {
-    err.writeln(_mismatch(devices, wanted));
+    err.writeln(_mismatch(devices, wanted, now));
     return exitProblem;
   }
 
@@ -315,18 +318,34 @@ Future<int> _installProject(
   File kernel,
   StringSink out,
   StringSink err,
-  String? flavor,
+  String? optionFlavor,
+  DateTime now,
 ) async {
   // The Wi-Fi loader is Kotlin: a Java-only app has only the adb loader.
   if (!projectUsesKotlin(project)) {
     err.writeln(
       'This project needs the project shell (its own app), and its Android '
       'app has no Kotlin, which the Perch Wi-Fi loader needs. Run it over '
-      'adb instead (`${_setupCommand(flavor)}`, then `flutter run -d '
+      'adb instead (`${_setupCommand(optionFlavor)}`, then `flutter run -d '
       'perch`), or add Kotlin to android/app to use Wi-Fi.',
     );
     return exitProblem;
   }
+  // One perch-wifi entry serves every project: the flavor is this
+  // project's (see resolveProjectFlavor).
+  final resolved = resolveProjectFlavor(
+    project,
+    option: optionFlavor,
+    projectsFile: projectsFilePath(
+      environment: host.environment,
+      operatingSystem: host.operatingSystem,
+    ),
+  );
+  if (resolved.problem != null) {
+    err.writeln(resolved.problem);
+    return exitProblem;
+  }
+  final flavor = resolved.flavor;
   final sdk = await resolveFlutterSdk(host);
   if (sdk == null) return exitProblem;
   final plan = planProjectShell(host, sdk, projectDir: project, flavor: flavor);
@@ -350,13 +369,13 @@ Future<int> _installProject(
             ? 'No phone is paired with perch serve.'
             : 'No paired phone has the project shell this project needs '
                 '(${plan.buildName}): '
-                '${devices.map(_described).join('; ')}.',
+                '${devices.map((d) => _described(d, now)).join('; ')}.',
       )
       ..writeln(
         'Install it once over adb (USB or adb wireless debugging): run '
         '`${_setupCommand(flavor)}`, then `flutter run -d perch`. Then scan '
         'the QR code `perch serve` shows with the phone and tap "Open '
-        '${_projectName(project)}" to pair the app.',
+        '${_projectName(project)}" to pair the app. $_reinstalled',
       );
     return exitProblem;
   }
@@ -378,23 +397,35 @@ Future<int> _installProject(
   );
 }
 
-String _described(ControlDevice d) =>
-    parseShellBuildId(d.shellVersionName) == null &&
-            parseProjectBuildId(d.shellVersionName) == null
-        ? '${d.model} has ${d.shellVersionName} (not a Perch build)'
-        : '${d.model} has ${d.shellVersionName}';
+/// [d] named for people ([deviceLabel]) with the build it runs.
+String _described(ControlDevice d, DateTime now) {
+  final label = deviceLabel(
+    model: d.model,
+    shellVersionName: d.shellVersionName,
+    appId: d.appId,
+    lastSeen: d.lastSeen,
+    now: now,
+  );
+  return parseShellBuildId(d.shellVersionName) == null &&
+          parseProjectBuildId(d.shellVersionName) == null
+      ? '$label has ${d.shellVersionName} (not a Perch build)'
+      : '$label has ${d.shellVersionName}';
+}
 
-String _mismatch(List<ControlDevice> devices, String wanted) {
-  final described = devices.map((d) {
-    final id = parseShellBuildId(d.shellVersionName);
-    return id == null
-        ? '${d.model} has ${d.shellVersionName} (not a Perch shell build)'
-        : '${d.model} has ${d.shellVersionName}';
-  }).join('; ');
+/// A phone keeps its pairing when its app is reinstalled; it reports the new
+/// build with its next request.
+const String _reinstalled =
+    'If you just reinstalled it, open the app on the phone once after '
+    'reinstalling (with perch serve running): it then reports its new build, '
+    'no new pairing needed, and this works.';
+
+String _mismatch(List<ControlDevice> devices, String wanted, DateTime now) {
+  final described = devices.map((d) => _described(d, now)).join('; ');
   return 'No paired phone has the Perch shell this project needs '
       '($wanted): $described. Install the matching shell once over adb '
       '(USB or adb wireless debugging): run `perch prepare`, then '
-      '`flutter run -d perch`. Then open Perch on the phone again.';
+      '`flutter run -d perch`. Then open Perch on the phone again. '
+      '$_reinstalled';
 }
 
 /// The `name:` of the project's pubspec, else the directory's name.

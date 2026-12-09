@@ -8,6 +8,7 @@ import 'android.dart';
 import 'build_hooks.dart';
 import 'common.dart';
 import 'host_env.dart';
+import 'project_settings.dart';
 import 'sdk.dart' show FileReader, SdkDetectionException, readFlutterSdk;
 import 'shell_choice.dart' show ShellPreference;
 import 'shell_options.dart';
@@ -60,21 +61,14 @@ Map<String, Object?> perchCustomDeviceJson({
 ///
 /// Every command array starts with [perchCommand]. There is no port
 /// forwarding: the shell's VM service is reachable over the LAN as it is.
-/// Optional entries the Flutter tool doesn't need are explicit nulls.
+/// Optional entries the Flutter tool doesn't need are explicit nulls. Nothing
+/// in it is per project: `perch wifi install` chooses the shell for the
+/// project it runs in, with the flavor saved for it (`setup --wifi --flavor`).
 Map<String, Object?> perchWifiCustomDeviceJson({
   List<String> perchCommand = const <String>['perch'],
-  String? shell,
-  String? flavor,
 }) {
-  // `--shell generic|project` (auto, the default, is left out) and
-  // `--flavor` go before the subcommand, as with the adb device.
-  List<String> wifi(List<String> args) => <String>[
-        ...perchCommand,
-        'wifi',
-        if (shell != null && shell != 'auto') ...<String>['--shell', shell],
-        if (flavor != null) ...<String>['--flavor', flavor],
-        ...args,
-      ];
+  List<String> wifi(List<String> args) =>
+      <String>[...perchCommand, 'wifi', ...args];
 
   return <String, Object?>{
     'id': 'perch-wifi',
@@ -290,6 +284,7 @@ Future<int> runSetup(
     );
   }
   final wifi = results['wifi'] as bool;
+  String? wifiFlavor;
   final Map<String, Object?> json;
   if (wifi) {
     // The adb serial means nothing over Wi-Fi: refuse it, whatever value.
@@ -300,20 +295,27 @@ Future<int> runSetup(
         setupUsage(parser),
       );
     }
-    final flavor = flavorOption(results, setupUsage(parser));
+    // One perch-wifi entry serves every project: `perch wifi install`
+    // chooses the shell per project, and takes this project's flavor from
+    // projects.json.
     final shell = shellOption(results);
-    if (flavor != null && shell == ShellPreference.generic) {
+    if (shell != ShellPreference.auto) {
       throw UsageException(
-        '--flavor is for the project shell; it cannot be used with '
-        '--shell generic.',
+        '--shell ${shell.name} cannot be used with --wifi: over Wi-Fi the '
+        'shell is chosen per project, by `perch wifi install`.',
         setupUsage(parser),
       );
     }
-    json = perchWifiCustomDeviceJson(
-      perchCommand: perchCommand,
-      shell: shell == ShellPreference.auto ? null : shell.name,
-      flavor: flavor,
-    );
+    wifiFlavor = flavorOption(results, setupUsage(parser));
+    if (wifiFlavor != null && !File('$projectDir/pubspec.yaml').existsSync()) {
+      err.writeln(
+        '--flavor is saved for the project in the current directory, and '
+        '$projectDir has no pubspec.yaml. Run `perch setup --wifi --flavor '
+        '$wifiFlavor` in the Flutter project.',
+      );
+      return exitProblem;
+    }
+    json = perchWifiCustomDeviceJson(perchCommand: perchCommand);
   } else {
     final flavor = flavorOption(results, setupUsage(parser));
     final shell = shellOption(results);
@@ -362,6 +364,23 @@ Future<int> runSetup(
     'Added the "$id" custom device. Run `flutter devices` to see it'
     '${wifi ? ' (with `perch serve` running and a phone paired)' : ''}.',
   );
+  if (wifiFlavor != null) {
+    final file =
+        projectsFilePath(environment: environment, operatingSystem: os);
+    if (file == null) {
+      err.writeln('Could not save the flavor: the home directory is unknown.');
+      return exitProblem;
+    }
+    try {
+      saveFlavor(file, projectDir, wifiFlavor);
+    } on FileSystemException catch (e) {
+      err.writeln('Could not save the flavor to $file: '
+          '${e.osError?.message ?? e.message}.');
+      return exitProblem;
+    }
+    out.writeln('Saved flavor $wifiFlavor for $projectDir: '
+        '`flutter run -d perch-wifi` uses it in this project.');
+  }
   // A heads-up, never a failure: Flutter 3.38..3.49 can't run build hooks
   // on a custom device.
   final note =
