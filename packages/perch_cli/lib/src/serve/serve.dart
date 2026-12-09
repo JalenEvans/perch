@@ -57,6 +57,7 @@ class PerchServeConfig {
     this.pairingTtl = const Duration(minutes: 10),
     this.pairReplayWindow = const Duration(minutes: 5),
     this.maxPairingAttempts = 5,
+    this.revBase,
     this.pairingLockCooldown = const Duration(seconds: 30),
     this.pairingLockCooldownMax = const Duration(minutes: 10),
     this.longPollTimeout = const Duration(seconds: 25),
@@ -119,6 +120,13 @@ class PerchServeConfig {
 
   /// Wrong codes allowed before pairing locks until a new code is issued.
   final int maxPairingAttempts;
+
+  /// Where revisions count from. Null (the default): every publish gets
+  /// `max(previous rev + 1, the clock in epoch milliseconds)`, so a restarted
+  /// serve's revisions are above every earlier run's and a phone that kept an
+  /// old `lastRev` is never told "nothing new". A number counts on from it
+  /// instead (`0`: 1, 2, 3; for tests). Nothing published is rev 0 either way.
+  final int? revBase;
 
   /// The cooldown after the first lock; it doubles with each further lock
   /// (since the last successful pairing), up to [pairingLockCooldownMax].
@@ -1399,7 +1407,10 @@ $appButton<p><a class="button" href="$intent">Open in Perch</a></p>
     }
 
     // One step: the new manifest and its revision become current together.
-    final rev = _rev + 1;
+    final base = _config.revBase;
+    final rev = base != null
+        ? max(_rev, base) + 1
+        : max(_rev + 1, _config.clock().millisecondsSinceEpoch);
     _session = _Session(
       SessionManifest(
         rev: rev,

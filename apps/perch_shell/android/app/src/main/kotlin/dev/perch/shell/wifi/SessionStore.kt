@@ -20,7 +20,7 @@ data class PairedSession(
     val port: Int,
     val token: String,
     val serverName: String,
-    val lastRev: Int = 0,
+    val lastRev: Long = 0,
 ) {
     val server: ServerInfo get() = ServerInfo(host, port, serverName)
 
@@ -51,7 +51,7 @@ class SessionStore(val root: File) {
                 port = port,
                 token = token,
                 serverName = json.optString("serverName", host),
-                lastRev = json.optInt("lastRev", 0).coerceAtLeast(0),
+                lastRev = json.optLong("lastRev", 0).coerceAtLeast(0),
             )
         } catch (e: JSONException) {
             null
@@ -73,7 +73,7 @@ class SessionStore(val root: File) {
     }
 
     /** Records that the session [rev] was taken. */
-    fun markRev(rev: Int) {
+    fun markRev(rev: Long) {
         val session = session() ?: return
         if (rev > session.lastRev) save(session.copy(lastRev = rev))
     }
@@ -86,7 +86,7 @@ class SessionStore(val root: File) {
      * poll (`since=<lastRev>`) differ from the published rev and be answered
      * at once with the same session, for ever.
      */
-    fun recordRev(rev: Int) {
+    fun recordRev(rev: Long) {
         val session = session() ?: return
         if (rev != session.lastRev) save(session.copy(lastRev = rev))
     }

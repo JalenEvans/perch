@@ -126,7 +126,7 @@ class SyncEngineTest {
         val id: String,
         val kernel: String,
         val assets: Map<String, String>,
-        val rev: Int = 1,
+        val rev: Long = 1,
         val name: String = "hello_app",
         val shellKey: String? = "49e1d99b",
     ) {

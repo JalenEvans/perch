@@ -188,6 +188,28 @@ class SessionStoreTest {
     }
 
     @Test
+    fun lastRevIsALongAndSurvivesAFile() {
+        val big = 1_796_722_200_000L
+        store.save(session.copy(lastRev = big))
+        assertEquals(big, SessionStore(root).session()!!.lastRev)
+        store.recordRev(big + 1)
+        assertEquals(big + 1, store.session()!!.lastRev)
+        store.markRev(big + 5)
+        assertEquals(big + 5, store.session()!!.lastRev)
+        store.markRev(1)
+        assertEquals(big + 5, store.session()!!.lastRev)
+        assertEquals(big + 5, JSONObject(File(root, "session.json").readText()).getLong("lastRev"))
+    }
+
+    @Test
+    fun anOldSmallLastRevStillLoads() {
+        File(root, "session.json").also { it.parentFile.mkdirs() }.writeText(
+            """{"host":"h","port":1,"token":"t","serverName":"n","lastRev":7}""",
+        )
+        assertEquals(7L, store.session()!!.lastRev)
+    }
+
+    @Test
     fun markRevKeepsTheRestOfTheSession() {
         store.save(session)
         store.markRev(9)

@@ -447,7 +447,7 @@ class WifiController(
         // The rev last taken: one that comes straight back again (a serve that
         // keeps answering with it) is waited for with the normal backoff,
         // never taken in a tight loop.
-        var lastTaken: Int? = null
+        var lastTaken: Long? = null
         while (current(gen)) {
             val session = sessions.session() ?: break
             // The first requests after a (re)start, or after a failure, wait

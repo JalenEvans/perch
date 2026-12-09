@@ -125,7 +125,7 @@ sealed class SessionPoll {
  * [http] (which holds the token). A network failure is an [IOException] (the
  * caller retries).
  */
-fun pollSession(http: PerchHttp, since: Int, readTimeoutMs: Int, waitSeconds: Int? = null): SessionPoll {
+fun pollSession(http: PerchHttp, since: Long, readTimeoutMs: Int, waitSeconds: Int? = null): SessionPoll {
     // `wait`: hold this poll at most that long (a short one while a status
     // is still to be sent); an older perch serve ignores it.
     val wait = if (waitSeconds == null) "" else "&wait=$waitSeconds"

@@ -52,7 +52,7 @@ class ProjectSessionLoopTest {
     private val servers = mutableListOf<FakeHttpServer>()
     private val sleeps = mutableListOf<Long>()
     private var restarts = 0
-    private var revAtRestart = -1
+    private var revAtRestart = -1L
     private var time = 1_000_000L
     private val awake = ScreenAwakePolicy({ time })
     private var awakeChanges = 0
@@ -70,7 +70,7 @@ class ProjectSessionLoopTest {
     fun tearDown() = servers.forEach { it.close() }
 
     private fun manifest(
-        rev: Int = 1,
+        rev: Long = 1,
         key: String? = "49e1d99b",
         kind: ShellKind = ShellKind.PROJECT,
         engine: String = "371f77202a73",
@@ -127,7 +127,7 @@ class ProjectSessionLoopTest {
         vmServiceUri = { uri },
         restart = {
             restarts++
-            revAtRestart = sessions.session()?.lastRev ?: -1
+            revAtRestart = sessions.session()?.lastRev ?: -1L
         },
         sleep = { sleeps.add(it) },
         onAwakeChanged = { awakeChanges++ },
@@ -211,6 +211,64 @@ class ProjectSessionLoopTest {
         val reports = server.requests.filter { it.path == "/v1/status" }
             .count { DeviceStatus.fromJson(it.bodyText).state == DeviceState.ERROR }
         assertEquals(sleeps.size + 1, reports)
+    }
+
+    // A restarted perch serve: its revisions are epoch milliseconds, far above
+    // the 1 this phone kept from the run before. It answers like the real one:
+    // the session at once while `since` is not its rev, else a pause.
+    @Test
+    fun aPhoneAtRev1TakesARestartedServesFirstSessionAtOnce() {
+        val big = 1_796_722_200_000L
+        val m = manifest(rev = big)
+        var polls = 0
+        val server = FakeHttpServer { req ->
+            when {
+                req.path == "/v1/status" -> noContent()
+                req.path == "/v1/session" -> {
+                    val since = req.query.removePrefix("since=").substringBefore('&').toLong()
+                    if (++polls >= 3) resumed = false
+                    if (since != big) ok(m) else noContent()
+                }
+                req.path.startsWith("/v1/files/") ->
+                    if (req.path.endsWith(m.kernel.sha256)) Reply.Plain(200, "kernel-$big".toByteArray())
+                    else Reply.Plain(404, reason = "Not Found")
+                else -> Reply.Plain(404, reason = "Not Found")
+            }
+        }
+        servers.add(server)
+        sessions.save(PairedSession("127.0.0.1", server.port, "tok", "dev-laptop", lastRev = 1))
+        run()
+        assertEquals(listOf("since=1"), polls(server).map { it.query }.take(1))
+        assertEquals(1, restarts)
+        assertEquals(big, revAtRestart)
+        assertEquals(big, sessions.session()!!.lastRev)
+        assertEquals("proj1", store.current())
+        assertTrue(sleeps.isEmpty())
+    }
+
+    @Test
+    fun aRefusedBigRevIsRecordedAndNotSpunOn() {
+        val big = 1_796_722_200_000L
+        val m = manifest(rev = big, key = "deadbeef")
+        var polls = 0
+        val server = FakeHttpServer { req ->
+            when {
+                req.path == "/v1/status" -> noContent()
+                req.path == "/v1/session" -> {
+                    val since = req.query.removePrefix("since=").substringBefore('&').toLong()
+                    if (++polls >= 3) resumed = false
+                    if (since != big) ok(m) else noContent()
+                }
+                else -> Reply.Plain(404, reason = "Not Found")
+            }
+        }
+        servers.add(server)
+        sessions.save(PairedSession("127.0.0.1", server.port, "tok", "dev-laptop", lastRev = 1))
+        run()
+        assertEquals(listOf("since=1", "since=$big", "since=$big"), polls(server).map { it.query })
+        assertEquals(big, sessions.session()!!.lastRev)
+        assertEquals(1, statuses(server).count { it.state == DeviceState.ERROR })
+        assertTrue(sleeps.isEmpty())
     }
 
     @Test
@@ -355,7 +413,7 @@ class ProjectSessionLoopTest {
         val s = serve(*bad.map { ok(it) }.toTypedArray())
         run()
         val errors = statuses(s).filter { it.state == DeviceState.ERROR }
-        assertEquals(listOf(1, 2, 3), errors.map { it.rev })
+        assertEquals(listOf(1L, 2L, 3L), errors.map { it.rev })
         for ((m, status) in bad.zip(errors)) {
             assertEquals(
                 incompatibleProjectMessage(m.engineRev, m.shellKey, shell, m.shellKind, m.flavor),

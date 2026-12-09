@@ -276,6 +276,37 @@ void main() {
     });
   });
 
+  group('revisions above 2^31 (epoch milliseconds)', () {
+    test('a manifest and a status round-trip them, small ones still parse', () {
+      for (final rev in <int>[
+        1,
+        2147483647,
+        2147483648,
+        1796722200000,
+        9007199254740991,
+      ]) {
+        final m = SessionManifest.fromJson(
+            copy(golden('session_manifest'))..['rev'] = rev);
+        expect(m.rev, rev);
+        expect(m.toJson()['rev'], rev);
+        final s = DeviceStatus.fromJson(
+            copy(golden('device_status_running'))..['rev'] = rev);
+        expect(s.rev, rev);
+        expect(s.toJson()['rev'], rev);
+      }
+    });
+
+    test('a manifest rev is still an integer of at least 1', () {
+      for (final bad in <Object?>[0, -1, 1.5, '1796722200000']) {
+        expect(
+          () => SessionManifest.fromJson(
+              copy(golden('session_manifest'))..['rev'] = bad),
+          protocolError(contains('rev')),
+        );
+      }
+    });
+  });
+
   group('value equality', () {
     test('equal messages are equal, with equal hash codes', () {
       final a = SessionManifest.fromJson(golden('session_manifest'));

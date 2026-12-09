@@ -251,7 +251,7 @@ data class AssetEntry(val path: String, val sha256: String, val size: Long) {
 
 /** `GET /v1/session`: what the device should run, revision [rev]. */
 data class SessionManifest(
-    val rev: Int,
+    val rev: Long,
     val projectId: String,
     val projectName: String,
     val engineRev: String,
@@ -292,7 +292,7 @@ data class SessionManifest(
     companion object {
         fun fromJson(text: String): SessionManifest {
             val f = message(text, "SessionManifest")
-            val rev = f.int("rev", 1)
+            val rev = f.long("rev", 1)
             val projectId = f.string("projectId")
             if (!isSafeProjectId(projectId)) f.fail("unsafe \"projectId\": \"$projectId\"")
             val projectName = f.string("projectName")
@@ -346,7 +346,7 @@ enum class DeviceState(val wire: String) {
 /** `POST /v1/status`: what the device reports. */
 data class DeviceStatus(
     val projectId: String,
-    val rev: Int,
+    val rev: Long,
     val state: DeviceState,
     val vmServiceUri: String? = null,
     val message: String? = null,
@@ -366,7 +366,7 @@ data class DeviceStatus(
         fun fromJson(text: String): DeviceStatus {
             val f = message(text, "DeviceStatus")
             val projectId = f.string("projectId")
-            val rev = f.int("rev", 0)
+            val rev = f.long("rev", 0)
             if (!f.json.has("state")) f.fail("missing field \"state\"")
             val wire = f.raw("state")
             val state = DeviceState.values().firstOrNull { it.wire == wire }

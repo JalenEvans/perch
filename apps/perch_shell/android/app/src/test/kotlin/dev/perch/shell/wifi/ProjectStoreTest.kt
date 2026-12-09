@@ -100,7 +100,7 @@ class ProjectStoreTest {
 
     private fun manifest(
         id: String = "proj1",
-        rev: Int = 1,
+        rev: Long = 1,
         kernel: String = "kernel-v1",
         assets: Map<String, String> = mapOf(
             "AssetManifest.bin" to "manifest-bytes",
@@ -132,7 +132,7 @@ class ProjectStoreTest {
         assets.values.forEach { cache(it) }
     }
 
-    private fun built(id: String = "proj1", rev: Int = 1): SessionManifest {
+    private fun built(id: String = "proj1", rev: Long = 1): SessionManifest {
         cacheAll()
         return manifest(id = id, rev = rev).also { store.materialize(it) }
     }

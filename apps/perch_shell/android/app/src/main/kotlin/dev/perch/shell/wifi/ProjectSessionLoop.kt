@@ -60,7 +60,7 @@ class ProjectSessionLoop(
         // The rev last taken (DONE): one that comes straight back again (a
         // serve that keeps answering with it) is waited for with the normal
         // backoff, never taken in a tight loop.
-        var lastDone: Int? = null
+        var lastDone: Long? = null
         var http: PerchHttp? = null
         var waitingLogged = false
         // Tried every round until it can be sent (the VM service URI may not

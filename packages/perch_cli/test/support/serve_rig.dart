@@ -120,10 +120,16 @@ class ServeRig {
     String? devicesFile,
     Duration? pairingLockCooldown,
     Duration? pairingLockCooldownMax,
+    // Revisions count 1, 2, ... by default (the tests read better); with
+    // [timeRevs] the server uses its real, clock-based ones.
+    bool timeRevs = false,
+    // The fake clock's start (default: the FakeClock's own).
+    DateTime? startAt,
   }) async {
     final tmp = Directory.systemTemp.createTempSync('perch_serve_');
     addTearDown(() => tmp.deleteSync(recursive: true));
     final clock = FakeClock();
+    if (startAt != null) clock.now = startAt;
     final logs = <String>[];
     // `pairReplayWindow` (default 5 minutes): how long after a code was used
     // the same attempt may ask again and get the same token. Passed only when
@@ -131,6 +137,7 @@ class ServeRig {
     final named = <Symbol, Object?>{
       #host: host,
       #port: port,
+      if (!timeRevs) #revBase: 0,
       #serverName: serverName,
       #stateFile: stateFile,
       #pairingTtl: pairingTtl,
@@ -152,12 +159,19 @@ class ServeRig {
     PerchServeConfig build(Map<Symbol, Object?> arguments) =>
         Function.apply(PerchServeConfig.new, <Object?>[], arguments)
             as PerchServeConfig;
-    PerchServeConfig config;
-    try {
-      config = build(<Symbol, Object?>{...named, #devicesFile: devices});
-    } on NoSuchMethodError {
-      config = build(named);
+    // A server that predates an option is built without it (the option is
+    // dropped from the arguments, nothing else).
+    final arguments = <Symbol, Object?>{...named, #devicesFile: devices};
+    PerchServeConfig? config;
+    for (final optional in <Symbol>[#revBase, #devicesFile]) {
+      try {
+        config = build(arguments);
+        break;
+      } on NoSuchMethodError {
+        arguments.remove(optional);
+      }
     }
+    config ??= build(arguments);
     final server = PerchServer(config);
     await server.start();
     addTearDown(server.close);

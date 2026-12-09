@@ -59,7 +59,7 @@ class BootPlanTest {
 
     private fun wifi(
         time: Long = 2_000_000,
-        rev: Int = 1,
+        rev: Long = 1,
         project: String = id,
         key: String? = "49e1d99b",
         kind: ShellKind = ShellKind.PROJECT,

@@ -50,7 +50,7 @@ class TakeSessionTest {
     private lateinit var sessions: SessionStore
     private val servers = mutableListOf<FakeHttpServer>()
     private var restarts = 0
-    private var revAtRestart = -1
+    private var revAtRestart = -1L
 
     @Before
     fun setUp() {
@@ -63,7 +63,7 @@ class TakeSessionTest {
     fun tearDown() = servers.forEach { it.close() }
 
     private fun manifest(
-        rev: Int,
+        rev: Long,
         key: String? = "49e1d99b",
         kind: ShellKind = ShellKind.GENERIC,
         engine: String = "371f77202a73",
@@ -81,7 +81,7 @@ class TakeSessionTest {
 
     /** What `POST /v1/status` answers, and the rev marked when it arrived. */
     private var statusReply: () -> Reply = { Reply.Plain(204, contentLength = false) }
-    private val revAtPost = mutableListOf<Int>()
+    private val revAtPost = mutableListOf<Long>()
 
     private fun serve(vararg manifests: SessionManifest) {
         val files = manifests.associate { it.kernel.sha256 to "kernel-${it.rev}" }
@@ -104,7 +104,7 @@ class TakeSessionTest {
     private fun take(m: SessionManifest, shell: String = generic) =
         takeSession(m, shell, sessions, store, http, "dev-laptop") {
             restarts++
-            revAtRestart = sessions.session()?.lastRev ?: -1
+            revAtRestart = sessions.session()?.lastRev ?: -1L
         }
 
     private fun statuses() =
@@ -169,7 +169,7 @@ class TakeSessionTest {
         val m = manifest(2, key = "deadbeef")
         serve(m)
         take(m)
-        assertEquals(listOf(0), revAtPost)
+        assertEquals(listOf(0L), revAtPost)
         assertEquals(2, sessions.session()!!.lastRev)
     }
 
@@ -189,7 +189,7 @@ class TakeSessionTest {
         assertEquals(TakeOutcome(TakeResult.DONE, why), take(m))
         assertEquals(2, sessions.session()!!.lastRev)
         assertEquals(2, revAtPost.size)
-        assertEquals(listOf(0, 0), revAtPost)
+        assertEquals(listOf(0L, 0L), revAtPost)
     }
 
     @Test
@@ -207,7 +207,7 @@ class TakeSessionTest {
     // After a perch serve restart its revisions start again at 1, below the
     // rev this phone last saw: what is taken is recorded EXACTLY, with the real
     // SessionStore, or the next poll (since != rev) answers at once for ever.
-    private fun seeded(rev: Int) = sessions.save(sessions.session()!!.copy(lastRev = rev))
+    private fun seeded(rev: Long) = sessions.save(sessions.session()!!.copy(lastRev = rev))
 
     @Test
     fun aRefusedRevisionBelowTheLastSeenIsRecorded() {
@@ -217,7 +217,7 @@ class TakeSessionTest {
         val outcome = take(m)
         assertEquals(TakeResult.DONE, outcome.result)
         assertEquals(1, sessions.session()!!.lastRev)
-        assertEquals("the report went out first", listOf(5), revAtPost)
+        assertEquals("the report went out first", listOf(5L), revAtPost)
     }
 
     @Test
