@@ -211,6 +211,20 @@ void main() {
     });
   });
 
+  group('the line after a publish', () {
+    test('names the phones sanitized', () async {
+      final rig = await WifiRig.start();
+      await rig.pair(model: 'SM-$escape[31mS936U${c(0x202e)}');
+      await rig.pair(model: 'Pixel 9');
+      expect(await rig.go(<String>['wifi', 'install', rig.bundle]), 0,
+          reason: rig.errText);
+      expect(
+          rig.outText, contains('(SM-?[31mS936U?, Pixel 9 will pick it up).'));
+      expect(rig.outText, isNot(contains(escape)));
+      expect(rig.outText, isNot(contains(c(0x202e))));
+    });
+  });
+
   group('perch wifi prints phone text safely', () {
     final hostile = 'SM-$escape[31mS936U';
 

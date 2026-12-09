@@ -31,9 +31,9 @@ class QuietPhoneWatch {
       return const <String>[];
     }
     if (!_quiet.add(key)) return const <String>[];
-    model = sanitizeForTerminal(model); // the phone's text
     final lines = <String>[
-      '$model has not been in touch for ${freshness.inSeconds} s: bring the '
+      // The model is the phone's text.
+      '${sanitizeForTerminal(model)} has not been in touch for ${freshness.inSeconds} s: bring the '
           'app to the front (unlock the phone and open it) so it reconnects.',
       // Not `flutter attach`: it would start without the --dart-define
       // values of the run.

@@ -291,7 +291,8 @@ Future<int> _publish(
     });
     out.writeln(
       'Published $name to perch serve as rev $rev '
-      '(${matching.map((d) => d.model).join(', ')} will pick it up).',
+      '(${matching.map((d) => sanitizeForTerminal(d.model)).join(', ')} will '
+      'pick it up).',
     );
     return exitOk;
   } on FileSystemException catch (e) {
