@@ -57,6 +57,10 @@ class ProjectSessionLoop(
         onAwakeChanged()
         val backoff = Backoff()
         var failures = 0
+        // The rev last taken (DONE): one that comes straight back again (a
+        // serve that keeps answering with it) is waited for with the normal
+        // backoff, never taken in a tight loop.
+        var lastDone: Int? = null
         var http: PerchHttp? = null
         var waitingLogged = false
         // Tried every round until it can be sent (the VM service URI may not
@@ -94,12 +98,21 @@ class ProjectSessionLoop(
                     is SessionPoll.Changed -> {
                         failures = 0
                         contact()
-                        backoff.reset()
-                        log("New session: ${poll.manifest.projectName} rev ${poll.manifest.rev}")
+                        val rev = poll.manifest.rev
+                        if (rev == lastDone) {
+                            backOff(backoff, "rev $rev came straight back")
+                            if (!isResumed()) return
+                        } else {
+                            backoff.reset()
+                        }
+                        log("New session: ${poll.manifest.projectName} rev $rev")
                         when (take(poll.manifest, client, session)) {
                             Taken.RESTARTED -> return
-                            Taken.DONE -> {}
-                            Taken.FAILED -> backOff(backoff, "the sync failed")
+                            Taken.DONE -> lastDone = rev
+                            Taken.FAILED -> {
+                                lastDone = null
+                                backOff(backoff, "the sync failed")
+                            }
                         }
                     }
                     is SessionPoll.Unauthorized -> {

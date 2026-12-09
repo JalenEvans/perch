@@ -78,6 +78,19 @@ class SessionStore(val root: File) {
         if (rev > session.lastRev) save(session.copy(lastRev = rev))
     }
 
+    /**
+     * Records that the session [rev] of the perch serve this phone talks to
+     * now was taken: `lastRev` becomes exactly [rev], also when that is LOWER.
+     * perch serve counts revisions in memory, so a restarted one publishes
+     * rev 1 again; keeping a higher rev of the previous one would make every
+     * poll (`since=<lastRev>`) differ from the published rev and be answered
+     * at once with the same session, for ever.
+     */
+    fun recordRev(rev: Int) {
+        val session = session() ?: return
+        if (rev != session.lastRev) save(session.copy(lastRev = rev))
+    }
+
     /** Ends the pairing; the last server is kept. */
     fun clear() {
         sessionFile.delete()

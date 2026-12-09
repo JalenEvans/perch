@@ -444,6 +444,10 @@ class WifiController(
         // be in the log yet), then once more after each network error.
         val announcer = StatusAnnouncer({ currentStatus() }) { postStatus(http!!, it) }
         var awaited = false
+        // The rev last taken: one that comes straight back again (a serve that
+        // keeps answering with it) is waited for with the normal backoff,
+        // never taken in a tight loop.
+        var lastTaken: Int? = null
         while (current(gen)) {
             val session = sessions.session() ?: break
             // The first requests after a (re)start, or after a failure, wait
@@ -470,9 +474,20 @@ class WifiController(
                     }
                     is SessionPoll.Changed -> {
                         noteContact()
-                        backoff.reset()
+                        val rev = poll.manifest.rev
+                        if (rev == lastTaken) {
+                            Log.w(TAG, "Rev $rev came straight back; waiting before taking it again")
+                            sleep(backoff.nextDelayMs())
+                        } else {
+                            backoff.reset()
+                        }
                         if (!current(gen)) break
-                        if (!take(poll.manifest, client, session)) sleep(backoff.nextDelayMs())
+                        if (take(poll.manifest, client, session)) {
+                            lastTaken = rev
+                        } else {
+                            lastTaken = null
+                            sleep(backoff.nextDelayMs())
+                        }
                     }
                     is SessionPoll.Unauthorized -> {
                         Log.i(TAG, "perch serve at ${session.host}:${session.port} no longer knows this phone")

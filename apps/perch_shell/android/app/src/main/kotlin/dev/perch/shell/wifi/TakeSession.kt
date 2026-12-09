@@ -57,18 +57,18 @@ fun takeSession(
             false
         }
         if (!delivered) return TakeOutcome(TakeResult.FAILED, problem)
-        sessions.markRev(manifest.rev)
+        sessions.recordRev(manifest.rev)
         return TakeOutcome(TakeResult.DONE, problem)
     }
     var restarted = false
     val result = SyncEngine(store, http, serverName, shellVersionName) {
-        sessions.markRev(manifest.rev)
+        sessions.recordRev(manifest.rev)
         restarted = true
         restart()
     }.sync(manifest)
     if (restarted) return TakeOutcome(TakeResult.RESTARTED, null)
     if (result.ok) {
-        sessions.markRev(manifest.rev)
+        sessions.recordRev(manifest.rev)
         return TakeOutcome(TakeResult.DONE, null)
     }
     return TakeOutcome(TakeResult.FAILED, result.message ?: "The sync failed")

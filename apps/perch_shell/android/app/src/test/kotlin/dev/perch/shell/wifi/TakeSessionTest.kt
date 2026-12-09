@@ -204,6 +204,44 @@ class TakeSessionTest {
         }
     }
 
+    // After a perch serve restart its revisions start again at 1, below the
+    // rev this phone last saw: what is taken is recorded EXACTLY, with the real
+    // SessionStore, or the next poll (since != rev) answers at once for ever.
+    private fun seeded(rev: Int) = sessions.save(sessions.session()!!.copy(lastRev = rev))
+
+    @Test
+    fun aRefusedRevisionBelowTheLastSeenIsRecorded() {
+        val m = manifest(1, key = "deadbeef")
+        serve(m)
+        seeded(5)
+        val outcome = take(m)
+        assertEquals(TakeResult.DONE, outcome.result)
+        assertEquals(1, sessions.session()!!.lastRev)
+        assertEquals("the report went out first", listOf(5), revAtPost)
+    }
+
+    @Test
+    fun aSyncedRevisionBelowTheLastSeenIsRecordedBeforeTheRestart() {
+        val m = manifest(1)
+        serve(m)
+        seeded(5)
+        assertEquals(TakeResult.RESTARTED, take(m).result)
+        assertEquals(1, revAtRestart)
+        assertEquals(1, sessions.session()!!.lastRev)
+    }
+
+    @Test
+    fun aRevisionAlreadyCurrentBelowTheLastSeenIsRecorded() {
+        val m = manifest(1)
+        serve(m)
+        take(m)
+        seeded(5)
+        restarts = 0
+        assertEquals(TakeOutcome(TakeResult.DONE, null), take(m))
+        assertEquals(0, restarts)
+        assertEquals(1, sessions.session()!!.lastRev)
+    }
+
     @Test
     fun aLaterCompatibleRevisionSyncsNormally() {
         val refused = manifest(2, key = "deadbeef")

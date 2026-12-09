@@ -24,7 +24,8 @@ import org.junit.rules.TemporaryFolder
  *   host or token, a port outside 1..65535; `serverName` defaults to the host,
  *   `lastRev` to 0 and is never negative), `save(session)` (also records its
  *   server as the last one), `markRev(rev)` (raises `lastRev`, never lowers
- *   it; nothing without a session), `clear()` (ends the pairing, KEEPS the last
+ *   it; nothing without a session), `recordRev(rev)` (sets `lastRev` exactly,
+ *   lower too; nothing without a session), `clear()` (ends the pairing, KEEPS the last
  *   server), `lastServer(): ServerInfo?` (`server.json`; without it, or when it
  *   is unreadable, the session's server, else null) and `saveServer(server)`;
  * - files: `session.json` `{host, port, token, serverName, lastRev}` and
@@ -140,6 +141,49 @@ class SessionStoreTest {
         store.save(session.copy(lastRev = 5))
         store.markRev(2)
         store.markRev(5)
+        assertEquals(5, store.session()!!.lastRev)
+    }
+
+    // `recordRev(rev)` sets `lastRev` exactly, lower included: after a `perch
+    // serve` restart its revisions start again at 1, below what this phone had
+    // seen, and `markRev` would never record them.
+    @Test
+    fun recordRevSetsItExactlyAlsoLower() {
+        store.save(session.copy(lastRev = 5))
+        store.recordRev(1)
+        assertEquals(1, store.session()!!.lastRev)
+        store.recordRev(7)
+        assertEquals(7, store.session()!!.lastRev)
+        store.recordRev(7)
+        assertEquals(7, store.session()!!.lastRev)
+        store.recordRev(0)
+        assertEquals(0, store.session()!!.lastRev)
+    }
+
+    @Test
+    fun recordRevDoesNothingWithoutASession() {
+        store.recordRev(3)
+        assertNull(store.session())
+        assertFalse(File(root, "session.json").exists())
+        store.save(session)
+        store.clear()
+        store.recordRev(3)
+        assertNull(store.session())
+    }
+
+    @Test
+    fun recordRevKeepsTheRestOfTheSession() {
+        store.save(session.copy(lastRev = 5))
+        store.recordRev(1)
+        assertEquals(session.copy(lastRev = 1), store.session())
+        assertEquals(session.server, store.lastServer())
+        assertEquals(listOf("server.json", "session.json"), root.list()!!.sorted())
+    }
+
+    @Test
+    fun markRevStillOnlyRaises() {
+        store.save(session.copy(lastRev = 5))
+        store.markRev(1)
         assertEquals(5, store.session()!!.lastRev)
     }
 

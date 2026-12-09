@@ -137,6 +137,82 @@ class ProjectSessionLoopTest {
     private fun statuses(s: FakeHttpServer) =
         s.requests.filter { it.path == "/v1/status" }.map { DeviceStatus.fromJson(it.bodyText) }
 
+    // A perch serve that was restarted: its revisions start at 1 again, below
+    // the rev this phone saw before (5). It answers like the real one: a poll
+    // whose `since` is not the current rev gets the session at once.
+    private fun restartedServe(currentRev: Int, m: SessionManifest, pausesAfterPolls: Int): FakeHttpServer {
+        var polls = 0
+        val server = FakeHttpServer { req ->
+            when {
+                req.path == "/v1/status" -> noContent()
+                req.path == "/v1/session" -> {
+                    val since = req.query.removePrefix("since=").substringBefore('&').toInt()
+                    if (++polls >= pausesAfterPolls) resumed = false
+                    if (since != currentRev) ok(m) else noContent()
+                }
+                else -> Reply.Plain(404, reason = "Not Found")
+            }
+        }
+        servers.add(server)
+        sessions.save(PairedSession("127.0.0.1", server.port, "tok", "dev-laptop", lastRev = 5))
+        return server
+    }
+
+    @Test
+    fun aRestartedServeIsTakenOnceAndNotSpunOn() {
+        val s = restartedServe(1, manifest(1, key = "deadbeef"), pausesAfterPolls = 3)
+        run()
+        assertEquals(listOf("since=5", "since=1", "since=1"), polls(s).map { it.query })
+        assertEquals(1, statuses(s).count { it.state == DeviceState.ERROR })
+        assertEquals(1, sessions.session()!!.lastRev)
+        assertTrue(sleeps.isEmpty())
+        assertEquals(0, restarts)
+    }
+
+    @Test
+    fun aRestartedServeWithACompatibleSessionRestartsOnce() {
+        val m = manifest(1)
+        val s = restartedServe(1, m, pausesAfterPolls = 5)
+        run(plan = BootPlan(BootSource.OwnBuild, null, null, null))
+        // The kernel is not on this fake server: the sync fails and is retried
+        // after a backoff, not in a tight loop.
+        assertTrue(polls(s).size <= 5)
+        assertEquals(polls(s).size - 1, sleeps.size)
+    }
+
+    // The safeguard behind it: whatever makes the same rev come straight back
+    // (here the stored rev is put back to 5 right after each take, as if
+    // recording it had been lost: `log` runs after the take), it is never taken
+    // twice without a growing wait that nothing resets.
+    @Test
+    fun aRevThatComesStraightBackIsWaitedForWithAGrowingBackoff() {
+        var polls = 0
+        val m = manifest(1, key = "deadbeef")
+        val server = FakeHttpServer { req ->
+            when {
+                req.path == "/v1/status" -> noContent()
+                req.path == "/v1/session" -> {
+                    if (++polls >= 6) resumed = false
+                    ok(m)
+                }
+                else -> Reply.Plain(404, reason = "Not Found")
+            }
+        }
+        servers.add(server)
+        sessions.save(PairedSession("127.0.0.1", server.port, "tok", "dev-laptop", lastRev = 5))
+        ProjectSessionLoop(
+            sessions = sessions, store = store, plan = BootPlan(BootSource.OwnBuild, null, null, null),
+            shellVersionName = shell, awake = awake, isResumed = { resumed }, vmServiceUri = { null },
+            restart = {}, sleep = { sleeps.add(it) },
+            log = { if (it.contains("cannot run in this build")) sessions.recordRev(5) },
+        ).run()
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, 8_000L), sleeps)
+        // One report per take, and a wait before every take but the first.
+        val reports = server.requests.filter { it.path == "/v1/status" }
+            .count { DeviceStatus.fromJson(it.bodyText).state == DeviceState.ERROR }
+        assertEquals(sleeps.size + 1, reports)
+    }
+
     @Test
     fun nothingIsSentWhilePausedOrUnpaired() {
         val s = serve()
