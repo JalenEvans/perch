@@ -353,11 +353,32 @@ object PerchProjectWifi {
         private fun current(gen: Int) = resumed && gen == generation
 
         private fun work(gen: Int) {
-            if (sessions.session() == null) return
+            if (sessions.session() == null) {
+                Log.i(TAG, "Not paired with perch serve: nothing to talk to")
+                return
+            }
             // Right after a (re)start Android may block the app's network for
             // a moment: wait for it instead of firing into it.
-            if (networkCallback != null && !gate.canStart()) gate.awaitReady(GATE_MS)
-            if (!current(gen)) return
+            if (networkCallback == null) {
+                Log.i(TAG, "Network state not followed: talking to perch serve at once")
+            } else if (!gate.canStart()) {
+                Log.i(TAG, "Waiting for the network (up to $GATE_MS ms)")
+                val ready = gate.awaitReady(GATE_MS)
+                Log.i(
+                    TAG,
+                    if (ready) {
+                        "Network ready"
+                    } else {
+                        "Network still not ready after $GATE_MS ms (available=" +
+                            "${defaultNetwork != null}, blocked=${if (blockedKnown) blocked else "unknown"}); " +
+                            "trying anyway"
+                    },
+                )
+            }
+            if (!current(gen)) {
+                Log.i(TAG, "Paused before talking to perch serve")
+                return
+            }
             ProjectSessionLoop(
                 sessions = sessions,
                 store = store,
@@ -371,7 +392,9 @@ object PerchProjectWifi {
                 sleep = { ms -> sleep(ms) },
                 onAwakeChanged = { main.post { refreshScreen() } },
                 packageName = activity.packageName,
+                log = { Log.i(TAG, it) },
             ).run()
+            Log.i(TAG, "Stopped talking to perch serve (paused, unpaired or restarting)")
         }
 
         private fun trackNetwork() {
@@ -387,12 +410,14 @@ object PerchProjectWifi {
                     if (network != defaultNetwork) return
                     blocked = isBlocked
                     blockedKnown = true
+                    Log.i(TAG, if (isBlocked) "Network blocked for this app" else "Network available")
                 }
 
                 override fun onLost(network: Network) {
                     if (network == defaultNetwork) {
                         defaultNetwork = null
                         blockedKnown = false
+                        Log.i(TAG, "Network lost")
                     }
                 }
             }

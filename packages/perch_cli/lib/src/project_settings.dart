@@ -6,6 +6,7 @@ import 'package:yaml/yaml.dart';
 import 'android_ids.dart' show gradleFlavorNames;
 import 'host_env.dart';
 import 'paths.dart';
+import 'source_mask.dart';
 
 /// `<home>/.perch/projects.json`, perch's per-project settings (`HOME`, or
 /// `USERPROFILE` on Windows); null when the home directory is unknown.
@@ -82,21 +83,44 @@ ResolvedFlavor resolveProjectFlavor(
   required String? option,
   required String? projectsFile,
 }) {
+  // What the user asked for this run is taken as it is.
   if (option != null) return ResolvedFlavor(option);
+  final texts = _gradleTexts(projectDir);
+  final flavors = _flavorsIn(texts);
+  // With several dimensions a build is named by a combination (devFree):
+  // the names found are its parts, so a remembered choice can't be judged.
+  final combined = _dimensionsIn(texts).length > 1;
+  final choose = '`perch setup --wifi --flavor <${flavors.join('|')}>`';
+
+  // A remembered choice must still be one of the app's flavors (when any
+  // are found): a renamed flavor would only fail later, less clearly.
+  ResolvedFlavor checked(String flavor, String from) {
+    if (combined || flavors.isEmpty || flavors.contains(flavor)) {
+      return ResolvedFlavor(flavor);
+    }
+    return ResolvedFlavor(
+      null,
+      'The flavor "$flavor" ($from) is not one of the app\'s flavors '
+      '(${flavors.join(', ')}). Choose one in the project: $choose.',
+    );
+  }
+
   final saved =
       projectsFile == null ? null : savedFlavor(projectsFile, projectDir);
-  if (saved != null) return ResolvedFlavor(saved);
+  if (saved != null) {
+    return checked(saved, 'saved by `perch setup --wifi --flavor`');
+  }
   final fromPubspec = _defaultFlavor(projectDir);
-  if (fromPubspec != null) return ResolvedFlavor(fromPubspec);
-  final flavors = _gradleFlavors(projectDir);
+  if (fromPubspec != null) {
+    return checked(fromPubspec, '`default-flavor` in pubspec.yaml');
+  }
   if (flavors.isEmpty) return const ResolvedFlavor(null);
   if (flavors.length == 1) return ResolvedFlavor(flavors.single);
   return ResolvedFlavor(
     null,
     'The app has several flavors (${flavors.join(', ')}) and none is chosen '
-    'for this project. Choose one once, in the project: `perch setup --wifi '
-    '--flavor <${flavors.join('|')}>` (or set `default-flavor` under '
-    '`flutter:` in pubspec.yaml).',
+    'for this project. Choose one once, in the project: $choose (or set '
+    '`default-flavor` under `flutter:` in pubspec.yaml).',
   );
 }
 
@@ -115,14 +139,73 @@ String? _defaultFlavor(String projectDir) {
   }
 }
 
-List<String> _gradleFlavors(String projectDir) {
-  for (final name in <String>['build.gradle.kts', 'build.gradle']) {
-    final file = File('$projectDir/android/app/$name');
+/// The `*.gradle` and `*.gradle.kts` files directly in `android/app/` and
+/// `android/` of [projectDir], in that order (each sorted), as text; a file
+/// that can't be read, or isn't text, is skipped.
+List<String> _gradleTexts(String projectDir) {
+  final texts = <String>[];
+  for (final dir in <String>['android/app', 'android']) {
+    final directory = Directory('$projectDir/$dir');
+    final List<File> files;
     try {
-      if (file.existsSync()) return gradleFlavorNames(file.readAsStringSync());
+      if (!directory.existsSync()) continue;
+      files = directory
+          .listSync(followLinks: false)
+          .whereType<File>()
+          .where((f) =>
+              f.path.endsWith('.gradle') || f.path.endsWith('.gradle.kts'))
+          .toList()
+        ..sort((a, b) => a.path.compareTo(b.path));
     } on FileSystemException {
-      return const <String>[];
+      continue;
+    }
+    for (final file in files) {
+      try {
+        texts.add(file.readAsStringSync());
+      } on FileSystemException {
+        // Unreadable: skipped.
+      } on FormatException {
+        // Not text: skipped.
+      }
     }
   }
-  return const <String>[];
+  return texts;
+}
+
+/// The product flavors of the project's Android app: those of every
+/// `*.gradle` and `*.gradle.kts` file directly in `android/app/` and in
+/// `android/` (flavors often live in an `apply from:` file), joined in that
+/// order without repeats. Comments are ignored.
+List<String> gradleFlavorsOf(String projectDir) =>
+    _flavorsIn(_gradleTexts(projectDir));
+
+List<String> _flavorsIn(List<String> texts) {
+  final flavors = <String>[];
+  for (final text in texts) {
+    for (final name in gradleFlavorNames(text)) {
+      if (!flavors.contains(name)) flavors.add(name);
+    }
+  }
+  return flavors;
+}
+
+final RegExp _dimensionsStatement = RegExp(r'\bflavorDimensions\b([^\n]*)');
+final RegExp _quoted = RegExp(r'"([^"\n]*)"' "|'([^'\\n]*)'");
+
+/// The flavor dimensions declared in [texts] (comments aside), whatever the
+/// syntax: `flavorDimensions "a", "b"`, `flavorDimensions += "a"`,
+/// `flavorDimensions += listOf("a", "b")`, `flavorDimensions("a", "b")`,
+/// `flavorDimensions.add("a")`.
+Set<String> _dimensionsIn(List<String> texts) {
+  final dimensions = <String>{};
+  for (final text in texts) {
+    final code = maskSource(text, maskStrings: false);
+    for (final statement in _dimensionsStatement.allMatches(code)) {
+      for (final q in _quoted.allMatches(statement[1]!)) {
+        final name = q[1] ?? q[2];
+        if (name != null && name.isNotEmpty) dimensions.add(name);
+      }
+    }
+  }
+  return dimensions;
 }

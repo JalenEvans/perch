@@ -209,6 +209,279 @@ void main() {
     });
   });
 
+  // Flavors are not always in the app's own build file: an `apply from:` file,
+  // as the kotlin_app fixture has. Every `*.gradle` and `*.gradle.kts` file
+  // directly in android/app/ and in android/ is read, their flavors joined.
+  const appliedBuild = '''
+android {
+    namespace = "com.example.app"
+    defaultConfig { applicationId = "com.example.app" }
+}
+apply(from = "flavors.gradle")
+''';
+  const groovyFlavors = '''
+android {
+    flavorDimensions "env"
+    productFlavors {
+        dev { dimension "env" }
+        prod { dimension "env" }
+    }
+}
+''';
+  const ktsFlavors = '''
+android {
+    productFlavors {
+        create("dev") { dimension = "env" }
+        create("prod") { dimension = "env" }
+    }
+}
+''';
+
+  Future<(int, String, WifiRig)> installIn(
+    Directory dir, {
+    List<String> options = const <String>[],
+    void Function(WifiRig rig)? before,
+  }) async {
+    final rig = await WifiRig.start();
+    await rig.pair();
+    before?.call(rig);
+    final code = await rig.go(
+      <String>['wifi', ...options, 'install', rig.bundle],
+      projectDirOverride: dir.path,
+    );
+    return (code, rig.errText, rig);
+  }
+
+  group('flavors that are not in the app build file', () {
+    for (final (where, file, text) in <(String, String, String)>[
+      ('android/app', 'android/app/flavors.gradle', groovyFlavors),
+      (
+        'android/app (Kotlin DSL)',
+        'android/app/flavors.gradle.kts',
+        ktsFlavors
+      ),
+      ('android', 'android/flavors.gradle', groovyFlavors),
+      ('android (Kotlin DSL)', 'android/flavors.gradle.kts', ktsFlavors),
+    ]) {
+      test('found in $where: several, none chosen', () async {
+        final dir = makeProject(ProjectSpec(
+          helper: true,
+          extraFiles: <String, String>{
+            'android/app/build.gradle.kts': appliedBuild,
+            file: text,
+          },
+        ));
+        final (code, err, rig) = await installIn(dir);
+        expect(code, 1);
+        expect(err, contains('dev'));
+        expect(err, contains('prod'));
+        expect(err, contains('perch setup --wifi --flavor'));
+        expect(rig.serve.server.rev, 0);
+      });
+    }
+
+    test('flavors of both files are joined', () async {
+      final dir = makeProject(const ProjectSpec(
+        helper: true,
+        extraFiles: <String, String>{
+          'android/app/build.gradle.kts': '''
+android {
+    productFlavors { create("dev") { dimension = "env" } }
+}
+''',
+          'android/app/flavors.gradle': '''
+android {
+    productFlavors { prod { dimension = "env" } }
+}
+''',
+        },
+      ));
+      final (code, err, _) = await installIn(dir);
+      expect(code, 1);
+      expect(err, contains('dev'));
+      expect(err, contains('prod'));
+    });
+
+    test('a flavor named only in a comment is not one', () async {
+      final dir = makeProject(const ProjectSpec(
+        helper: true,
+        extraFiles: <String, String>{
+          'android/app/flavors.gradle': '''
+// android { productFlavors { ghost { } } }
+''',
+        },
+      ));
+      final (code, err, _) = await installIn(dir);
+      expect(err, isNot(contains('ghost')));
+      expect(err, isNot(contains('perch setup --wifi --flavor')));
+      expect(code, anyOf(0, 1));
+    });
+
+    test('none anywhere: no flavor, as before', () async {
+      final rig = await WifiRig.start();
+      final dir = makeProject(const ProjectSpec(helper: true));
+      expect(await published(rig, dir, null), isNull);
+    });
+  });
+
+  group('a flavor that is not one of the app\'s', () {
+    Directory twoFlavors() => flavored();
+
+    test('a saved one: named, with the current flavors and the command',
+        () async {
+      final dir = twoFlavors();
+      final (code, err, rig) = await installIn(
+        dir,
+        before: (rig) {
+          saved(rig.home)
+            ..createSync(recursive: true)
+            ..writeAsStringSync(jsonEncode(<String, Object?>{
+              dir.path: <String, Object?>{'flavor': 'staging'},
+            }));
+        },
+      );
+      expect(code, 1);
+      expect(err, contains('staging'));
+      expect(err, contains('perch setup --wifi --flavor <dev|prod>'));
+      expect(rig.serve.server.rev, 0);
+    });
+
+    test('a default-flavor too', () async {
+      final dir = flavored();
+      File('${dir.path}/pubspec.yaml').writeAsStringSync(
+          'name: app\nenvironment:\n  sdk: ">=3.0.0 <4.0.0"\n'
+          'flutter:\n  default-flavor: staging\n');
+      final (code, err, rig) = await installIn(dir);
+      expect(code, 1);
+      expect(err, contains('staging'));
+      expect(err, contains('perch setup --wifi --flavor <dev|prod>'));
+      expect(rig.serve.server.rev, 0);
+    });
+
+    test('an explicit --flavor is not second-guessed', () async {
+      final dir = twoFlavors();
+      final (code, err, _) =
+          await installIn(dir, options: <String>['--flavor', 'staging']);
+      expect(code, 1);
+      expect(err, isNot(contains('perch setup --wifi --flavor <')));
+    });
+
+    test('with no flavors found there is nothing to compare with', () async {
+      final dir = makeProject(const ProjectSpec(helper: true));
+      final (_, err, _) = await installIn(
+        dir,
+        before: (rig) {
+          saved(rig.home)
+            ..createSync(recursive: true)
+            ..writeAsStringSync(jsonEncode(<String, Object?>{
+              dir.path: <String, Object?>{'flavor': 'staging'},
+            }));
+        },
+      );
+      expect(err, isNot(contains('perch setup --wifi --flavor <')));
+    });
+
+    test('one of the app\'s flavors passes', () async {
+      final rig = await WifiRig.start();
+      final dir = twoFlavors();
+      await Setup(rig.home).go(dir.path, <String>['--flavor', 'prod']);
+      expect(await published(rig, dir, 'prod'), 'prod');
+    });
+  });
+
+  // With several flavor dimensions Gradle names a build by combining one
+  // flavor of each (devFree): the names perch finds are the parts, so the
+  // check against them is skipped whenever more than one dimension is
+  // declared (any saved or default flavor goes on to the application-id step).
+  group('several flavor dimensions', () {
+    const twoDimensions = <String, String>{
+      'kts list': 'flavorDimensions += listOf("env", "tier")',
+      'kts twice': 'flavorDimensions += "env"\nflavorDimensions += "tier"',
+      'groovy': 'flavorDimensions "env", "tier"',
+      'call': 'flavorDimensions("env", "tier")',
+    };
+
+    Directory project(String dimensions, {Map<String, String>? extra}) =>
+        makeProject(ProjectSpec(
+          helper: true,
+          extraFiles: <String, String>{
+            'android/app/build.gradle.kts': '''
+android {
+    namespace = "com.example.app"
+    defaultConfig { applicationId = "com.example.app" }
+    $dimensions
+    productFlavors {
+        create("dev") { dimension = "env" }
+        create("prod") { dimension = "env" }
+        create("free") { dimension = "tier" }
+        create("paid") { dimension = "tier" }
+    }
+}
+''',
+            ...?extra,
+          },
+        ));
+
+    Future<String> savedThenInstall(Directory dir, String flavor) async {
+      final (_, err, _) = await installIn(dir, before: (rig) {
+        saved(rig.home)
+          ..createSync(recursive: true)
+          ..writeAsStringSync(jsonEncode(<String, Object?>{
+            dir.path: <String, Object?>{'flavor': flavor},
+          }));
+      });
+      return err;
+    }
+
+    twoDimensions.forEach((name, line) {
+      test('a combination such as devFree is accepted ($name)', () async {
+        final err = await savedThenInstall(project(line), 'devFree');
+        expect(err, isNot(contains('perch setup --wifi --flavor <')));
+        expect(err, isNot(contains('is not a flavor')));
+      });
+    });
+
+    test('dimensions declared in an applied file count', () async {
+      final dir =
+          project('apply(from = "dims.gradle")', extra: <String, String>{
+        'android/app/dims.gradle': 'android { flavorDimensions "env", "tier" }',
+      });
+      final err = await savedThenInstall(dir, 'devFree');
+      expect(err, isNot(contains('perch setup --wifi --flavor <')));
+    });
+
+    test('with one dimension the check still holds', () async {
+      final err = await savedThenInstall(
+          project('flavorDimensions += "env"'), 'devFree');
+      expect(err, contains('perch setup --wifi --flavor <'));
+    });
+  });
+
+  group('a .gradle file that cannot be read as text', () {
+    test('is skipped, like an unreadable one: no crash, the rest is used',
+        () async {
+      final dir = flavored();
+      File('${dir.path}/android/app/broken.gradle')
+          .writeAsBytesSync(<int>[0x61, 0xff, 0xfe, 0x80, 0xc3, 0x28]);
+      File('${dir.path}/android/other.gradle.kts')
+          .writeAsBytesSync(<int>[0xff, 0xff]);
+      final (code, err, rig) = await installIn(dir);
+      expect(code, 1);
+      expect(err, contains('dev'));
+      expect(err, contains('prod'));
+      expect(err, contains('perch setup --wifi --flavor'));
+      expect(rig.serve.server.rev, 0);
+    });
+
+    test('alone: no flavors, as before', () async {
+      final rig = await WifiRig.start();
+      final dir = makeProject(const ProjectSpec(helper: true));
+      File('${dir.path}/android/app/broken.gradle')
+          .writeAsBytesSync(<int>[0xff, 0xfe]);
+      expect(await published(rig, dir, null), isNull);
+    });
+  });
+
   group('the project dev menu header (Android glue, checked as text)', () {
     test("the app's label comes before the project name", () {
       final source = File(
