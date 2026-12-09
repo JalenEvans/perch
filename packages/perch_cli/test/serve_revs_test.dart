@@ -22,8 +22,10 @@ final DateTime t0 = DateTime.utc(2026, 12, 8, 9, 30);
 
 void main() {
   test('the default is clock based', () {
-    expect(PerchServeConfig(host: '127.0.0.1').revBase, isNull);
-    expect(PerchServeConfig(host: '127.0.0.1', revBase: 0).revBase, 0);
+    // home-ok: only constructed, never started
+    expect(PerchServeConfig(host: '127.0.0.1').revBase, isNull); // home-ok
+    expect(
+        PerchServeConfig(host: '127.0.0.1', revBase: 0).revBase, 0); // home-ok
   });
 
   group('one run', () {

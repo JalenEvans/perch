@@ -35,12 +35,24 @@ class Rig {
     return ProcessResult(0, 0, '', '');
   }
 
+  /// A home of its own (`setup --wifi --flavor` writes `~/.perch/projects.json`).
+  late final Directory home = () {
+    final dir = Directory.systemTemp.createTempSync('perch_setup_home_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    return dir;
+  }();
+
   Future<int> go(List<String> args) => run(
         args,
         runner: _runner,
         out: out,
         err: err,
         operatingSystem: 'macos',
+        environment: <String, String>{
+          ...Platform.environment,
+          'HOME': home.path,
+          'USERPROFILE': home.path,
+        },
       );
 }
 

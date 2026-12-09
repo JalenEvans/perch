@@ -34,6 +34,13 @@ class Rig {
   final StringBuffer out = StringBuffer();
   final StringBuffer err = StringBuffer();
 
+  /// A home of its own (setup may write `~/.perch/projects.json`).
+  late final Directory home = () {
+    final dir = Directory.systemTemp.createTempSync('perch_setup_home_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    return dir;
+  }();
+
   Future<int> go(List<String> args, {String? resolvedExecutable}) {
     return run(
       args,
@@ -51,6 +58,11 @@ class Rig {
       out: out,
       err: err,
       operatingSystem: 'macos',
+      environment: <String, String>{
+        ...Platform.environment,
+        'HOME': home.path,
+        'USERPROFILE': home.path,
+      },
       resolvedExecutable: resolvedExecutable,
     );
   }

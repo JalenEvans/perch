@@ -159,19 +159,26 @@ class ServeRig {
     PerchServeConfig build(Map<Symbol, Object?> arguments) =>
         Function.apply(PerchServeConfig.new, <Object?>[], arguments)
             as PerchServeConfig;
-    // A server that predates an option is built without it (the option is
-    // dropped from the arguments, nothing else).
+    // `devicesFile` is ALWAYS passed: a config without it would keep the
+    // phones in the user's real ~/.perch/serve-devices.json. Only an option
+    // that a server predates (`revBase`) may be dropped.
     final arguments = <Symbol, Object?>{...named, #devicesFile: devices};
-    PerchServeConfig? config;
-    for (final optional in <Symbol>[#revBase, #devicesFile]) {
-      try {
-        config = build(arguments);
-        break;
-      } on NoSuchMethodError {
-        arguments.remove(optional);
-      }
+    PerchServeConfig config;
+    try {
+      config = build(arguments);
+    } on NoSuchMethodError {
+      config = build(<Symbol, Object?>{...arguments}..remove(#revBase));
     }
-    config ??= build(arguments);
+    final kept = config.devicesFile;
+    // Under a temp directory (a restarted server shares the first one's file).
+    final temps = <String>{
+      Directory.systemTemp.path,
+      Directory.systemTemp.resolveSymbolicLinksSync(),
+    };
+    if (kept == null || !temps.any(kept.startsWith)) {
+      throw StateError('the serve rig must keep its devices file in a temp '
+          'directory, never the real home: $kept');
+    }
     final server = PerchServer(config);
     await server.start();
     addTearDown(server.close);

@@ -319,7 +319,7 @@ void main() {
       final home =
           Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
       if (home == null) return;
-      final config = PerchServeConfig(host: '127.0.0.1');
+      final config = PerchServeConfig(host: '127.0.0.1'); // home-ok: no I/O
       expect(config.devicesFile, isNotNull);
       expect(config.devicesFile!.replaceAll(r'\', '/'),
           endsWith('.perch/serve-devices.json'));

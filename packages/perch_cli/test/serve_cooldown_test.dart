@@ -42,7 +42,7 @@ void main() {
 
   group('the config', () {
     test('defaults: 30 seconds, capped at 10 minutes', () {
-      final config = PerchServeConfig(host: '127.0.0.1');
+      final config = PerchServeConfig(host: '127.0.0.1'); // home-ok: no I/O
       expect(config.pairingLockCooldown, base);
       expect(config.pairingLockCooldownMax, const Duration(minutes: 10));
     });
@@ -50,6 +50,7 @@ void main() {
     test('both can be set', () {
       final config = PerchServeConfig(
         host: '127.0.0.1',
+        devicesFile: null,
         pairingLockCooldown: const Duration(seconds: 5),
         pairingLockCooldownMax: const Duration(seconds: 20),
       );
