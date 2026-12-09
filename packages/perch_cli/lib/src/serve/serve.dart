@@ -329,10 +329,19 @@ const Duration _drainTimeout = Duration(seconds: 3);
 /// token).
 class PairedDevice {
   /// Creates a snapshot.
-  const PairedDevice({required this.info, this.status, required this.lastSeen});
+  const PairedDevice({
+    required this.info,
+    this.status,
+    required this.lastSeen,
+    this.appId,
+  });
 
-  /// The device, as it described itself when it paired.
+  /// The device, as it described itself when it paired (its
+  /// `shellVersionName` as its latest request said).
   final DeviceInfo info;
+
+  /// The app it talks from (`X-Perch-App`), once known.
+  final String? appId;
 
   /// The latest status it reported, if any.
   final DeviceStatus? status;
@@ -385,7 +394,13 @@ class _Device {
 
   /// SHA-256 (lower-case hex) of the device's bearer token.
   final String tokenSha256;
-  final DeviceInfo info;
+
+  /// What it said when it paired; the `shellVersionName` follows its
+  /// latest requests (`X-Perch-Shell`).
+  DeviceInfo info;
+
+  /// The app it talks from (`X-Perch-App`), once known.
+  String? appId;
   final DateTime pairedAt;
   DateTime lastSeen;
   DeviceStatus? status;
@@ -546,6 +561,7 @@ class PerchServer {
     return List<PairedDevice>.unmodifiable(<PairedDevice>[
       for (final device in _devices)
         PairedDevice(
+          appId: device.appId,
           info: device.info,
           status: device.status,
           lastSeen: device.seenAt(_config.clock()),
@@ -629,9 +645,19 @@ class PerchServer {
   Future<void> close() async {
     if (!_started || _closed) return;
     _closed = true;
+    // A phone held in a poll is in touch until now: say so before closing the
+    // listeners ends its poll.
+    final now = _config.clock();
+    for (final device in _devices) {
+      if (device.heldPolls > 0) device.lastSeen = now;
+    }
     if (!_closing.isCompleted) _closing.complete();
     await _main?.close(force: true);
     await _control?.close(force: true);
+    // Then, with the ports free, when the phones were last seen, if that
+    // moved on since the file was written: a restarted serve knows it.
+    if (_devicesFileStale()) await _saveDevices();
+    await _devicesWrites;
     final stateFile = _config.stateFile;
     if (stateFile != null && _secret != null) {
       try {
@@ -665,6 +691,9 @@ class PerchServer {
       final device = _authorize(request);
       if (device == null) return;
       device.lastSeen = _config.clock();
+      // What the phone runs now (it may have been reinstalled since it
+      // paired).
+      await _noteIdentity(request, device);
       if (path == '/v1/session') {
         if (!_method(request, 'GET')) return;
         return _sessionRequest(request, device);
@@ -816,6 +845,26 @@ class PerchServer {
 
   // Writes run one at a time, each with the whole current list.
   Future<void> _devicesWrites = Future<void>.value();
+
+  /// The `lastSeen` of each device (by id) as last written; null before the
+  /// first write.
+  final Map<String, String> _writtenSeen = <String, String>{};
+
+  Map<String, String> _seenNow(DateTime now) => <String, String>{
+        for (final d in _devices) d.id: d.seenAt(now).toUtc().toIso8601String(),
+      };
+
+  /// Whether a device's `lastSeen` (or the list) differs from the file's.
+  bool _devicesFileStale() {
+    if (_config.devicesFile == null || _devices.isEmpty) return false;
+    final now = _seenNow(_config.clock());
+    if (now.length != _writtenSeen.length) return true;
+    for (final entry in now.entries) {
+      if (_writtenSeen[entry.key] != entry.value) return true;
+    }
+    return false;
+  }
+
   int _tempFiles = 0;
 
   /// Writes the devices file (when there is one); a failure is logged, the
@@ -825,6 +874,9 @@ class PerchServer {
     if (path == null) return Future<void>.value();
     return _devicesWrites = _devicesWrites.then((_) async {
       final now = _config.clock();
+      _writtenSeen
+        ..clear()
+        ..addAll(_seenNow(now));
       final json = <String, Object?>{
         'devices': <Object?>[
           for (final d in _devices)
@@ -832,6 +884,7 @@ class PerchServer {
               'id': d.id,
               ...d.infoJson,
               if (d.info.installId != null) 'installId': d.info.installId,
+              if (d.appId != null) 'appId': d.appId,
               'tokenSha256': d.tokenSha256,
               'pairedAt': d.pairedAt.toUtc().toIso8601String(),
               'lastSeen': d.seenAt(now).toUtc().toIso8601String(),
@@ -899,6 +952,10 @@ class PerchServer {
     if (skipped > 0) {
       warn('$skipped unusable ${skipped == 1 ? 'entry' : 'entries'}');
     }
+    // What the file says now: stopping rewrites it only when that moved on.
+    _writtenSeen
+      ..clear()
+      ..addAll(_seenNow(_config.clock()));
   }
 
   /// One entry of the devices file, or null when it is not valid.
@@ -912,6 +969,10 @@ class PerchServer {
     final pairedAt = entry['pairedAt'];
     final lastSeen = entry['lastSeen'];
     final installId = entry['installId'];
+    final appId = entry['appId'];
+    if (appId != null && (appId is! String || !isValidAppId(appId))) {
+      return null;
+    }
     if (installId != null &&
         (installId is! String || !isValidInstallId(installId))) {
       return null;
@@ -936,7 +997,43 @@ class PerchServer {
       ),
       pairedAt: paired,
       lastSeen: seen,
-    );
+    )..appId = appId as String?;
+  }
+
+  /// Takes a valid `X-Perch-Shell` / `X-Perch-App` of an authorized request
+  /// as what [device] runs now. A changed build clears its status (before the
+  /// request is handled, so a status sent with it is kept); the devices file
+  /// is written only when something changed. Invalid values are ignored.
+  Future<void> _noteIdentity(HttpRequest request, _Device device) async {
+    String? header(String name) {
+      try {
+        return request.headers.value(name);
+      } on HttpException {
+        return null; // repeated: ignored
+      }
+    }
+
+    final shell = header('x-perch-shell');
+    final app = header('x-perch-app');
+    var changed = false;
+    if (shell != null &&
+        isValidShellVersionHeader(shell) &&
+        shell != device.info.shellVersionName) {
+      final info = device.info;
+      device.info = DeviceInfo(
+        model: info.model,
+        androidSdk: info.androidSdk,
+        shellVersionName: shell,
+        installId: info.installId,
+      );
+      device.status = null;
+      changed = true;
+    }
+    if (app != null && isValidAppId(app) && app != device.appId) {
+      device.appId = app;
+      changed = true;
+    }
+    if (changed) await _saveDevices();
   }
 
   /// The answer an earlier pairing with [code] by [attemptId] got, if it was
@@ -1013,13 +1110,25 @@ $appButton<p><a class="button" href="$intent">Open in Perch</a></p>
   Future<void> _sessionRequest(HttpRequest request, _Device device) async {
     final since = _sinceParameter(request, required: false);
     if (since == null) return;
+    // `wait=<s>`: hold this poll at most s seconds (never longer than the
+    // long poll timeout); a phone with a status still to send asks for a
+    // short one. Older phones send none.
+    final waitText = request.uri.queryParameters['wait'];
+    Duration? hold;
+    if (waitText != null) {
+      if (!RegExp(r'^[0-9]{1,6}$').hasMatch(waitText)) {
+        return _error(request, HttpStatus.badRequest, 'bad_request',
+            '"wait" must be a non-negative integer (seconds).');
+      }
+      hold = Duration(seconds: int.parse(waitText));
+    }
     bool ready() => _session != null && _rev != since;
-    if (!ready()) {
+    if (!ready() && hold != Duration.zero) {
       // A phone parked in this poll is in touch the whole time: it counts as
       // seen now while held, and as seen when the poll ends.
       device.heldPolls++;
       try {
-        await _waitFor(ready, () => _published.next);
+        await _waitFor(ready, () => _published.next, limit: hold);
       } finally {
         device.heldPolls--;
         device.lastSeen = _config.clock();
@@ -1307,6 +1416,7 @@ $appButton<p><a class="button" href="$intent">Open in Perch</a></p>
             for (final device in _devices)
               <String, Object?>{
                 ...device.infoJson,
+                if (device.appId != null) 'appId': device.appId,
                 'status': device.status?.toJson(),
                 'lastSeen':
                     device.seenAt(_config.clock()).toUtc().toIso8601String(),
@@ -1354,11 +1464,15 @@ $appButton<p><a class="button" href="$intent">Open in Perch</a></p>
   /// or [close], whichever comes first.
   Future<void> _waitFor(
     bool Function() ready,
-    Future<void> Function() signal,
-  ) async {
+    Future<void> Function() signal, {
+    Duration? limit,
+  }) async {
+    final timeout = limit != null && limit < _config.longPollTimeout
+        ? limit
+        : _config.longPollTimeout;
     final watch = Stopwatch()..start();
     while (!ready() && !_closed) {
-      final left = _config.longPollTimeout - watch.elapsed;
+      final left = timeout - watch.elapsed;
       if (left <= Duration.zero) return;
       final done = Completer<void>();
       void finish([Object? _]) {

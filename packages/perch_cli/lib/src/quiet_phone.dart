@@ -32,9 +32,12 @@ class QuietPhoneWatch {
     final lines = <String>[
       '$model has not been in touch for ${freshness.inSeconds} s: bring the '
           'app to the front (unlock the phone and open it) so it reconnects.',
+      // Not `flutter attach`: it would start without the --dart-define
+      // values of the run.
       if (!_hinted)
-        'If `flutter run` stopped meanwhile, run `flutter attach -d '
-            'perch-wifi` once the app is back.',
+        'If `flutter run` stopped meanwhile, start it again once the app is '
+            'back: `flutter run -d perch-wifi` with the same --dart-define '
+            'flags.',
     ];
     _hinted = true;
     return lines;

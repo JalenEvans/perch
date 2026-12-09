@@ -841,6 +841,13 @@ final RegExp _flavor = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
 /// Whether [flavor] is a manifest flavor: 1..64 of `A-Za-z0-9_-`.
 bool isValidFlavor(String flavor) => _flavor.hasMatch(flavor);
 
+final RegExp _shellVersionHeader = RegExp(r'^[\x21-\x7E]{1,128}$');
+
+/// Whether [value] may be an `X-Perch-Shell` header (a build's versionName):
+/// 1..128 printable ASCII characters, no spaces or controls.
+bool isValidShellVersionHeader(String value) =>
+    _shellVersionHeader.hasMatch(value);
+
 final RegExp _appId =
     RegExp(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$');
 

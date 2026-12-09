@@ -6,6 +6,7 @@ import 'package:args/args.dart';
 import 'package:args/command_runner.dart' show UsageException;
 
 import 'common.dart';
+import 'device_label.dart';
 import 'host_env.dart';
 import 'protocol/protocol.dart';
 import 'quiet_phone.dart';
@@ -194,8 +195,15 @@ Future<int> runServe(
     // The phones of earlier runs: named once, never "paired" again.
     final remembered = server.pairedDevices;
     if (remembered.isNotEmpty) {
+      final now = clock();
       out.writeln('Remembered phones: '
-          '${remembered.map((d) => d.info.model).join(', ')}');
+          '${remembered.map((d) => deviceLabel(
+                model: d.info.model,
+                shellVersionName: d.info.shellVersionName,
+                appId: d.appId,
+                lastSeen: d.lastSeen,
+                now: now,
+              )).join(', ')}');
     }
 
     final ttl = config.pairingTtl;

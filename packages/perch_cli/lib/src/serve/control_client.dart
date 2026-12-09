@@ -65,6 +65,7 @@ class ControlDevice {
     required this.shellVersionName,
     required this.status,
     required this.lastSeen,
+    this.appId,
   });
 
   /// `Build.MODEL`.
@@ -78,6 +79,9 @@ class ControlDevice {
 
   /// Its last request (UTC), if the server said.
   final DateTime? lastSeen;
+
+  /// The app it talks from, once perch serve knows it.
+  final String? appId;
 }
 
 /// The control API of a running `perch serve`, found through its
@@ -184,6 +188,7 @@ class ControlClient {
       shellVersionName: shell is String ? shell : '',
       status: status,
       lastSeen: seen is String ? DateTime.tryParse(seen) : null,
+      appId: item['appId'] is String ? item['appId'] as String : null,
     );
   }
 

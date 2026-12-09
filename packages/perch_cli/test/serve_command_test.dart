@@ -796,6 +796,22 @@ void main() {
     });
   });
 
+  group('stopping perch serve (Ctrl-C)', () {
+    test('saves when the phone was last seen', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final token = await cli.pair();
+      cli.clock.advance(const Duration(hours: 3));
+      await cli.status(
+          token, phoneStatus(state: DeviceState.launcher, vm: null));
+      final last = cli.clock.now;
+      await cli.finish();
+      final json = jsonDecode(File(cli.devicesPath).readAsStringSync()) as Map;
+      final phone = (json['devices'] as List).single as Map;
+      expect(DateTime.parse(phone['lastSeen'] as String), last);
+    });
+  });
+
   group('the same phone pairing again', () {
     const id = 'install-0123456789abcdef';
 
@@ -825,7 +841,10 @@ void main() {
       await second.serve();
       expect('Remembered phones: SM-S936U'.allMatches(second.outText),
           hasLength(1));
-      expect(second.outText, isNot(contains('SM-S936U, SM-S936U')));
+      final remembered = second.outText
+          .split('\n')
+          .singleWhere((l) => l.startsWith('Remembered phones:'));
+      expect('SM-S936U'.allMatches(remembered), hasLength(1));
       await second.finish();
     });
 
@@ -838,7 +857,11 @@ void main() {
       await first.finish();
       final second = ServeCli.create(sameHomeAs: first);
       await second.serve();
-      expect(second.outText, contains('Remembered phones: SM-S936U, SM-S936U'));
+      expect(
+        second.outText,
+        matches(RegExp(
+            r'Remembered phones: SM-S936U \(generic shell, seen [^)]*\), SM-S936U \(generic shell, seen [^)]*\)')),
+      );
       await second.finish();
     });
 
@@ -853,7 +876,10 @@ void main() {
       await first.finish();
       final second = ServeCli.create(sameHomeAs: first);
       await second.serve();
-      expect(second.outText, contains('Remembered phones: Pixel 9, SM-S936U'));
+      expect(
+        second.outText,
+        matches(RegExp(r'Remembered phones: Pixel 9 \([^)]*\), SM-S936U \(')),
+      );
       await second.finish();
     });
   });
@@ -865,7 +891,7 @@ void main() {
     Future<void> pause() =>
         Future<void>.delayed(const Duration(milliseconds: 300));
 
-    test('one line per lapse naming it, the attach hint once', () async {
+    test('one line per lapse naming it, the rerun hint once', () async {
       final cli = ServeCli.create();
       await cli.serve();
       final token = await cli.pair();
@@ -877,7 +903,9 @@ void main() {
       await waitFor(() => times(cli, front) == 1);
       await pause();
       expect(times(cli, front), 1);
-      expect(times(cli, 'flutter attach'), 1);
+      expect(times(cli, 'flutter attach'), 0);
+      expect(times(cli, '--dart-define'), 1);
+      expect(times(cli, 'flutter run -d perch-wifi'), 1);
       expect(
         cli.outText
             .split('\n')
@@ -894,7 +922,8 @@ void main() {
       cli.clock.advance(const Duration(seconds: 31));
       await waitFor(() => times(cli, front) == 2);
       await pause();
-      expect(times(cli, 'flutter attach'), 1);
+      expect(times(cli, '--dart-define'), 1);
+      expect(times(cli, 'flutter attach'), 0);
       await cli.finish();
     });
 
@@ -1082,8 +1111,11 @@ void main() {
       final second = ServeCli.create(sameHomeAs: first);
       await second.serve();
       await Future<void>.delayed(const Duration(milliseconds: 400));
-      expect('Remembered phones: SM-S936U, Pixel 9'.allMatches(second.outText),
-          hasLength(1));
+      expect(
+        RegExp(r'Remembered phones: SM-S936U \(generic shell, seen [^)]*\), Pixel 9 \(generic shell')
+            .allMatches(second.outText),
+        hasLength(1),
+      );
       expect(second.outText, isNot(contains('Phone paired')));
       await second.finish();
     });
