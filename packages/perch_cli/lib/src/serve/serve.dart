@@ -10,6 +10,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import '../device_label.dart' show sanitizeForTerminal;
 import '../host_env.dart';
 import '../paths.dart';
 import '../protocol/protocol.dart';
@@ -52,45 +53,28 @@ class PerchServeConfig {
     this.controlPort = 0,
     this.serverName = 'perch',
     this.stateFile,
-    String? devicesFile = _defaultDevicesFile,
+    this.devicesFile,
     this.pairingTtl = const Duration(minutes: 10),
     this.pairReplayWindow = const Duration(minutes: 5),
     this.maxPairingAttempts = 5,
+    this.revBase,
     this.pairingLockCooldown = const Duration(seconds: 30),
     this.pairingLockCooldownMax = const Duration(minutes: 10),
     this.longPollTimeout = const Duration(seconds: 25),
     DateTime Function()? clock,
     Random? random,
     void Function(String line)? log,
-  })  : devicesFile = identical(devicesFile, _defaultDevicesFile)
-            ? _homeDevicesFile()
-            : devicesFile,
-        clock = clock ?? DateTime.now,
+  })  : clock = clock ?? DateTime.now,
         random = random ?? Random.secure(),
         log = log ?? _noLog;
 
   static void _noLog(String line) {}
 
-  // Stands for "not given" (null means: keep no file).
-  static const String _defaultDevicesFile = '\u0000default';
-
-  /// `serveDevicesPath` of this machine; null without a home (the devices
-  /// then live in memory only).
-  static String? _homeDevicesFile() {
-    try {
-      return serveDevicesPath(
-        environment: Platform.environment,
-        operatingSystem: Platform.operatingSystem,
-      );
-    } on ServeException {
-      return null;
-    }
-  }
-
   /// Where the paired devices are kept (`serve-devices.json`: their info and
   /// the SHA-256 of their tokens, never a token), so a restarted server still
-  /// knows them; null: kept in memory only. Default: `serveDevicesPath` of
-  /// this machine.
+  /// knows them; null (the default): kept in memory only. `perch serve`
+  /// passes `serveDevicesPath` of the user's home; nothing here reads the
+  /// process environment.
   final String? devicesFile;
 
   /// The address devices reach.
@@ -118,6 +102,13 @@ class PerchServeConfig {
 
   /// Wrong codes allowed before pairing locks until a new code is issued.
   final int maxPairingAttempts;
+
+  /// Where revisions count from. Null (the default): every publish gets
+  /// `max(previous rev + 1, the clock in epoch milliseconds)`, so a restarted
+  /// serve's revisions are above every earlier run's and a phone that kept an
+  /// old `lastRev` is never told "nothing new". A number counts on from it
+  /// instead (`0`: 1, 2, 3; for tests). Nothing published is rev 0 either way.
+  final int? revBase;
 
   /// The cooldown after the first lock; it doubles with each further lock
   /// (since the last successful pairing), up to [pairingLockCooldownMax].
@@ -329,10 +320,28 @@ const Duration _drainTimeout = Duration(seconds: 3);
 /// token).
 class PairedDevice {
   /// Creates a snapshot.
-  const PairedDevice({required this.info, this.status, required this.lastSeen});
+  const PairedDevice({
+    required this.info,
+    this.status,
+    required this.lastSeen,
+    this.appId,
+    this.id = '',
+    this.pairedHost,
+  });
 
-  /// The device, as it described itself when it paired.
+  /// The id of its entry in the devices file (from its token, but not the
+  /// token): tells two phones of one model apart.
+  final String id;
+
+  /// The host it paired with (the `Host` of its pairing request), if known.
+  final String? pairedHost;
+
+  /// The device, as it described itself when it paired (its
+  /// `shellVersionName` as its latest request said).
   final DeviceInfo info;
+
+  /// The app it talks from (`X-Perch-App`), once known.
+  final String? appId;
 
   /// The latest status it reported, if any.
   final DeviceStatus? status;
@@ -385,7 +394,16 @@ class _Device {
 
   /// SHA-256 (lower-case hex) of the device's bearer token.
   final String tokenSha256;
-  final DeviceInfo info;
+
+  /// What it said when it paired; the `shellVersionName` follows its
+  /// latest requests (`X-Perch-Shell`).
+  DeviceInfo info;
+
+  /// The app it talks from (`X-Perch-App`), once known.
+  String? appId;
+
+  /// The host of its pairing request (no port), if known.
+  String? pairedHost;
   final DateTime pairedAt;
   DateTime lastSeen;
   DeviceStatus? status;
@@ -408,6 +426,31 @@ class _Device {
 }
 
 /// A published session: the manifest and the bytes it names, by SHA-256.
+final RegExp _hostName = RegExp(r'^[A-Za-z0-9.-]{1,253}$');
+
+/// [host] when it may be kept as the host a phone paired with: a host name
+/// or IPv4 address (`^[A-Za-z0-9.-]{1,253}$`) or a bracketed IPv6 literal
+/// (`[fd00::1]`; a bare IPv6 address is bracketed); else null. It is printed
+/// in a warning, so nothing else is kept.
+String? safePairedHost(String? host) {
+  if (host == null) return null;
+  if (_hostName.hasMatch(host)) return host;
+  final bracketed = host.startsWith('[') && host.endsWith(']');
+  final inner = bracketed ? host.substring(1, host.length - 1) : host;
+  if (!inner.contains(':')) return null;
+  final address = InternetAddress.tryParse(inner);
+  if (address == null || address.type != InternetAddressType.IPv6) return null;
+  return '[$inner]';
+}
+
+/// A project app the landing page offers next to the generic shell.
+class _OfferedApp {
+  _OfferedApp(this.appId, this.projectName);
+
+  final String appId;
+  final String projectName;
+}
+
 class _Session {
   _Session(this.manifest, this.files);
 
@@ -492,6 +535,10 @@ class PerchServer {
   int _statusSeq = 0;
 
   _Session? _session;
+
+  /// The project app the landing page offers: the latest `POST /control/app`
+  /// or project publish with an app id; a generic publish withdraws it.
+  _OfferedApp? _offeredApp;
   int _rev = 0;
 
   final _Signal _published = _Signal();
@@ -534,6 +581,9 @@ class PerchServer {
     return List<PairedDevice>.unmodifiable(<PairedDevice>[
       for (final device in _devices)
         PairedDevice(
+          appId: device.appId,
+          id: device.id,
+          pairedHost: device.pairedHost,
           info: device.info,
           status: device.status,
           lastSeen: device.seenAt(_config.clock()),
@@ -617,9 +667,19 @@ class PerchServer {
   Future<void> close() async {
     if (!_started || _closed) return;
     _closed = true;
+    // A phone held in a poll is in touch until now: say so before closing the
+    // listeners ends its poll.
+    final now = _config.clock();
+    for (final device in _devices) {
+      if (device.heldPolls > 0) device.lastSeen = now;
+    }
     if (!_closing.isCompleted) _closing.complete();
     await _main?.close(force: true);
     await _control?.close(force: true);
+    // Then, with the ports free, when the phones were last seen, if that
+    // moved on since the file was written: a restarted serve knows it.
+    if (_devicesFileStale()) await _saveDevices();
+    await _devicesWrites;
     final stateFile = _config.stateFile;
     if (stateFile != null && _secret != null) {
       try {
@@ -653,6 +713,9 @@ class PerchServer {
       final device = _authorize(request);
       if (device == null) return;
       device.lastSeen = _config.clock();
+      // What the phone runs now (it may have been reinstalled since it
+      // paired).
+      await _noteIdentity(request, device);
       if (path == '/v1/session') {
         if (!_method(request, 'GET')) return;
         return _sessionRequest(request, device);
@@ -767,6 +830,10 @@ class PerchServer {
       );
       return _error(request, HttpStatus.forbidden, 'wrong_code');
     }
+    // The address the phone reached this computer on (the Host of its
+    // request, no port): a serve started on another one says so.
+    final pairedHost =
+        safePairedHost(request.headers.host ?? request.requestedUri.host);
     // A pairing ends the escalation.
     _lockCount = 0;
     _reopensAt = null;
@@ -780,17 +847,20 @@ class PerchServer {
         ? -1
         : _devices.indexWhere((d) => d.info.installId == installId);
     if (same < 0) {
-      _devices.add(_Device.paired(token, pair.device, now));
+      _devices.add(
+          _Device.paired(token, pair.device, now)..pairedHost = pairedHost);
     } else {
       _devices[same] =
-          _Device.paired(token, pair.device, now, id: _devices[same].id);
+          _Device.paired(token, pair.device, now, id: _devices[same].id)
+            ..pairedHost = pairedHost;
     }
     _pairedModels.add(pair.device.model);
     final response = PairResponse(token: token, serverName: _config.serverName);
     _usedCodes.add(_UsedCode(code, pair.attemptId, response, now));
     issuePairingCode();
     _config.log(
-      'Paired ${pair.device.model} (Android SDK ${pair.device.androidSdk})',
+      'Paired ${sanitizeForTerminal(pair.device.model)} '
+      '(Android SDK ${pair.device.androidSdk})',
     );
     // Remembered before the phone gets its token, so a restart right after
     // still knows it.
@@ -804,6 +874,26 @@ class PerchServer {
 
   // Writes run one at a time, each with the whole current list.
   Future<void> _devicesWrites = Future<void>.value();
+
+  /// The `lastSeen` of each device (by id) as last written; null before the
+  /// first write.
+  final Map<String, String> _writtenSeen = <String, String>{};
+
+  Map<String, String> _seenNow(DateTime now) => <String, String>{
+        for (final d in _devices) d.id: d.seenAt(now).toUtc().toIso8601String(),
+      };
+
+  /// Whether a device's `lastSeen` (or the list) differs from the file's.
+  bool _devicesFileStale() {
+    if (_config.devicesFile == null || _devices.isEmpty) return false;
+    final now = _seenNow(_config.clock());
+    if (now.length != _writtenSeen.length) return true;
+    for (final entry in now.entries) {
+      if (_writtenSeen[entry.key] != entry.value) return true;
+    }
+    return false;
+  }
+
   int _tempFiles = 0;
 
   /// Writes the devices file (when there is one); a failure is logged, the
@@ -813,6 +903,9 @@ class PerchServer {
     if (path == null) return Future<void>.value();
     return _devicesWrites = _devicesWrites.then((_) async {
       final now = _config.clock();
+      _writtenSeen
+        ..clear()
+        ..addAll(_seenNow(now));
       final json = <String, Object?>{
         'devices': <Object?>[
           for (final d in _devices)
@@ -820,6 +913,9 @@ class PerchServer {
               'id': d.id,
               ...d.infoJson,
               if (d.info.installId != null) 'installId': d.info.installId,
+              if (d.appId != null) 'appId': d.appId,
+              if (safePairedHost(d.pairedHost) != null)
+                'pairedHost': d.pairedHost,
               'tokenSha256': d.tokenSha256,
               'pairedAt': d.pairedAt.toUtc().toIso8601String(),
               'lastSeen': d.seenAt(now).toUtc().toIso8601String(),
@@ -887,6 +983,10 @@ class PerchServer {
     if (skipped > 0) {
       warn('$skipped unusable ${skipped == 1 ? 'entry' : 'entries'}');
     }
+    // What the file says now: stopping rewrites it only when that moved on.
+    _writtenSeen
+      ..clear()
+      ..addAll(_seenNow(_config.clock()));
   }
 
   /// One entry of the devices file, or null when it is not valid.
@@ -900,6 +1000,11 @@ class PerchServer {
     final pairedAt = entry['pairedAt'];
     final lastSeen = entry['lastSeen'];
     final installId = entry['installId'];
+    final appId = entry['appId'];
+    final pairedHost = entry['pairedHost'];
+    if (appId != null && (appId is! String || !isValidAppId(appId))) {
+      return null;
+    }
     if (installId != null &&
         (installId is! String || !isValidInstallId(installId))) {
       return null;
@@ -924,7 +1029,45 @@ class PerchServer {
       ),
       pairedAt: paired,
       lastSeen: seen,
-    );
+    )
+      ..appId = appId as String?
+      ..pairedHost = pairedHost is String ? safePairedHost(pairedHost) : null;
+  }
+
+  /// Takes a valid `X-Perch-Shell` / `X-Perch-App` of an authorized request
+  /// as what [device] runs now. A changed build clears its status (before the
+  /// request is handled, so a status sent with it is kept); the devices file
+  /// is written only when something changed. Invalid values are ignored.
+  Future<void> _noteIdentity(HttpRequest request, _Device device) async {
+    String? header(String name) {
+      try {
+        return request.headers.value(name);
+      } on HttpException {
+        return null; // repeated: ignored
+      }
+    }
+
+    final shell = header('x-perch-shell');
+    final app = header('x-perch-app');
+    var changed = false;
+    if (shell != null &&
+        isValidShellVersionHeader(shell) &&
+        shell != device.info.shellVersionName) {
+      final info = device.info;
+      device.info = DeviceInfo(
+        model: info.model,
+        androidSdk: info.androidSdk,
+        shellVersionName: shell,
+        installId: info.installId,
+      );
+      device.status = null;
+      changed = true;
+    }
+    if (app != null && isValidAppId(app) && app != device.appId) {
+      device.appId = app;
+      changed = true;
+    }
+    if (changed) await _saveDevices();
   }
 
   /// The answer an earlier pairing with [code] by [attemptId] got, if it was
@@ -959,8 +1102,16 @@ class PerchServer {
     if (_expired) {
       return _error(request, HttpStatus.gone, 'expired');
     }
-    final intent = 'intent://connect?host=$host&port=$port&code=$code'
-        '#Intent;scheme=perch;package=dev.perch.shell;end';
+    String intentFor(String package) =>
+        'intent://connect?host=$host&port=$port&code=$code'
+        '#Intent;scheme=perch;package=$package;end';
+    final intent = intentFor('dev.perch.shell');
+    // The project app perch serve offers (its own pairing), if any.
+    final app = _offeredApp;
+    final appButton = app == null
+        ? ''
+        : '<p><a class="button" href="${intentFor(app.appId)}">'
+            'Open ${_htmlEscape(app.projectName)}</a></p>\n';
     final shown = formatPairingCode(code);
     final page = '''
 <!DOCTYPE html>
@@ -978,7 +1129,7 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
 </head>
 <body>
 <h1>Connect to ${_htmlEscape(_config.serverName)}</h1>
-<p><a class="button" href="$intent">Open in Perch</a></p>
+$appButton<p><a class="button" href="$intent">Open in Perch</a></p>
 <p>Or enter this code in Perch:</p>
 <p class="code">$shown</p>
 </body>
@@ -993,13 +1144,25 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
   Future<void> _sessionRequest(HttpRequest request, _Device device) async {
     final since = _sinceParameter(request, required: false);
     if (since == null) return;
+    // `wait=<s>`: hold this poll at most s seconds (never longer than the
+    // long poll timeout); a phone with a status still to send asks for a
+    // short one. Older phones send none.
+    final waitText = request.uri.queryParameters['wait'];
+    Duration? hold;
+    if (waitText != null) {
+      if (!RegExp(r'^[0-9]{1,6}$').hasMatch(waitText)) {
+        return _error(request, HttpStatus.badRequest, 'bad_request',
+            '"wait" must be a non-negative integer (seconds).');
+      }
+      hold = Duration(seconds: int.parse(waitText));
+    }
     bool ready() => _session != null && _rev != since;
-    if (!ready()) {
+    if (!ready() && hold != Duration.zero) {
       // A phone parked in this poll is in touch the whole time: it counts as
       // seen now while held, and as seen when the poll ends.
       device.heldPolls++;
       try {
-        await _waitFor(ready, () => _published.next);
+        await _waitFor(ready, () => _published.next, limit: hold);
       } finally {
         device.heldPolls--;
         device.lastSeen = _config.clock();
@@ -1043,7 +1206,8 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
       ..statusSeq = ++_statusSeq;
     if (previous?.state != status.state || previous?.rev != status.rev) {
       _config.log(
-        '${device.info.model}: ${status.state.name} (rev ${status.rev})',
+        '${sanitizeForTerminal(device.info.model)}: ${status.state.name} '
+        '(rev ${status.rev})',
       );
     }
     _statused.fire();
@@ -1061,6 +1225,7 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
       '/control/devices': 'GET',
       '/control/status': 'GET',
       '/control/session': 'GET',
+      '/control/app': 'POST',
     };
     final method = routes[path];
     if (method == null) {
@@ -1086,8 +1251,20 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
       case '/control/devices':
         return _devicesRequest(request);
       case '/control/session':
-        // The current revision, at once (0: nothing published yet).
-        return _json(request, HttpStatus.ok, <String, Object?>{'rev': _rev});
+        // The current revision, at once (0: nothing published yet), and
+        // which build a phone needs to run it.
+        final manifest = _session?.manifest;
+        return _json(request, HttpStatus.ok, <String, Object?>{
+          'rev': _rev,
+          if (manifest != null) ...<String, Object?>{
+            'engineRev': manifest.engineRev,
+            'shellKey': manifest.shellKey,
+            'shellKind': manifest.shellKind,
+            if (manifest.appId != null) 'appId': manifest.appId,
+          },
+        });
+      case '/control/app':
+        return _registerApp(request);
       default:
         return _controlStatus(request);
     }
@@ -1131,6 +1308,29 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
     final shellKey = values['shellKey']!;
     if (!isValidShellKey(shellKey)) {
       return refuse('"shellKey" must be 8 lower-case hex characters.');
+    }
+    // A project shell (`project`) or the generic shell (`generic`, the
+    // default); the flavor and the app id only come with a project shell.
+    final shellKind = body['shellKind'] ?? kGenericShell;
+    if (shellKind != kGenericShell && shellKind != kProjectShell) {
+      return refuse('"shellKind" must be "$kGenericShell" or '
+          '"$kProjectShell".');
+    }
+    final flavor = body['flavor'];
+    if (flavor != null &&
+        (flavor is! String ||
+            !isValidFlavor(flavor) ||
+            shellKind != kProjectShell)) {
+      return refuse('"flavor" must be 1 to 64 characters of A-Z, a-z, 0-9, _ '
+          'and -, with a "$kProjectShell" shellKind.');
+    }
+    final appId = body['appId'];
+    if (appId != null &&
+        (appId is! String ||
+            !isValidAppId(appId) ||
+            shellKind != kProjectShell)) {
+      return refuse('"appId" must be an Android package name, with a '
+          '"$kProjectShell" shellKind.');
     }
     final kernelPath = values['kernelPath']!;
     final assetsDir = values['assetsDir']!;
@@ -1189,7 +1389,10 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
     }
 
     // One step: the new manifest and its revision become current together.
-    final rev = _rev + 1;
+    final base = _config.revBase;
+    final rev = base != null
+        ? max(_rev, base) + 1
+        : max(_rev + 1, _config.clock().millisecondsSinceEpoch);
     _session = _Session(
       SessionManifest(
         rev: rev,
@@ -1197,18 +1400,51 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
         projectName: values['projectName']!,
         engineRev: values['engineRev']!,
         shellKey: shellKey,
+        shellKind: shellKind as String,
+        flavor: flavor as String?,
+        appId: appId as String?,
         kernel: kernel,
         assets: List<AssetEntry>.unmodifiable(assets),
       ),
       files,
     );
     _rev = rev;
+    // The landing page offers the app of the latest project session; a
+    // generic session withdraws it.
+    _offeredApp =
+        appId == null ? null : _OfferedApp(appId, values['projectName']!);
     _config.log(
       'Published rev $rev: ${values['projectName']} '
       '(kernel ${kernel.size} bytes, ${assets.length} assets)',
     );
     _published.fire();
     return _json(request, HttpStatus.ok, <String, Object?>{'rev': rev});
+  }
+
+  /// `POST /control/app` `{appId, projectName}`: the landing page offers that
+  /// project app (so it can pair before anything is published for it).
+  /// Publishes nothing. In memory only: the next `perch wifi install`
+  /// registers it again.
+  Future<void> _registerApp(HttpRequest request) async {
+    final json = await _readJson(request);
+    if (json == null) return;
+    final body = json.value;
+    if (body is! Map) {
+      return _error(request, HttpStatus.badRequest, 'bad_request',
+          'The body must be a JSON object.');
+    }
+    final appId = body['appId'];
+    if (appId is! String || !isValidAppId(appId)) {
+      return _error(request, HttpStatus.badRequest, 'bad_request',
+          '"appId" must be an Android package name (com.example.app).');
+    }
+    final name = body['projectName'];
+    if (name is! String || name.trim().isEmpty) {
+      return _error(request, HttpStatus.badRequest, 'bad_request',
+          '"projectName" must be a non-empty string.');
+    }
+    _offeredApp = _OfferedApp(appId, name);
+    return _json(request, HttpStatus.ok, <String, Object?>{});
   }
 
   Future<void> _devicesRequest(HttpRequest request) => _json(
@@ -1218,7 +1454,9 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
           'devices': <Object?>[
             for (final device in _devices)
               <String, Object?>{
+                'id': device.id,
                 ...device.infoJson,
+                if (device.appId != null) 'appId': device.appId,
                 'status': device.status?.toJson(),
                 'lastSeen':
                     device.seenAt(_config.clock()).toUtc().toIso8601String(),
@@ -1266,11 +1504,15 @@ border-radius:.5rem;text-decoration:none;font-size:1.2rem}
   /// or [close], whichever comes first.
   Future<void> _waitFor(
     bool Function() ready,
-    Future<void> Function() signal,
-  ) async {
+    Future<void> Function() signal, {
+    Duration? limit,
+  }) async {
+    final timeout = limit != null && limit < _config.longPollTimeout
+        ? limit
+        : _config.longPollTimeout;
     final watch = Stopwatch()..start();
     while (!ready() && !_closed) {
-      final left = _config.longPollTimeout - watch.elapsed;
+      final left = timeout - watch.elapsed;
       if (left <= Duration.zero) return;
       final done = Completer<void>();
       void finish([Object? _]) {

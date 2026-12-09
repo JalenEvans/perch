@@ -181,6 +181,23 @@ String? resolveApplicationId({
   return id;
 }
 
+/// The product flavors a module [buildGradle] (Groovy or Kotlin DSL) defines
+/// in `android { productFlavors { ... } }`, in order. Comments are ignored.
+List<String> gradleFlavorNames(String buildGradle) {
+  final names = <String>[];
+  for (final block in _blocks(maskSource(buildGradle, maskStrings: false))) {
+    final path = block.path;
+    if (path.length == 3 &&
+        path[0] == 'android' &&
+        path[1] == 'productFlavors' &&
+        path[2].isNotEmpty &&
+        !names.contains(path[2])) {
+      names.add(path[2]);
+    }
+  }
+  return names;
+}
+
 /// The `android { namespace ... }` of a module [buildGradle] (Groovy or
 /// Kotlin DSL) when it is a plain string literal, else null. Comments are
 /// ignored.

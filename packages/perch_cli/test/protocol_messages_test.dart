@@ -185,6 +185,128 @@ void main() {
     });
   });
 
+  group('the kind of shell a manifest needs', () {
+    // `SessionManifest.shellKind` is 'generic' (the default; absent or null on
+    // the wire, and left out of toJson) or 'project' (a project shell: its key
+    // is the `-p` fingerprint). `flavor` (String?, 1..64 of A-Za-z0-9_-) is the
+    // project shell's flavor, left out when null.
+    Map<String, Object?> project() => golden('session_manifest_project');
+
+    test('the project golden file round-trips', () {
+      final parsed = SessionManifest.fromJson(project());
+      expect(parsed.shellKind, 'project');
+      expect(parsed.flavor, 'dev');
+      expect(parsed.shellKey, 'a1b2c3d4');
+      expect(parsed.toJson(), project());
+    });
+
+    test('a generic manifest writes neither field', () {
+      final parsed = SessionManifest.fromJson(golden('session_manifest'));
+      expect(parsed.shellKind, 'generic');
+      expect(parsed.flavor, isNull);
+      expect(parsed.toJson(), golden('session_manifest'));
+      for (final value in <Object?>[null, 'generic']) {
+        final json = copy(golden('session_manifest'))..['shellKind'] = value;
+        final again = SessionManifest.fromJson(json);
+        expect(again.shellKind, 'generic', reason: '$value');
+        expect(again.toJson().containsKey('shellKind'), isFalse);
+      }
+    });
+
+    test('an unknown kind or a bad flavor is an error naming the field', () {
+      for (final value in <Object?>['', 'Project', 'other', 1, true]) {
+        expect(
+          () => SessionManifest.fromJson(project()..['shellKind'] = value),
+          protocolError(contains('shellKind')),
+          reason: '$value',
+        );
+      }
+      for (final value in <Object?>['', 'a b', 'a;rm', '`x`', 'a' * 65, 3]) {
+        expect(
+          () => SessionManifest.fromJson(project()..['flavor'] = value),
+          protocolError(contains('flavor')),
+          reason: '$value',
+        );
+      }
+    });
+
+    test('appId: the project app, optional, project manifests only', () {
+      final parsed = SessionManifest.fromJson(
+          project()..['appId'] = 'com.example.app.dev');
+      expect(parsed.appId, 'com.example.app.dev');
+      expect(parsed.toJson()['appId'], 'com.example.app.dev');
+      expect(SessionManifest.fromJson(project()).appId, isNull);
+      expect(SessionManifest.fromJson(project()).toJson().containsKey('appId'),
+          isFalse);
+      expect(parsed, isNot(SessionManifest.fromJson(project())));
+    });
+
+    test('an appId that is not an Android package is an error', () {
+      for (final value in <Object?>[
+        '',
+        'app',
+        'com..app',
+        '.com.app',
+        'com.app.',
+        'com.1app',
+        'com.ex-ample',
+        'com.app;end',
+        'com.app com',
+        'com.a${'a' * 260}',
+        7,
+      ]) {
+        expect(
+          () => SessionManifest.fromJson(project()..['appId'] = value),
+          protocolError(contains('appId')),
+          reason: '$value',
+        );
+      }
+      expect(
+        () => SessionManifest.fromJson(
+            copy(golden('session_manifest'))..['appId'] = 'com.example.app'),
+        protocolError(contains('appId')),
+      );
+    });
+
+    test('kind and flavor are part of the equality', () {
+      final a = SessionManifest.fromJson(project());
+      expect(
+          SessionManifest.fromJson(project()..remove('shellKind')), isNot(a));
+      expect(SessionManifest.fromJson(project()..remove('flavor')), isNot(a));
+    });
+  });
+
+  group('revisions above 2^31 (epoch milliseconds)', () {
+    test('a manifest and a status round-trip them, small ones still parse', () {
+      for (final rev in <int>[
+        1,
+        2147483647,
+        2147483648,
+        1796722200000,
+        9007199254740991,
+      ]) {
+        final m = SessionManifest.fromJson(
+            copy(golden('session_manifest'))..['rev'] = rev);
+        expect(m.rev, rev);
+        expect(m.toJson()['rev'], rev);
+        final s = DeviceStatus.fromJson(
+            copy(golden('device_status_running'))..['rev'] = rev);
+        expect(s.rev, rev);
+        expect(s.toJson()['rev'], rev);
+      }
+    });
+
+    test('a manifest rev is still an integer of at least 1', () {
+      for (final bad in <Object?>[0, -1, 1.5, '1796722200000']) {
+        expect(
+          () => SessionManifest.fromJson(
+              copy(golden('session_manifest'))..['rev'] = bad),
+          protocolError(contains('rev')),
+        );
+      }
+    });
+  });
+
   group('value equality', () {
     test('equal messages are equal, with equal hash codes', () {
       final a = SessionManifest.fromJson(golden('session_manifest'));

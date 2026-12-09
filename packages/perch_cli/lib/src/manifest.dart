@@ -320,6 +320,76 @@ const String _provider = '<provider android:name="$_providerName" '
     'android:authorities="\${applicationId}.perch" '
     'android:exported="false" android:initOrder="1000"/>';
 
+const String _connectActivityName = 'dev.perch.loader.PerchConnectActivity';
+
+const String _connectActivity =
+    '<activity android:name="$_connectActivityName" '
+    'android:exported="true" android:excludeFromRecents="true" '
+    'android:noHistory="true" '
+    'android:theme="@android:style/Theme.Translucent.NoTitleBar">\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.VIEW"/>\n'
+    '                <category android:name="android.intent.category.DEFAULT"/>\n'
+    '                <category android:name="android.intent.category.BROWSABLE"/>\n'
+    '                <data android:scheme="perch" android:host="connect"/>\n'
+    '            </intent-filter>\n'
+    '        </activity>';
+
+const List<String> _wifiPermissions = <String>[
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+];
+
+/// [manifest] (a debug manifest [addLoaderProvider] already edited) with what
+/// the Wi-Fi loader needs: the INTERNET and ACCESS_NETWORK_STATE permissions
+/// (unless already declared; one in a comment is not) and the exported
+/// `PerchConnectActivity`, which opens `perch://connect` links, in its
+/// `<application>`. Textual, like [addLoaderProvider]; idempotent.
+///
+/// Throws [ManifestException] for malformed XML or a manifest without an
+/// open `<application>`.
+String addWifiLoaderEntries(String manifest) {
+  final doc = _parseManifest(manifest, 'debug manifest');
+  final declared = doc
+      .findAllElements('uses-permission')
+      .map((p) => _androidAttr(p, 'name'))
+      .toSet();
+  final hasActivity = doc
+      .findAllElements('activity')
+      .any((a) => _androidAttr(a, 'name') == _connectActivityName);
+  final missing = _wifiPermissions.where((p) => !declared.contains(p));
+  if (hasActivity && missing.isEmpty) return manifest;
+
+  // Comments blanked (same length): tags inside them are never matched.
+  String masked(String text) => text.replaceAllMapped(
+        RegExp(r'<!--[\s\S]*?-->'),
+        (m) => m[0]!.replaceAll(RegExp(r'[^\n]'), ' '),
+      );
+
+  var out = manifest;
+  if (!hasActivity) {
+    final close = masked(out).indexOf('</application>');
+    if (close == -1) {
+      throw const ManifestException(
+        'the debug manifest has no <application> for the connect activity',
+      );
+    }
+    out = out.replaceRange(close, close, '    $_connectActivity\n    ');
+  }
+  if (missing.isNotEmpty) {
+    final open = RegExp(r'''<manifest\b(?:[^>"']|"[^"]*"|'[^']*')*>''')
+        .firstMatch(masked(out));
+    if (open == null) {
+      throw const ManifestException('the debug manifest has no <manifest>');
+    }
+    final lines =
+        missing.map((p) => '\n    <uses-permission android:name="$p"/>').join();
+    out = out.replaceRange(open.end, open.end, lines);
+  }
+  _parseManifest(out, 'edited debug manifest'); // still well-formed
+  return out;
+}
+
 /// [manifest] (an `src/debug/AndroidManifest.xml`, or null when there is
 /// none) with the Perch loader's `<provider>` in its `<application>`.
 ///

@@ -11,12 +11,88 @@ import 'project_inputs.dart';
 import 'project_shell.dart';
 import 'pubspec_paths.dart';
 import 'sdk.dart';
+import 'source_mask.dart';
 import 'shell_build.dart';
 import 'template_hash.dart';
 
 /// Where the Perch loader's Java files go in a project copy (the debug
 /// source set only, so release builds of the copy never carry it).
 const String kLoaderSourceDir = 'android/app/src/debug/java/dev/perch/loader';
+
+/// Where the loader's copy of the generic shell's Wi-Fi client goes
+/// (`shell/wifi/<name>` in the loader template).
+const String kLoaderWifiSourceDir =
+    'android/app/src/debug/java/dev/perch/shell/wifi';
+
+/// Where the loader's resources (the dev menu) go.
+const String kLoaderResDir = 'android/app/src/debug/res';
+
+const String _wifiPrefix = 'shell/wifi/';
+
+// `perch_` names only, so a resource can never clash with the app's own.
+final RegExp _loaderResource =
+    RegExp(r'^res/((values|drawable|layout|anim)/perch_[a-z0-9_]+\.xml)$');
+
+bool _isPlainName(String name) =>
+    name.isNotEmpty &&
+    !name.contains('/') &&
+    !name.contains(r'\') &&
+    !name.startsWith('.');
+
+/// Where loader file [name] goes in a project copy, relative to it: a plain
+/// name into [kLoaderSourceDir], `shell/wifi/<name>` into
+/// [kLoaderWifiSourceDir], `res/<type>/perch_<name>.xml` into
+/// [kLoaderResDir]; null for any other name.
+String? loaderFilePath(String name) {
+  if (_isPlainName(name)) return '$kLoaderSourceDir/$name';
+  final resource = _loaderResource.firstMatch(name);
+  if (resource != null) return '$kLoaderResDir/${resource[1]}';
+  if (name.startsWith(_wifiPrefix)) {
+    final rest = name.substring(_wifiPrefix.length);
+    if (_isPlainName(rest)) return '$kLoaderWifiSourceDir/$rest';
+  }
+  return null;
+}
+
+/// The files of [loader] a project gets: all of them for an app that
+/// compiles Kotlin ([kotlin]), else only the Java ones (the adb loader; Wi-Fi
+/// needs the Kotlin client).
+Map<String, String> injectedLoaderFiles(
+  Map<String, String> loader, {
+  required bool kotlin,
+}) =>
+    <String, String>{
+      for (final entry in loader.entries)
+        if (kotlin || entry.key.endsWith('.java')) entry.key: entry.value,
+    };
+
+final RegExp _kotlinPlugin = RegExp(
+  r'org.jetbrains.kotlin|kotlin-android|\bkotlin\s*\(|\bkotlin\s*\{',
+);
+
+/// Whether the project's app module compiles Kotlin: any `.kt` file under
+/// `android/app/src`, or an app build file whose code (comments aside)
+/// applies the Kotlin plugin or has a `kotlin {` block.
+bool projectUsesKotlin(String projectDir) {
+  try {
+    final src = Directory('$projectDir/android/app/src');
+    if (src.existsSync() &&
+        src
+            .listSync(recursive: true, followLinks: false)
+            .any((e) => e is File && e.path.endsWith('.kt'))) {
+      return true;
+    }
+    for (final name in <String>['build.gradle', 'build.gradle.kts']) {
+      final file = File('$projectDir/android/app/$name');
+      if (!file.existsSync()) continue;
+      final code = maskSource(file.readAsStringSync(), maskStrings: false);
+      if (_kotlinPlugin.hasMatch(code)) return true;
+    }
+  } on FileSystemException {
+    // Unreadable: treat as Java (the adb loader still works).
+  }
+  return false;
+}
 
 const String _debugManifest = 'android/app/src/debug/AndroidManifest.xml';
 const String _completeStamp = '.perch-complete';
@@ -37,7 +113,12 @@ class ProjectShellPlan {
     required this.projectCacheDir,
     required this.keyDir,
     required this.buildName,
+    this.kotlin = false,
   });
+
+  /// Whether the app compiles Kotlin, so it gets the Wi-Fi loader
+  /// ([projectUsesKotlin]).
+  final bool kotlin;
 
   /// The (absolute) project dir; never written to.
   final String projectDir;
@@ -139,6 +220,26 @@ ProjectShellPlan? planProjectShell(
   final plugins = readProjectPlugins(projectDir, host.err);
   if (plugins == null) return null;
 
+  // The loader files the build injects are part of the fingerprint.
+  final kotlin = projectUsesKotlin(projectDir);
+  final Map<String, String> loader;
+  try {
+    loader = host.loaderTemplate;
+  } on FormatException catch (e) {
+    host.err.writeln(
+      'The Perch loader bundled with perch is corrupt (${e.message}); '
+      'reinstall perch.',
+    );
+    return null;
+  }
+  final badName = _badLoaderName(loader);
+  if (badName != null) {
+    host.err.writeln(badName);
+    return null;
+  }
+  final loaderHash =
+      shellTemplateHash(injectedLoaderFiles(loader, kotlin: kotlin));
+
   final NativeFingerprint fingerprint;
   try {
     fingerprint = computeNativeFingerprint(
@@ -147,6 +248,7 @@ ProjectShellPlan? planProjectShell(
       engineRev12: sdk.engineRev12,
       recipeVersion: kShellRecipeVersion,
       flavor: flavor,
+      loaderHash: loaderHash,
     );
   } on FileSystemException catch (e) {
     host.err.writeln(
@@ -165,7 +267,20 @@ ProjectShellPlan? planProjectShell(
     projectCacheDir: projectCacheDir,
     keyDir: '$projectCacheDir/${sdk.engineRev12}-${fingerprint.fp8}',
     buildName: projectBuildName(sdk, fingerprint),
+    kotlin: kotlin,
   );
+}
+
+/// The message about the first file name of [loader] that has no place in a
+/// project copy, or null.
+String? _badLoaderName(Map<String, String> loader) {
+  for (final name in loader.keys) {
+    if (loaderFilePath(name) == null) {
+      return 'The Perch loader bundled with perch has a bad file name '
+          '"$name"; reinstall perch.';
+    }
+  }
+  return null;
 }
 
 /// Returns the cached project shell APK of [plan], building it first if
@@ -567,14 +682,11 @@ String? _prepareCopy(ProjectShellPlan plan, Map<String, String> loader) {
       if (out != text) lock.writeAsStringSync(out);
     }
 
-    for (final entry in loader.entries) {
-      if (entry.key.contains('/') ||
-          entry.key.contains(r'\') ||
-          entry.key.startsWith('.')) {
-        return 'The Perch loader bundled with perch has a bad file name '
-            '"${entry.key}"; reinstall perch.';
-      }
-      File('$copy/$kLoaderSourceDir/${entry.key}')
+    final badName = _badLoaderName(loader);
+    if (badName != null) return badName;
+    final injected = injectedLoaderFiles(loader, kotlin: plan.kotlin);
+    for (final entry in injected.entries) {
+      File('$copy/${loaderFilePath(entry.key)!}')
         ..createSync(recursive: true)
         ..writeAsStringSync(entry.value);
     }
@@ -585,7 +697,12 @@ String? _prepareCopy(ProjectShellPlan plan, Map<String, String> loader) {
     try {
       debugManifest
         ..createSync(recursive: true)
-        ..writeAsStringSync(addLoaderProvider(original));
+        ..writeAsStringSync(
+          // The Wi-Fi entries come with the Kotlin loader files only.
+          injected.keys.any((k) => k.endsWith('.kt'))
+              ? addWifiLoaderEntries(addLoaderProvider(original))
+              : addLoaderProvider(original),
+        );
     } on ManifestException catch (e) {
       return 'Could not add the Perch loader to $project/$_debugManifest: '
           '${e.message}.';

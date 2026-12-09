@@ -14,6 +14,15 @@ const Map<String, String> testLoader = <String, String>{
       '// perch fragment activity\npackage dev.perch.loader;\n',
 };
 
+/// [testLoader] with the Wi-Fi part: a Kotlin loader class and a file of the
+/// generic shell's Wi-Fi client (`shell/wifi/<name>` ->
+/// `android/app/src/debug/java/dev/perch/shell/wifi/<name>`).
+const Map<String, String> testWifiLoader = <String, String>{
+  ...testLoader,
+  'PerchConnectActivity.kt': '// perch connect\npackage dev.perch.loader\n',
+  'shell/wifi/Protocol.kt': '// protocol\npackage dev.perch.shell.wifi\n',
+};
+
 const String loaderDir = 'android/app/src/debug/java/dev/perch/loader';
 
 /// `run()` with the project-shell seams. Pinned on `run()`:
@@ -275,6 +284,7 @@ NativeFingerprint fingerprintOf(
   Directory project,
   ShellRig rig, {
   String? flavor,
+  Map<String, String> loader = testLoader,
 }) {
   final pluginsFile = File('${project.path}/.flutter-plugins-dependencies');
   final lockFile = File('${project.path}/pubspec.lock');
@@ -285,13 +295,26 @@ NativeFingerprint fingerprintOf(
           projectDir: project.path,
         )
       : <PinnedPlugin>[];
-  return computeNativeFingerprint(
-    projectDir: project.path,
-    nativePlugins: plugins,
-    engineRev12: rig.sdk.rev12,
-    recipeVersion: kShellRecipeVersion,
-    flavor: flavor,
-  );
+  final named = <Symbol, Object?>{
+    #projectDir: project.path,
+    #nativePlugins: plugins,
+    #engineRev12: rig.sdk.rev12,
+    #recipeVersion: kShellRecipeVersion,
+    #flavor: flavor,
+  };
+  NativeFingerprint compute(Map<Symbol, Object?> arguments) =>
+      Function.apply(computeNativeFingerprint, <Object?>[], arguments)
+          as NativeFingerprint;
+  // The files that get injected are part of the fingerprint. A build that
+  // predates `loaderHash` is computed without it, so the other tests run.
+  try {
+    return compute(<Symbol, Object?>{
+      ...named,
+      #loaderHash: shellTemplateHash(loader),
+    });
+  } on NoSuchMethodError {
+    return compute(named);
+  }
 }
 
 /// `<cacheRoot>/project-<projectId>`

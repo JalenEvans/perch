@@ -8,6 +8,7 @@ import 'android.dart';
 import 'build_hooks.dart';
 import 'common.dart';
 import 'host_env.dart';
+import 'project_settings.dart';
 import 'sdk.dart' show FileReader, SdkDetectionException, readFlutterSdk;
 import 'shell_choice.dart' show ShellPreference;
 import 'shell_options.dart';
@@ -60,7 +61,9 @@ Map<String, Object?> perchCustomDeviceJson({
 ///
 /// Every command array starts with [perchCommand]. There is no port
 /// forwarding: the shell's VM service is reachable over the LAN as it is.
-/// Optional entries the Flutter tool doesn't need are explicit nulls.
+/// Optional entries the Flutter tool doesn't need are explicit nulls. Nothing
+/// in it is per project: `perch wifi install` chooses the shell for the
+/// project it runs in, with the flavor saved for it (`setup --wifi --flavor`).
 Map<String, Object?> perchWifiCustomDeviceJson({
   List<String> perchCommand = const <String>['perch'],
 }) {
@@ -178,6 +181,7 @@ String setupUsage(ArgParser parser) => '''
 Usage: perch setup [--print] [--serial <id>] [--perch-command <cmd>]
                    [--shell generic|project|auto] [--flavor <name>]
        perch setup --wifi [--print] [--perch-command <cmd>]
+                          [--shell generic|project|auto] [--flavor <name>]
 
 Registers Perch as a Flutter custom device: `perch` (over adb), or with
 --wifi `perch-wifi` (over Wi-Fi, through `perch serve`).
@@ -280,17 +284,36 @@ Future<int> runSetup(
     );
   }
   final wifi = results['wifi'] as bool;
+  String? wifiFlavor;
   final Map<String, Object?> json;
   if (wifi) {
-    // The adb options mean nothing over Wi-Fi: refuse them, whatever value.
-    for (final option in const <String>['serial', 'shell', 'flavor']) {
-      if (results.wasParsed(option)) {
-        throw UsageException(
-          '--$option is an option of the adb device; it cannot be used with '
-          '--wifi.',
-          setupUsage(parser),
-        );
-      }
+    // The adb serial means nothing over Wi-Fi: refuse it, whatever value.
+    if (results.wasParsed('serial')) {
+      throw UsageException(
+        '--serial is an option of the adb device; it cannot be used with '
+        '--wifi.',
+        setupUsage(parser),
+      );
+    }
+    // One perch-wifi entry serves every project: `perch wifi install`
+    // chooses the shell per project, and takes this project's flavor from
+    // projects.json.
+    final shell = shellOption(results);
+    if (shell != ShellPreference.auto) {
+      throw UsageException(
+        '--shell ${shell.name} cannot be used with --wifi: over Wi-Fi the '
+        'shell is chosen per project, by `perch wifi install`.',
+        setupUsage(parser),
+      );
+    }
+    wifiFlavor = flavorOption(results, setupUsage(parser));
+    if (wifiFlavor != null && !File('$projectDir/pubspec.yaml').existsSync()) {
+      err.writeln(
+        '--flavor is saved for the project in the current directory, and '
+        '$projectDir has no pubspec.yaml. Run `perch setup --wifi --flavor '
+        '$wifiFlavor` in the Flutter project.',
+      );
+      return exitProblem;
     }
     json = perchWifiCustomDeviceJson(perchCommand: perchCommand);
   } else {
@@ -341,6 +364,23 @@ Future<int> runSetup(
     'Added the "$id" custom device. Run `flutter devices` to see it'
     '${wifi ? ' (with `perch serve` running and a phone paired)' : ''}.',
   );
+  if (wifiFlavor != null) {
+    final file =
+        projectsFilePath(environment: environment, operatingSystem: os);
+    if (file == null) {
+      err.writeln('Could not save the flavor: the home directory is unknown.');
+      return exitProblem;
+    }
+    try {
+      saveFlavor(file, projectDir, wifiFlavor);
+    } on FileSystemException catch (e) {
+      err.writeln('Could not save the flavor to $file: '
+          '${e.osError?.message ?? e.message}.');
+      return exitProblem;
+    }
+    out.writeln('Saved flavor $wifiFlavor for $projectDir: '
+        '`flutter run -d perch-wifi` uses it in this project.');
+  }
   // A heads-up, never a failure: Flutter 3.38..3.49 can't run build hooks
   // on a custom device.
   final note =

@@ -120,10 +120,16 @@ class ServeRig {
     String? devicesFile,
     Duration? pairingLockCooldown,
     Duration? pairingLockCooldownMax,
+    // Revisions count 1, 2, ... by default (the tests read better); with
+    // [timeRevs] the server uses its real, clock-based ones.
+    bool timeRevs = false,
+    // The fake clock's start (default: the FakeClock's own).
+    DateTime? startAt,
   }) async {
     final tmp = Directory.systemTemp.createTempSync('perch_serve_');
     addTearDown(() => tmp.deleteSync(recursive: true));
     final clock = FakeClock();
+    if (startAt != null) clock.now = startAt;
     final logs = <String>[];
     // `pairReplayWindow` (default 5 minutes): how long after a code was used
     // the same attempt may ask again and get the same token. Passed only when
@@ -131,6 +137,7 @@ class ServeRig {
     final named = <Symbol, Object?>{
       #host: host,
       #port: port,
+      if (!timeRevs) #revBase: 0,
       #serverName: serverName,
       #stateFile: stateFile,
       #pairingTtl: pairingTtl,
@@ -152,11 +159,25 @@ class ServeRig {
     PerchServeConfig build(Map<Symbol, Object?> arguments) =>
         Function.apply(PerchServeConfig.new, <Object?>[], arguments)
             as PerchServeConfig;
+    // `devicesFile` is ALWAYS passed: a config without it would keep the
+    // phones in the user's real ~/.perch/serve-devices.json. Only an option
+    // that a server predates (`revBase`) may be dropped.
+    final arguments = <Symbol, Object?>{...named, #devicesFile: devices};
     PerchServeConfig config;
     try {
-      config = build(<Symbol, Object?>{...named, #devicesFile: devices});
+      config = build(arguments);
     } on NoSuchMethodError {
-      config = build(named);
+      config = build(<Symbol, Object?>{...arguments}..remove(#revBase));
+    }
+    final kept = config.devicesFile;
+    // Under a temp directory (a restarted server shares the first one's file).
+    final temps = <String>{
+      Directory.systemTemp.path,
+      Directory.systemTemp.resolveSymbolicLinksSync(),
+    };
+    if (kept == null || !temps.any(kept.startsWith)) {
+      throw StateError('the serve rig must keep its devices file in a temp '
+          'directory, never the real home: $kept');
     }
     final server = PerchServer(config);
     await server.start();

@@ -17,6 +17,9 @@ import android.util.Log
 import android.view.WindowManager
 import dev.perch.shell.wifi.Backoff
 import dev.perch.shell.wifi.DeviceInfo
+import dev.perch.shell.wifi.VmServiceUriCache
+import dev.perch.shell.wifi.StatusAnnouncer
+import dev.perch.shell.wifi.ClientIdentity
 import dev.perch.shell.wifi.InstallIdStore
 import dev.perch.shell.wifi.DeviceState
 import dev.perch.shell.wifi.DeviceStatus
@@ -32,11 +35,11 @@ import dev.perch.shell.wifi.SessionManifest
 import dev.perch.shell.wifi.SessionPoll
 import dev.perch.shell.wifi.SessionStore
 import dev.perch.shell.wifi.ShakeDetector
-import dev.perch.shell.wifi.SyncEngine
-import dev.perch.shell.wifi.engineRevOf
+import dev.perch.shell.wifi.ShellKind
+import dev.perch.shell.wifi.TakeResult
+import dev.perch.shell.wifi.takeSession
 import dev.perch.shell.wifi.incompatibleProjectMessage
 import dev.perch.shell.wifi.isSafeProjectId
-import dev.perch.shell.wifi.lastVmServiceUri
 import dev.perch.shell.wifi.launcherStateMap
 import dev.perch.shell.wifi.newAttemptId
 import dev.perch.shell.wifi.pair
@@ -107,6 +110,8 @@ class WifiController(
 
     init {
         if (usesWifi) trackNetwork()
+        // Read the VM service line right away: Android's log rotates.
+        if (mode is Mode.Wifi) startReadingVmService()
     }
 
     /** Follows the default network and its blocked status (API 29+). */
@@ -269,6 +274,7 @@ class WifiController(
             // manifest, as openProject judges it.
             projectShellKeys = manifests.mapValues { it.value?.shellKey },
             projectEngineRevs = manifests.mapValues { it.value?.engineRev },
+            projectShellKinds = manifests.mapValues { it.value?.shellKind ?: ShellKind.GENERIC },
         )
     }
 
@@ -321,7 +327,9 @@ class WifiController(
         // Another engine, or another generic shell (other native plugins):
         // it would not run (ClassNotFoundException). The same judgement as
         // the launcher's badge (launcherStateMap).
-        incompatibleProjectMessage(manifest.engineRev, manifest.shellKey, shellVersion)?.let {
+        incompatibleProjectMessage(
+            manifest.engineRev, manifest.shellKey, shellVersion, manifest.shellKind, manifest.flavor,
+        )?.let {
             throw LauncherError("unavailable", it)
         }
         if (!store.kernelFile(id).isFile) {
@@ -431,31 +439,55 @@ class WifiController(
 
     private fun runSession(gen: Int) {
         val backoff = Backoff()
-        var statusSent = false
+        var http: PerchHttp? = null
+        // Tried every round until it can be sent (the VM service URI may not
+        // be in the log yet), then once more after each network error.
+        val announcer = StatusAnnouncer({ currentStatus() }) { postStatus(http!!, it) }
+        var awaited = false
+        // The rev last taken: one that comes straight back again (a serve that
+        // keeps answering with it) is waited for with the normal backoff,
+        // never taken in a tight loop.
+        var lastTaken: Long? = null
         while (current(gen)) {
             val session = sessions.session() ?: break
             // The first requests after a (re)start, or after a failure, wait
             // for the network instead of firing into a blocked one.
-            if (!statusSent && !awaitNetwork("talking to ${session.serverName}")) {
+            if (!awaited && !awaitNetwork("talking to ${session.serverName}")) {
                 sleep(backoff.nextDelayMs())
                 continue
             }
-            val http = PerchHttp(session.host, session.port, session.token, CONNECT_MS, POLL_READ_MS)
+            awaited = true
+            val client = PerchHttp(
+                session.host, session.port, session.token, CONNECT_MS, POLL_READ_MS,
+                identity = { ClientIdentity(shellVersion, activity.packageName) },
+            )
+            http = client
             try {
-                if (!statusSent) {
-                    postStatus(http, gen)
-                    statusSent = true
-                }
-                when (val poll = pollSession(http, session.lastRev, POLL_READ_MS)) {
+                val sent = announcer.announce()
+                // While the status is unsent, a short poll, so it is tried
+                // again soon.
+                val wait = if (sent) null else UNSENT_WAIT_S
+                when (val poll = pollSession(client, session.lastRev, POLL_READ_MS, wait)) {
                     is SessionPoll.NoChange -> {
                         noteContact()
                         backoff.reset()
                     }
                     is SessionPoll.Changed -> {
                         noteContact()
-                        backoff.reset()
+                        val rev = poll.manifest.rev
+                        if (rev == lastTaken) {
+                            Log.w(TAG, "Rev $rev came straight back; waiting before taking it again")
+                            sleep(backoff.nextDelayMs())
+                        } else {
+                            backoff.reset()
+                        }
                         if (!current(gen)) break
-                        if (!take(poll.manifest, http, session)) sleep(backoff.nextDelayMs())
+                        if (take(poll.manifest, client, session)) {
+                            lastTaken = rev
+                        } else {
+                            lastTaken = null
+                            sleep(backoff.nextDelayMs())
+                        }
                     }
                     is SessionPoll.Unauthorized -> {
                         Log.i(TAG, "perch serve at ${session.host}:${session.port} no longer knows this phone")
@@ -476,54 +508,66 @@ class WifiController(
                 // Not reachable now (a locked phone, another network): just
                 // try again later, without telling anyone.
                 noteFailure()
-                statusSent = false
+                announcer.reset()
+                awaited = false
                 sleep(backoff.nextDelayMs())
             }
         }
     }
 
     /** Syncs [manifest] (and restarts into it); false after a failure. */
+    /**
+     * [takeSession] (shared with the project shell); a refusal or a failed
+     * sync is shown in the launcher. False after a failure (back off).
+     */
     private fun take(manifest: SessionManifest, http: PerchHttp, session: PairedSession): Boolean {
-        val engine = engineRevOf(shellVersion)
-        if (manifest.engineRev != engine) {
-            val message = "This project needs Flutter engine ${manifest.engineRev}; this Perch " +
-                "is for ${engine ?: "an unknown engine"}. Install the matching shell over adb " +
-                "(perch prepare, then flutter run -d perch)."
-            post(http, DeviceStatus(manifest.projectId, manifest.rev, DeviceState.ERROR, message = message))
-            sessions.markRev(manifest.rev) // the same session would fail again
-            lastError = message
-            pushState()
-            return true
-        }
-        Log.i(TAG, "Syncing ${manifest.projectName} rev ${manifest.rev}")
-        val engineSync = SyncEngine(store, http, session.serverName, shellVersion) {
-            sessions.markRev(manifest.rev)
+        Log.i(TAG, "Taking ${manifest.projectName} rev ${manifest.rev}")
+        val outcome = takeSession(manifest, shellVersion, sessions, store, http, session.serverName) {
             restart()
         }
-        val result = engineSync.sync(manifest)
-        if (result.ok) noteContact() else noteFailure()
-        if (result.ok) {
-            // Already current (no restart): remember it was taken.
-            sessions.markRev(manifest.rev)
-            return true
+        when (outcome.result) {
+            TakeResult.RESTARTED -> return true
+            TakeResult.DONE -> {
+                noteContact()
+                outcome.message?.let {
+                    Log.w(TAG, "Refused rev ${manifest.rev}: $it")
+                    lastError = it
+                    pushState()
+                }
+                return true
+            }
+            TakeResult.FAILED -> {
+                noteFailure()
+                Log.w(TAG, "Sync failed: ${outcome.message}")
+                lastError = outcome.message
+                pushState()
+                return false
+            }
         }
-        Log.w(TAG, "Sync failed: ${result.message}")
-        lastError = result.message
-        pushState()
-        return false
     }
 
     /** The status of this process: the launcher, or the running project. */
-    private fun postStatus(http: PerchHttp, gen: Int) {
-        val status = when (mode) {
-            is Mode.Wifi -> {
-                val manifest = store.manifest(mode.projectId) ?: return
-                val uri = waitForVmService(gen) ?: return
+    /**
+     * The status of this process: the Wi-Fi project running (null until its
+     * VM service URI is in the log), or the launcher.
+     */
+    private fun currentStatus(): DeviceStatus? = when (mode) {
+        is Mode.Wifi -> {
+            val manifest = store.manifest(mode.projectId)
+            val uri = vmServiceUris.get()
+            if (manifest == null || uri == null) {
+                null
+            } else {
                 DeviceStatus(manifest.projectId, manifest.rev, DeviceState.RUNNING, vmServiceUri = uri)
             }
-            else -> DeviceStatus(LAUNCHER_PROJECT, 0, DeviceState.LAUNCHER)
         }
-        post(http, status)
+        else -> DeviceStatus(LAUNCHER_PROJECT, 0, DeviceState.LAUNCHER)
+    }
+
+    /** Posts [status]; a network error propagates (the status is sent again). */
+    private fun postStatus(http: PerchHttp, status: DeviceStatus) {
+        val response = http.postJson("/v1/status", status.toJson().toString())
+        if (response.status in 200..299) noteContact() else noteFailure()
     }
 
     private fun post(http: PerchHttp, status: DeviceStatus) {
@@ -536,26 +580,15 @@ class WifiController(
         }
     }
 
-    /** This process's VM service URI, read from its own logcat. */
-    private fun waitForVmService(gen: Int): String? {
-        repeat(VM_TRIES) {
-            if (!current(gen)) return null
-            readVmServiceUri()?.let { return it }
-            sleep(VM_RETRY_MS)
-        }
-        Log.w(TAG, "No VM service URI in this process's log")
-        return null
-    }
-
-    private fun readVmServiceUri(): String? = try {
-        val process = ProcessBuilder(
-            "logcat", "-v", "raw", "-d", "--pid=${Process.myPid()}",
-        ).redirectErrorStream(true).start()
-        val uri = process.inputStream.bufferedReader().useLines { lastVmServiceUri(it.asIterable()) }
-        process.waitFor()
-        uri
-    } catch (e: Exception) {
-        null
+    /** Primes [vmServiceUris] while the "listening on" line is in the log. */
+    private fun startReadingVmService() {
+        Thread({
+            repeat(VM_TRIES) {
+                if (vmServiceUris.get() != null) return@Thread
+                sleep(VM_RETRY_MS)
+            }
+            Log.w(TAG, "No VM service URI in this process's log")
+        }, "perch-vm-service").apply { isDaemon = true }.start()
     }
 
     private fun sleep(ms: Long) {
@@ -660,6 +693,18 @@ class WifiController(
         private const val POLL_READ_MS = 35_000
         private const val VM_TRIES = 60
         private const val VM_RETRY_MS = 500L
+
+        // The poll's hold while the status is still unsent.
+        private const val UNSENT_WAIT_S = 2
+
+        /** This process's VM service URI, read from its own log once found. */
+        private val vmServiceUris = VmServiceUriCache {
+            val process = ProcessBuilder("logcat", "-v", "raw", "-d", "--pid=${Process.myPid()}")
+                .redirectErrorStream(true).start()
+            val lines = process.inputStream.bufferedReader().readLines()
+            process.waitFor()
+            lines
+        }
 
         /** The `perch://` link of [intent], if it carries one. */
         fun linkOf(intent: Intent?): String? {

@@ -196,6 +196,11 @@ private val shellKeyPattern = Regex("^[0-9a-f]{8}$")
 /** Whether [key] is a generic shell key: exactly 8 lowercase hex characters. */
 fun isValidShellKey(key: String): Boolean = shellKeyPattern.matches(key)
 
+private val flavorPattern = Regex("^[A-Za-z0-9_-]{1,64}$")
+
+/** Whether [flavor] is a manifest flavor: 1..64 of `A-Za-z0-9_-`. */
+fun isValidFlavor(flavor: String): Boolean = flavorPattern.matches(flavor)
+
 private val attemptIdPattern = Regex("^[A-Za-z0-9_-]{16,64}$")
 
 /** Whether [id] is a pairing attempt id: 16..64 letters, digits, `_` and `-`. */
@@ -246,7 +251,7 @@ data class AssetEntry(val path: String, val sha256: String, val size: Long) {
 
 /** `GET /v1/session`: what the device should run, revision [rev]. */
 data class SessionManifest(
-    val rev: Int,
+    val rev: Long,
     val projectId: String,
     val projectName: String,
     val engineRev: String,
@@ -259,6 +264,14 @@ data class SessionManifest(
     val shellKey: String? = null,
     val kernel: FileDigest,
     val assets: List<AssetEntry>,
+    /**
+     * The kind of shell [shellKey] names: a generic shell's `-t<key>` (the
+     * default, left out on the wire) or a project shell's `-p<fingerprint>`.
+     * The two are never interchangeable.
+     */
+    val shellKind: ShellKind = ShellKind.GENERIC,
+    /** The project shell's product flavor ([isValidFlavor]), or null. */
+    val flavor: String? = null,
 ) {
     fun toJson(): JSONObject {
         val list = JSONArray()
@@ -270,6 +283,8 @@ data class SessionManifest(
             .put("projectName", projectName)
             .put("engineRev", engineRev)
             .apply { if (shellKey != null) put("shellKey", shellKey) }
+            .apply { if (shellKind != ShellKind.GENERIC) put("shellKind", shellKind.wireName) }
+            .apply { if (flavor != null) put("flavor", flavor) }
             .put("kernel", kernel.toJson())
             .put("assets", list)
     }
@@ -277,7 +292,7 @@ data class SessionManifest(
     companion object {
         fun fromJson(text: String): SessionManifest {
             val f = message(text, "SessionManifest")
-            val rev = f.int("rev", 1)
+            val rev = f.long("rev", 1)
             val projectId = f.string("projectId")
             if (!isSafeProjectId(projectId)) f.fail("unsafe \"projectId\": \"$projectId\"")
             val projectName = f.string("projectName")
@@ -287,6 +302,18 @@ data class SessionManifest(
             }
             if (shellKey != null && !isValidShellKey(shellKey)) {
                 f.fail("\"shellKey\" must be 8 lowercase hex characters")
+            }
+            val shellKind = when (val kind = f.raw("shellKind")) {
+                null -> ShellKind.GENERIC
+                is String -> ShellKind.fromWireName(kind)
+                    ?: f.fail("\"shellKind\" must be \"generic\" or \"project\"")
+                else -> f.fail("\"shellKind\" must be \"generic\" or \"project\"")
+            }
+            val flavor = f.raw("flavor")?.let {
+                it as? String ?: f.fail("\"flavor\" must be a string")
+            }
+            if (flavor != null && !isValidFlavor(flavor)) {
+                f.fail("\"flavor\" must be 1 to 64 characters of A-Z, a-z, 0-9, _ and -")
             }
             val kernel = FileDigest.read(f.obj("kernel"))
             val list = f.array("assets")
@@ -301,7 +328,9 @@ data class SessionManifest(
                 if (!paths.add(path)) f.fail("two assets with the path \"$path\"")
                 assets.add(AssetEntry(path, digest.sha256, digest.size))
             }
-            return SessionManifest(rev, projectId, projectName, engineRev, shellKey, kernel, assets)
+            return SessionManifest(
+                rev, projectId, projectName, engineRev, shellKey, kernel, assets, shellKind, flavor,
+            )
         }
     }
 }
@@ -317,7 +346,7 @@ enum class DeviceState(val wire: String) {
 /** `POST /v1/status`: what the device reports. */
 data class DeviceStatus(
     val projectId: String,
-    val rev: Int,
+    val rev: Long,
     val state: DeviceState,
     val vmServiceUri: String? = null,
     val message: String? = null,
@@ -337,7 +366,7 @@ data class DeviceStatus(
         fun fromJson(text: String): DeviceStatus {
             val f = message(text, "DeviceStatus")
             val projectId = f.string("projectId")
-            val rev = f.int("rev", 0)
+            val rev = f.long("rev", 0)
             if (!f.json.has("state")) f.fail("missing field \"state\"")
             val wire = f.raw("state")
             val state = DeviceState.values().firstOrNull { it.wire == wire }

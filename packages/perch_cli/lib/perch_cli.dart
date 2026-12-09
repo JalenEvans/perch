@@ -46,6 +46,7 @@ export 'src/build_hooks.dart'
         flutterBreaksBuildHooks,
         packagesWithBuildHooks;
 export 'src/common.dart' show ProcessRunner, ProcessStarter;
+export 'src/device_label.dart' show deviceLabel, sanitizeForTerminal;
 export 'src/serve/serve.dart' show formatCooldown;
 export 'src/jdk.dart'
     show
@@ -58,6 +59,7 @@ export 'src/manifest.dart'
     show
         ManifestException,
         addLoaderProvider,
+        addWifiLoaderEntries,
         manifestAdditions,
         mergeProjectManifest,
         projectOnlyManifestEntries;
@@ -133,7 +135,7 @@ export 'src/template_hash.dart'
 export 'src/vm_service.dart' show parseVmServiceLine;
 
 /// The version of the `perch` CLI.
-const String perchVersion = '0.1.1';
+const String perchVersion = '0.2.0';
 
 const Duration _defaultBannerTimeout = Duration(seconds: 60);
 const Duration _defaultPidPollInterval = Duration(milliseconds: 250);
@@ -169,7 +171,8 @@ const Duration _defaultServeStatusInterval = Duration(seconds: 1);
 /// `shell build`, and `android install` when the installed shell doesn't
 /// match the project's SDK, run `flutter create`/`flutter build` through
 /// [buildRunner] (default: [Process.run]). They read `FLUTTER_ROOT` and the
-/// home directory from [environment] (default: [Platform.environment]), cache
+/// home directory from [environment] (default: empty; bin/perch.dart passes
+/// the process environment), cache
 /// shells under [cacheRoot] (default: `<home>/.perch/shells`) and overlay
 /// [shellTemplate] (default: the template embedded in perch). A build holds
 /// `<cacheRoot>/.lock`, refreshing its heartbeat every
@@ -229,7 +232,7 @@ Future<int> run(
   Duration? pidPollInterval,
   Duration? pidTimeout,
   BuildRunner? buildRunner,
-  Map<String, String>? environment,
+  Map<String, String> environment = const <String, String>{},
   String? cacheRoot,
   Map<String, String>? shellTemplate,
   DateTime Function()? clock,
@@ -276,7 +279,9 @@ Future<int> run(
     ..addCommand('wifi', wifiParser);
   final usage = _usage(parser);
 
-  final env = environment ?? Platform.environment;
+  // The caller's environment (bin/perch.dart passes the process's); the
+  // library never reads the process environment itself.
+  final env = environment;
   final exists = fileExists ?? _fileExists;
   final reader = readFile ?? _readFile;
 

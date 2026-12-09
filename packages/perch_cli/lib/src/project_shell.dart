@@ -302,13 +302,16 @@ bool _isNativeNoise(String relative) {
 ///   copy also leaves out, and `GeneratedPluginRegistrant.java`; binary
 ///   files by their bytes;
 /// - `plugins`: `pluginFingerprint(nativePlugins)`;
-/// - `engine`, `recipe` and `flavor` (`''` for none) as given.
+/// - `engine`, `recipe` and `flavor` (`''` for none) as given;
+/// - `loader`: [loaderHash] (`shellTemplateHash` of the loader files the
+///   build injects), only when given.
 NativeFingerprint computeNativeFingerprint({
   required String projectDir,
   required List<PinnedPlugin> nativePlugins,
   required String engineRev12,
   required int recipeVersion,
   String? flavor,
+  String? loaderHash,
 }) {
   final android = readFileTree('$projectDir/android', exclude: _isNativeNoise);
   return NativeFingerprint(<String, String>{
@@ -317,6 +320,7 @@ NativeFingerprint computeNativeFingerprint({
     'engine': engineRev12,
     'recipe': '$recipeVersion',
     'flavor': flavor ?? '',
+    if (loaderHash != null) 'loader': loaderHash,
   });
 }
 

@@ -259,25 +259,46 @@ void main() {
       expect(json['runDebug'], <String>['/opt/my tools/perch', 'wifi', 'run']);
     });
 
-    test('adb options are a usage error naming --wifi', () async {
-      for (final extra in <List<String>>[
-        <String>['--serial', 'emu-1'],
-        <String>['--shell', 'project'],
-        <String>['--flavor', 'dev'],
-      ]) {
+    test('--serial is a usage error naming --wifi', () async {
+      final r = Recorder();
+      expect(await r.go(<String>['setup', '--wifi', '--serial', 'emu-1']), 64);
+      expect(r.err.toString(), contains('--wifi'));
+      expect(r.calls, isEmpty);
+    });
+
+    // One device entry serves every project: nothing per-project in it.
+    test('--shell generic or project is refused: it is chosen per project',
+        () async {
+      for (final shell in <String>['generic', 'project']) {
         final r = Recorder();
-        expect(await r.go(<String>['setup', '--wifi', ...extra]), 64,
-            reason: '$extra');
-        expect(r.err.toString(), contains('--wifi'));
+        expect(await r.go(<String>['setup', '--wifi', '--shell', shell]), 64);
+        expect(r.err.toString(), contains('per project'));
         expect(r.calls, isEmpty);
       }
     });
 
-    test('--shell auto is the default, not an adb option', () async {
-      // Only an explicit adb option is refused; `--shell` takes a value, so it
-      // is refused whatever the value.
+    test('--shell auto is accepted and not written', () async {
       final r = Recorder();
-      expect(await r.go(<String>['setup', '--wifi', '--shell', 'auto']), 64);
+      expect(
+          await r.go(<String>['setup', '--wifi', '--print', '--shell', 'auto']),
+          0);
+      expect(r.out.toString(), isNot(contains('--shell')));
+    });
+
+    test('--flavor with --shell generic is a usage error', () async {
+      final r = Recorder();
+      expect(
+        await r.go(<String>[
+          'setup',
+          '--wifi',
+          '--shell',
+          'generic',
+          '--flavor',
+          'dev',
+        ]),
+        64,
+      );
+      expect(r.calls, isEmpty);
     });
 
     test('arguments are still refused', () async {

@@ -19,31 +19,64 @@ sealed class Mode {
     }
 }
 
-private val shellVersionPattern = Regex("^[0-9][^\\s]*-perch-([0-9a-f]{12})-t([0-9a-f]{8})$")
+/** The 12 hex characters of the engine of a perch version name (`-t` or `-p`), or null. */
+fun engineRevOf(shellVersionName: String): String? = parseShellBuild(shellVersionName)?.engineRev
 
-/** The 12 hex characters of the engine of a perch shell version name, or null. */
-fun engineRevOf(shellVersionName: String): String? =
-    shellVersionPattern.matchEntire(shellVersionName)?.groupValues?.get(1)
+/** The 8 hex characters after `-t` (or `-p`) of a perch version name, or null. */
+fun shellKeyOf(shellVersionName: String): String? = parseShellBuild(shellVersionName)?.key
 
-/** The 8 hex characters after `-t` of a perch shell version name, or null. */
-fun shellKeyOf(shellVersionName: String): String? =
-    shellVersionPattern.matchEntire(shellVersionName)?.groupValues?.get(2)
+/** `perch setup --shell project[ --flavor <f>]`, then `flutter run -d perch`. */
+private fun projectShellCommands(flavor: String?): String =
+    "`perch setup --shell project${if (flavor == null) "" else " --flavor $flavor"}`, " +
+        "then `flutter run -d perch`"
+
+/** How [shellVersionName] reads in a message: its `-t`/`-p` part, or what it is. */
+private fun describeBuild(shellVersionName: String): String {
+    val build = parseShellBuild(shellVersionName) ?: return "not a Perch build"
+    return when (build.kind) {
+        ShellKind.GENERIC -> "the generic Perch shell -t${build.key}"
+        ShellKind.PROJECT -> "the project shell -p${build.key}"
+    }
+}
 
 /**
- * Null when a project whose manifest says [manifestShellKey] can boot in the
- * installed shell [shellVersionName] (the keys are equal and known); else
- * what to tell the user. A project cached for another generic shell expects
- * other native plugin versions and would crash (ClassNotFoundException).
+ * Null when a project whose manifest says [manifestShellKey] of [kind] can
+ * boot in the installed build [shellVersionName] (the same kind and key);
+ * else what to tell the user. A `-t` and a `-p` build are never
+ * interchangeable, whatever their keys (other native code). When either
+ * side is a project shell the message gives the commands that rebuild it
+ * (with [flavor] when known); a purely generic mismatch never speaks of
+ * `--shell`.
  */
-fun incompatibleShellMessage(manifestShellKey: String?, shellVersionName: String): String? {
+fun incompatibleShellMessage(
+    manifestShellKey: String?,
+    shellVersionName: String,
+    kind: ShellKind = ShellKind.GENERIC,
+    flavor: String? = null,
+): String? {
+    val installed = parseShellBuild(shellVersionName)
+    val project = kind == ShellKind.PROJECT || installed?.kind == ShellKind.PROJECT
     if (manifestShellKey == null) {
-        return "Perch does not know which shell this project was built for. " +
-            "Rebuild this project from your laptop (flutter run -d perch-wifi)."
+        return if (project) {
+            "Perch does not know which build this project needs. Rebuild this project " +
+                "from your laptop: run ${projectShellCommands(flavor)} (over adb) to install " +
+                "its project shell, then `flutter run -d perch-wifi`."
+        } else {
+            "Perch does not know which shell this project was built for. " +
+                "Rebuild this project from your laptop (flutter run -d perch-wifi)."
+        }
     }
-    if (manifestShellKey == shellKeyOf(shellVersionName)) return null
-    return "This project needs a different Perch shell: its native plugins " +
-        "differ from the installed one. Run `flutter run -d perch` once from " +
-        "that project (over adb) to install its shell."
+    if (isShellCompatible(manifestShellKey, shellVersionName, kind)) return null
+    val needed = "-${kind.versionLetter}$manifestShellKey"
+    if (!project) {
+        return "This project needs a different Perch shell ($needed): its native plugins " +
+            "differ from the installed one. Run `flutter run -d perch` once from " +
+            "that project (over adb) to install its shell."
+    }
+    val what = if (kind == ShellKind.PROJECT) "its project shell" else "the generic Perch shell"
+    return "This project needs $what $needed, but this app is " +
+        "${describeBuild(shellVersionName)}. From that project, run " +
+        "${projectShellCommands(flavor)} (over adb) to install the matching project shell."
 }
 
 /**
@@ -63,17 +96,29 @@ fun incompatibleEngineMessage(manifestEngineRev: String?, shellVersionName: Stri
 }
 
 /**
- * What the launcher says about a stored project, null when it can run here:
- * the engine first (another engine needs another Flutter, so a shell rebuild
- * cannot help), then the generic shell's key.
+ * What the launcher (or a project app) says about a stored project, null when
+ * it can run here: the engine first (another engine needs another Flutter, so
+ * a shell rebuild alone cannot help), then the shell's kind and key. For a
+ * project shell, the engine message also gives the rebuild commands.
  */
 fun incompatibleProjectMessage(
     manifestEngineRev: String?,
     manifestShellKey: String?,
     shellVersionName: String,
-): String? =
-    incompatibleEngineMessage(manifestEngineRev, shellVersionName)
-        ?: incompatibleShellMessage(manifestShellKey, shellVersionName)
+    kind: ShellKind = ShellKind.GENERIC,
+    flavor: String? = null,
+): String? {
+    incompatibleEngineMessage(manifestEngineRev, shellVersionName)?.let { message ->
+        val project = kind == ShellKind.PROJECT ||
+            parseShellBuild(shellVersionName)?.kind == ShellKind.PROJECT
+        return if (project) {
+            "$message Rebuild the project shell with that Flutter: ${projectShellCommands(flavor)}."
+        } else {
+            message
+        }
+    }
+    return incompatibleShellMessage(manifestShellKey, shellVersionName, kind, flavor)
+}
 
 /**
  * What MainActivity boots, from what [ModeResolver] said ([resolved]): the
@@ -87,9 +132,19 @@ fun resolveStartMode(resolved: Mode, launchLink: String?, launcherRequested: Boo
     return resolved
 }
 
-/** Whether [manifestShellKey] can boot in [shellVersionName]. */
-fun isShellCompatible(manifestShellKey: String?, shellVersionName: String): Boolean =
-    incompatibleShellMessage(manifestShellKey, shellVersionName) == null
+/**
+ * Whether a project needing [manifestShellKey] of [kind] can boot in
+ * [shellVersionName]: the installed build is of that kind with that key.
+ */
+fun isShellCompatible(
+    manifestShellKey: String?,
+    shellVersionName: String,
+    kind: ShellKind = ShellKind.GENERIC,
+): Boolean {
+    if (manifestShellKey == null) return false
+    val build = parseShellBuild(shellVersionName) ?: return false
+    return build.kind == kind && build.key == manifestShellKey
+}
 
 /**
  * Decides what the shell boots, from the files under [root] (`filesDir/perch`).
@@ -136,7 +191,7 @@ class ModeResolver(private val root: File, private val shellVersionName: String)
         if (manifest.engineRev != engine) return null
         // Built for another generic shell (other native plugins), or unknown:
         // booting it would crash. Fall back to adb or the launcher.
-        if (!isShellCompatible(manifest.shellKey, shellVersionName)) return null
+        if (!isShellCompatible(manifest.shellKey, shellVersionName, manifest.shellKind)) return null
         return id to store.currentFile().lastModified()
     }
 }

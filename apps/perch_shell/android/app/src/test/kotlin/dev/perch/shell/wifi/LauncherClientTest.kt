@@ -544,7 +544,7 @@ class LauncherClientTest {
 
     // -- pollSession -------------------------------------------------------
 
-    private fun manifest(rev: Int) = SessionManifest(
+    private fun manifest(rev: Long) = SessionManifest(
         rev = rev, projectId = "proj1", projectName = "hello_app", engineRev = "371f77202a73",
         kernel = FileDigest(sha256Hex("k"), 1), assets = listOf(AssetEntry("a.txt", sha256Hex("a"), 1)),
     )

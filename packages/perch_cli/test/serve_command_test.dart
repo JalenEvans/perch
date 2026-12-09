@@ -796,6 +796,149 @@ void main() {
     });
   });
 
+  group('two phones of one model: the quiet line is per device', () {
+    int fronts(ServeCli cli) => 'bring the app to the front'
+        .allMatches(cli.outText.toLowerCase())
+        .length;
+    Future<void> pause() =>
+        Future<void>.delayed(const Duration(milliseconds: 400));
+
+    test('one line each, however often it looks', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final a = await cli.pair(installId: 'install-aaaaaaaaaaaaaaaa');
+      await waitFor(() => cli.banners == 2);
+      final b = await cli.pair(installId: 'install-bbbbbbbbbbbbbbbb');
+      // Staged by status posts (each sets that phone's last-seen to the clock
+      // then), so no tick of serve can see the wrong phone as quiet.
+      await cli.status(a, phoneStatus());
+      cli.clock.advance(const Duration(seconds: 20));
+      await cli.status(b, phoneStatus());
+      cli.clock.advance(const Duration(seconds: 15)); // a: 35 s, b: 15 s
+      await waitFor(() => fronts(cli) == 1);
+      await pause();
+      await pause();
+      expect(fronts(cli), 1, reason: cli.outText);
+      cli.clock.advance(const Duration(seconds: 20)); // now b: 35 s
+      await waitFor(() => fronts(cli) == 2);
+      await pause();
+      expect(fronts(cli), 2, reason: 'b lapsed once; a is not repeated');
+      await cli.finish();
+    });
+  });
+
+  group('a computer with a new address (A9)', () {
+    const line = 'this computer is now 127.0.0.1: scan the new QR code on '
+        'each phone.';
+
+    Future<ServeCli> restarted(
+      void Function(List<Map<String, Object?>> phones) edit, {
+      int phones = 1,
+    }) async {
+      final first = ServeCli.create();
+      await first.serve();
+      for (var i = 0; i < phones; i++) {
+        if (i > 0) await waitFor(() => first.banners == i + 1);
+        await first.pair(installId: 'install-${'abcdef'[i] * 16}');
+      }
+      await first.finish();
+      final file = File(first.devicesPath);
+      final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+      edit((json['devices']! as List).cast<Map<String, Object?>>());
+      file.writeAsStringSync(jsonEncode(json));
+      final second = ServeCli.create(sameHomeAs: first);
+      // The warning is printed in the same step as the banner serve() waits
+      // for: nothing left to wait for.
+      await second.serve();
+      return second;
+    }
+
+    test('one line names the old host and the new one', () async {
+      final cli = await restarted(
+          (phones) => phones.single['pairedHost'] = '192.168.1.20');
+      expect(
+        cli.outText,
+        contains('Remembered phones paired with 192.168.1.20; $line'),
+      );
+      expect('Remembered phones paired with'.allMatches(cli.outText),
+          hasLength(1));
+      expect(cli.outText, isNot(contains('install-')));
+      await cli.finish();
+    });
+
+    test('several old hosts: sorted, once each', () async {
+      final cli = await restarted((phones) {
+        phones[0]['pairedHost'] = '192.168.1.20';
+        phones[1]['pairedHost'] = '10.0.0.5';
+        phones[2]['pairedHost'] = '192.168.1.20';
+      }, phones: 3);
+      expect(
+        cli.outText,
+        contains('Remembered phones paired with 10.0.0.5, 192.168.1.20; '
+            '$line'),
+      );
+      await cli.finish();
+    });
+
+    test('phones that paired with this address are not counted', () async {
+      final cli = await restarted((phones) {
+        phones[0]['pairedHost'] = '192.168.1.20';
+      }, phones: 2);
+      expect(
+        cli.outText,
+        contains('Remembered phones paired with 192.168.1.20; $line'),
+      );
+      await cli.finish();
+    });
+
+    test('the same address: nothing', () async {
+      final cli = await restarted((phones) {});
+      expect(cli.outText, isNot(contains('Remembered phones paired with')));
+      await cli.finish();
+    });
+
+    test('an old file without the field: nothing', () async {
+      final cli =
+          await restarted((phones) => phones.single.remove('pairedHost'));
+      expect(cli.outText, isNot(contains('Remembered phones paired with')));
+      await cli.finish();
+    });
+  });
+
+  group('the devices file comes from the injected environment', () {
+    test('perch serve writes <HOME>/.perch/serve-devices.json only', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      await cli.pair();
+      await cli.finish();
+      final files = Directory(cli.tmp.path)
+          .listSync(recursive: true)
+          .whereType<File>()
+          .map((f) =>
+              f.path.replaceAll(r'\', '/').substring(cli.tmp.path.length))
+          .toList();
+      expect(files, contains('/home/.perch/serve-devices.json'));
+      expect(files.where((f) => f.contains('serve-devices')),
+          <String>['/home/.perch/serve-devices.json']);
+    });
+  });
+
+  group('stopping perch serve (Ctrl-C)', () {
+    test('saves when the phone was last seen', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final token = await cli.pair();
+      cli.clock.advance(const Duration(hours: 3));
+      await cli.status(
+          token, phoneStatus(state: DeviceState.launcher, vm: null));
+      final last = cli.clock.now;
+      await cli.finish();
+      final json = jsonDecode(File(cli.devicesPath).readAsStringSync()) as Map;
+      final phone = (json['devices'] as List).single as Map;
+      expect(DateTime.parse(phone['lastSeen'] as String), last);
+    });
+  });
+
   group('the same phone pairing again', () {
     const id = 'install-0123456789abcdef';
 
@@ -825,7 +968,10 @@ void main() {
       await second.serve();
       expect('Remembered phones: SM-S936U'.allMatches(second.outText),
           hasLength(1));
-      expect(second.outText, isNot(contains('SM-S936U, SM-S936U')));
+      final remembered = second.outText
+          .split('\n')
+          .singleWhere((l) => l.startsWith('Remembered phones:'));
+      expect('SM-S936U'.allMatches(remembered), hasLength(1));
       await second.finish();
     });
 
@@ -838,7 +984,11 @@ void main() {
       await first.finish();
       final second = ServeCli.create(sameHomeAs: first);
       await second.serve();
-      expect(second.outText, contains('Remembered phones: SM-S936U, SM-S936U'));
+      expect(
+        second.outText,
+        matches(RegExp(
+            r'Remembered phones: SM-S936U \(generic shell, seen [^)]*\), SM-S936U \(generic shell, seen [^)]*\)')),
+      );
       await second.finish();
     });
 
@@ -853,8 +1003,67 @@ void main() {
       await first.finish();
       final second = ServeCli.create(sameHomeAs: first);
       await second.serve();
-      expect(second.outText, contains('Remembered phones: Pixel 9, SM-S936U'));
+      expect(
+        second.outText,
+        matches(RegExp(r'Remembered phones: Pixel 9 \([^)]*\), SM-S936U \(')),
+      );
       await second.finish();
+    });
+  });
+
+  group('a running phone that goes quiet', () {
+    int times(ServeCli cli, String what) =>
+        what.allMatches(cli.outText.toLowerCase()).length;
+    const front = 'bring the app to the front';
+    Future<void> pause() =>
+        Future<void>.delayed(const Duration(milliseconds: 300));
+
+    test('one line per lapse naming it, the rerun hint once', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final token = await cli.pair();
+      await cli.status(token, phoneStatus());
+      await pause();
+      expect(times(cli, front), 0);
+
+      cli.clock.advance(const Duration(seconds: 31));
+      await waitFor(() => times(cli, front) == 1);
+      await pause();
+      expect(times(cli, front), 1);
+      expect(times(cli, 'flutter attach'), 0);
+      expect(times(cli, '--dart-define'), 1);
+      expect(times(cli, 'flutter run -d perch-wifi'), 1);
+      expect(
+        cli.outText
+            .split('\n')
+            .singleWhere((l) => l.toLowerCase().contains(front)),
+        contains('SM-S936U'),
+      );
+
+      await cli.status(token, phoneStatus());
+      await pause();
+      final recovered = cli.outText;
+      await pause();
+      expect(cli.outText, recovered);
+
+      cli.clock.advance(const Duration(seconds: 31));
+      await waitFor(() => times(cli, front) == 2);
+      await pause();
+      expect(times(cli, '--dart-define'), 1);
+      expect(times(cli, 'flutter attach'), 0);
+      await cli.finish();
+    });
+
+    test('a phone that runs nothing is not reported', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      final token = await cli.pair();
+      await cli.status(
+          token, phoneStatus(state: DeviceState.launcher, vm: null));
+      cli.clock.advance(const Duration(seconds: 90));
+      await pause();
+      expect(times(cli, front), 0);
+      await cli.finish();
     });
   });
 
@@ -1029,8 +1238,11 @@ void main() {
       final second = ServeCli.create(sameHomeAs: first);
       await second.serve();
       await Future<void>.delayed(const Duration(milliseconds: 400));
-      expect('Remembered phones: SM-S936U, Pixel 9'.allMatches(second.outText),
-          hasLength(1));
+      expect(
+        RegExp(r'Remembered phones: SM-S936U \(generic shell, seen [^)]*\), Pixel 9 \(generic shell')
+            .allMatches(second.outText),
+        hasLength(1),
+      );
       expect(second.outText, isNot(contains('Phone paired')));
       await second.finish();
     });

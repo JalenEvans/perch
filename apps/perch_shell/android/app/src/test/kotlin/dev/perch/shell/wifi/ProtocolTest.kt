@@ -318,6 +318,48 @@ class ProtocolTest {
         assertNotEquals(a, a.copy(device = a.device.copy(installId = null)))
     }
 
+    private fun projectManifest(edit: (JSONObject) -> Unit = {}): SessionManifest {
+        val json = copyOf(Fixtures.json("session_manifest_project"))
+        edit(json)
+        return SessionManifest.fromJson(json.toString())
+    }
+
+    @Test
+    fun theProjectManifestGoldenFileRoundTrips() {
+        val parsed = projectManifest()
+        assertEquals(ShellKind.PROJECT, parsed.shellKind)
+        assertEquals("dev", parsed.flavor)
+        assertEquals("a1b2c3d4", parsed.shellKey)
+        assertTrue(jsonEquals(parsed.toJson(), Fixtures.json("session_manifest_project")))
+    }
+
+    @Test
+    fun aGenericManifestHasNeitherFieldOnTheWire() {
+        for (edit in listOf<(JSONObject) -> Unit>(
+            {},
+            { it.put("shellKind", JSONObject.NULL) },
+            { it.put("shellKind", "generic") },
+        )) {
+            val json = copyOf(Fixtures.json("session_manifest"))
+            edit(json)
+            val parsed = SessionManifest.fromJson(json.toString())
+            assertEquals(ShellKind.GENERIC, parsed.shellKind)
+            assertNull(parsed.flavor)
+            assertFalse(parsed.toJson().has("shellKind"))
+            assertFalse(parsed.toJson().has("flavor"))
+        }
+    }
+
+    @Test
+    fun anUnknownKindOrABadFlavorIsNamed() {
+        for (value in listOf<Any>("", "Project", "other", 1, true)) {
+            assertRejected("shellKind") { projectManifest { it.put("shellKind", value) } }
+        }
+        for (value in listOf<Any>("", "a b", "a;rm", "`x`", "a".repeat(65), 3)) {
+            assertRejected("flavor") { projectManifest { it.put("flavor", value) } }
+        }
+    }
+
     @Test
     fun theTypesAreChecked() {
         val code = copyOf(Fixtures.json("pair_request")).also { it.put("code", 7) }
@@ -443,6 +485,29 @@ class ProtocolTest {
     fun aDifferentShellKeyIsADifferentManifest() {
         assertTrue(manifest() != manifest().copy(shellKey = "deadbeef"))
         assertTrue(manifest() != manifest().copy(shellKey = null))
+    }
+
+    // perch serve's revisions are epoch milliseconds (about 1.8e12): `rev` is a
+    // Long in `SessionManifest` and `DeviceStatus`; small ones still parse.
+    @Test
+    fun revisionsAbove2Pow31RoundTrip() {
+        for (rev in listOf(1L, 2_147_483_647L, 2_147_483_648L, 1_796_722_200_000L, 9_007_199_254_740_991L)) {
+            val m = readManifest { it.put("rev", rev) }
+            assertEquals(rev, m.rev)
+            assertEquals(rev, m.toJson().getLong("rev"))
+            assertEquals(m, SessionManifest.fromJson(m.toJson().toString()))
+            val json = copyOf(Fixtures.json("device_status_running")).also { it.put("rev", rev) }
+            val status = DeviceStatus.fromJson(json.toString())
+            assertEquals(rev, status.rev)
+            assertEquals(rev, status.toJson().getLong("rev"))
+        }
+    }
+
+    @Test
+    fun aBigRevIsStillRejectedWhenNotAnInteger() {
+        for (value in listOf<Any?>(1.5e12, "1796722200000", JSONObject.NULL, 0)) {
+            assertRejected("rev") { readManifest { it.put("rev", value) } }
+        }
     }
 
     @Test

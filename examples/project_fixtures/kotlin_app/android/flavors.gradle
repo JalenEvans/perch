@@ -1,0 +1,15 @@
+
+android {
+    flavorDimensions "env"
+    productFlavors {
+        dev {
+            dimension "env"
+            applicationIdSuffix ".dev"
+            manifestPlaceholders += [appAuthRedirectScheme: "com.example.fixture.dev"]
+        }
+        prod {
+            dimension "env"
+            manifestPlaceholders += [appAuthRedirectScheme: "com.example.fixture"]
+        }
+    }
+}

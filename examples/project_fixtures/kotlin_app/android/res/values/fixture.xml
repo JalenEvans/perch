@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Deliberately named like dev-menu resources, without their prefix. -->
+<resources>
+    <string name="menu_title">The app\'s own menu</string>
+    <string name="menu_restart">The app\'s own restart</string>
+    <color name="danger">#FFAA0000</color>
+    <color name="card">#FFEEEEEE</color>
+    <style name="SheetDialog" parent="@android:style/Theme.Dialog" />
+</resources>

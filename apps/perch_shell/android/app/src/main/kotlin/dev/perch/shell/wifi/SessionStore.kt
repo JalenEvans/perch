@@ -20,7 +20,7 @@ data class PairedSession(
     val port: Int,
     val token: String,
     val serverName: String,
-    val lastRev: Int = 0,
+    val lastRev: Long = 0,
 ) {
     val server: ServerInfo get() = ServerInfo(host, port, serverName)
 
@@ -51,7 +51,7 @@ class SessionStore(val root: File) {
                 port = port,
                 token = token,
                 serverName = json.optString("serverName", host),
-                lastRev = json.optInt("lastRev", 0).coerceAtLeast(0),
+                lastRev = json.optLong("lastRev", 0).coerceAtLeast(0),
             )
         } catch (e: JSONException) {
             null
@@ -73,9 +73,22 @@ class SessionStore(val root: File) {
     }
 
     /** Records that the session [rev] was taken. */
-    fun markRev(rev: Int) {
+    fun markRev(rev: Long) {
         val session = session() ?: return
         if (rev > session.lastRev) save(session.copy(lastRev = rev))
+    }
+
+    /**
+     * Records that the session [rev] of the perch serve this phone talks to
+     * now was taken: `lastRev` becomes exactly [rev], also when that is LOWER.
+     * perch serve counts revisions in memory, so a restarted one publishes
+     * rev 1 again; keeping a higher rev of the previous one would make every
+     * poll (`since=<lastRev>`) differ from the published rev and be answered
+     * at once with the same session, for ever.
+     */
+    fun recordRev(rev: Long) {
+        val session = session() ?: return
+        if (rev != session.lastRev) save(session.copy(lastRev = rev))
     }
 
     /** Ends the pairing; the last server is kept. */

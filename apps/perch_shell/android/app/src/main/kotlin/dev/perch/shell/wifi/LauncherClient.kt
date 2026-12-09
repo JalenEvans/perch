@@ -121,11 +121,15 @@ sealed class SessionPoll {
 }
 
 /**
- * One long poll of `GET /v1/session?since=<since>` with [http] (which holds
- * the token). A network failure is an [IOException] (the caller retries).
+ * One long poll of `GET /v1/session?since=<since>[&wait=<waitSeconds>]` with
+ * [http] (which holds the token). A network failure is an [IOException] (the
+ * caller retries).
  */
-fun pollSession(http: PerchHttp, since: Int, readTimeoutMs: Int): SessionPoll {
-    val response = http.get("/v1/session?since=$since", readTimeoutMs)
+fun pollSession(http: PerchHttp, since: Long, readTimeoutMs: Int, waitSeconds: Int? = null): SessionPoll {
+    // `wait`: hold this poll at most that long (a short one while a status
+    // is still to be sent); an older perch serve ignores it.
+    val wait = if (waitSeconds == null) "" else "&wait=$waitSeconds"
+    val response = http.get("/v1/session?since=$since$wait", readTimeoutMs)
     return when (response.status) {
         204 -> SessionPoll.NoChange
         200 -> try {
@@ -177,6 +181,7 @@ fun launcherStateMap(
     link: String?,
     projectShellKeys: Map<String, String?> = emptyMap(),
     projectEngineRevs: Map<String, String?> = emptyMap(),
+    projectShellKinds: Map<String, ShellKind> = emptyMap(),
 ): Map<String, Any?> = mapOf(
     "paired" to paired,
     "server" to server?.let { mapOf("host" to it.host, "port" to it.port, "name" to it.name) },
@@ -185,6 +190,7 @@ fun launcherStateMap(
             projectEngineRevs[it.id],
             projectShellKeys[it.id],
             shellVersion,
+            projectShellKinds[it.id] ?: ShellKind.GENERIC,
         )
         mapOf(
             "id" to it.id,

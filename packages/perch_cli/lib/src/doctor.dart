@@ -5,6 +5,7 @@ import 'dart:io';
 import 'adb_parse.dart';
 import 'build_hooks.dart';
 import 'common.dart';
+import 'device_label.dart' show sanitizeForTerminal;
 import 'host_env.dart';
 import 'jdk.dart';
 import 'paths.dart';
@@ -46,8 +47,11 @@ class DoctorCheck {
 /// and all are ready, else WARN naming the problem devices with a hint.
 DoctorCheck checkAdbDevices(List<AdbDevice> devices) {
   String describe(AdbDevice d) {
+    // The model is what the device reports about itself.
     final model = d.model;
-    return model == null ? d.serial : '${d.serial} ($model)';
+    return model == null
+        ? d.serial
+        : '${d.serial} (${sanitizeForTerminal(model)})';
   }
 
   if (devices.isEmpty) {
@@ -314,7 +318,7 @@ Future<DoctorCheck?> _wifi(
     'Wi-Fi',
     CheckStatus.pass,
     'perch serve is running; paired: '
-        '${devices.map((d) => d.model).join(', ')}',
+        '${devices.map((d) => sanitizeForTerminal(d.model)).join(', ')}',
   );
 }
 

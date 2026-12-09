@@ -315,8 +315,36 @@ void main() {
             'PerchFlutterActivity.java',
             'PerchFlutterFragmentActivity.java',
           ]));
-      for (final source in kLoaderTemplate.values) {
-        expect(source, contains('package dev.perch.loader;'));
+      // The package follows the path.
+      kLoaderTemplate.forEach((name, source) {
+        if (name.startsWith('res/')) return; // XML: no package
+        final package = name.startsWith('shell/wifi/')
+            ? 'dev.perch.shell.wifi'
+            : 'dev.perch.loader';
+        expect(
+            source,
+            matches(RegExp('^package ${RegExp.escape(package)};?\\s*\$',
+                multiLine: true)),
+            reason: name);
+      });
+    });
+
+    test(
+        'it holds the Wi-Fi loader: the connect activity and every file of '
+        'the shell\'s Wi-Fi client, as they are', () {
+      expect(kLoaderTemplate.keys, contains('PerchConnectActivity.kt'));
+      final wifi = Directory(
+        '../../apps/perch_shell/android/app/src/main/kotlin/dev/perch/shell/wifi',
+      );
+      final files = wifi.listSync().whereType<File>().toList();
+      expect(files.length, greaterThan(10));
+      for (final file in files) {
+        final name = file.uri.pathSegments.last;
+        expect(
+          kLoaderTemplate['shell/wifi/$name'],
+          file.readAsStringSync().replaceAll('\r\n', '\n'),
+          reason: name,
+        );
       }
     });
 

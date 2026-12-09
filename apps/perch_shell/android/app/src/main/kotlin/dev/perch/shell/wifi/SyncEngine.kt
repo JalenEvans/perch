@@ -36,9 +36,12 @@ class SyncEngine(
         if (store.current() == id && store.manifest(id) == manifest) {
             return SyncResult(true, 0, null)
         }
-        // A project for another generic shell (other native plugins), or of
-        // an unknown one, would crash: refuse it before fetching anything.
-        incompatibleShellMessage(manifest.shellKey, shellVersionName)?.let {
+        // A project for another shell (another kind or key: other native
+        // code), or of an unknown one, would crash: refuse it before fetching
+        // anything.
+        incompatibleShellMessage(
+            manifest.shellKey, shellVersionName, manifest.shellKind, manifest.flavor,
+        )?.let {
             return fail(manifest, it, 0)
         }
 

@@ -579,6 +579,16 @@ class _Target {
       : 'The Perch shell ($kShellPackage)';
 }
 
+/// The applicationId of the project's debug build (with [flavor]), which the
+/// project shell installs as; null after a message on [err] when it can't be
+/// worked out statically.
+String? projectDebugApplicationId(
+  String projectDir,
+  String? flavor,
+  StringSink err,
+) =>
+    _projectTarget(projectDir, flavor, err, launcher: false)?.package;
+
 /// The project's app as the project shell: its debug applicationId (with
 /// [flavor]) and, when [launcher] is set, its launcher activity. Returns
 /// null after a message when either can't be worked out statically.

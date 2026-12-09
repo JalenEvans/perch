@@ -1,6 +1,6 @@
 name: perch_cli
 description: Command-line tool for Perch, a wireless dev client for Flutter. Run your app on an Android device with hot reload and hot restart, without a cable.
-version: 0.1.1
+version: 0.2.0
 repository: https://github.com/JalenEvans/perch/tree/main/packages/perch_cli
 issue_tracker: https://github.com/JalenEvans/perch/issues
 topics:

@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.0
+
+### Features
+
+- Wi-Fi mode for the project shell: apps with their own native code run with
+  `flutter run -d perch-wifi`, after one adb install. The app module must compile
+  Kotlin; Java-only apps stay on adb.
+- A Perch-branded shake menu in project shells running a Wi-Fi project: Restart
+  project, Run the app's own build, Disconnect.
+- The `perch serve` landing page offers "Open <app>" to pair your own app.
+- Builds are published for a shell kind (generic or project), so only phones with
+  the matching build run them.
+- When a running phone goes quiet, perch says to bring the app to the front, and
+  to run `flutter run` again if it stopped.
+- Remembered phones are labelled with their app and shell kind.
+
+### Changes
+
+- One `perch-wifi` device serves all projects: `perch setup --wifi` takes no
+  `--shell` (it is chosen per project), and `--flavor` is saved per project.
+
+### API changes
+
+For library users of `perch_cli` (the `perch` command is unaffected):
+
+- `run()`'s `environment` now defaults to an empty map. The `perch` executable
+  passes the process environment.
+- `PerchServeConfig.devicesFile` now defaults to none (no file) instead of
+  `~/.perch/serve-devices.json`.
+
 ## 0.1.1
 
 ### Fixes

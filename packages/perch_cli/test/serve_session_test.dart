@@ -455,6 +455,72 @@ void main() {
       expect(SessionManifest.fromJson(response.json).rev, 1);
     });
 
+    group('wait: how long this poll may be held, in seconds', () {
+      // `GET /v1/session?since=<rev>&wait=<s>`: held at most `min(s,
+      // longPollTimeout)` (a phone that still has a status to send asks for a
+      // short one); without it, the long poll timeout as before. Not a
+      // non-negative integer: 400.
+      Future<(Resp, Duration)> timed(
+          ServeRig rig, String token, Map<String, String> query) async {
+        final watch = Stopwatch()..start();
+        final response = await rig.send(
+          'GET',
+          rig.main('/v1/session', query),
+          headers: rig.bearer(token),
+        );
+        return (response, watch.elapsed);
+      }
+
+      test('shortens the hold', () async {
+        final rig =
+            await ServeRig.start(longPollTimeout: const Duration(seconds: 15));
+        final token = await rig.pair();
+        final (response, took) = await timed(
+            rig, token, <String, String>{'since': '0', 'wait': '1'});
+        expect(response.status, 204);
+        expect(took, greaterThan(const Duration(milliseconds: 800)));
+        expect(took, lessThan(const Duration(seconds: 6)));
+        final (now, atOnce) = await timed(
+            rig, token, <String, String>{'since': '0', 'wait': '0'});
+        expect(now.status, 204);
+        expect(atOnce, lessThan(const Duration(seconds: 3)));
+      });
+
+      test('never lengthens it', () async {
+        final rig = await ServeRig.start(
+            longPollTimeout: const Duration(milliseconds: 300));
+        final token = await rig.pair();
+        final (response, took) = await timed(
+            rig, token, <String, String>{'since': '0', 'wait': '60'});
+        expect(response.status, 204);
+        expect(took, lessThan(const Duration(seconds: 6)));
+      });
+
+      test('a publish still answers a short poll at once', () async {
+        final rig =
+            await ServeRig.start(longPollTimeout: const Duration(seconds: 15));
+        final token = await rig.pair();
+        final pending =
+            timed(rig, token, <String, String>{'since': '0', 'wait': '10'});
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await rig.publish();
+        final (response, took) = await pending;
+        expect(response.status, 200);
+        expect(took, lessThan(const Duration(seconds: 6)));
+      });
+
+      test('a bad wait: 400', () async {
+        final rig = await ServeRig.start();
+        final token = await rig.pair();
+        for (final wait in <String>['abc', '-1', '1.5', '', '1e3']) {
+          final (response, _) = await timed(
+              rig, token, <String, String>{'since': '0', 'wait': wait});
+          expect(response.status, 400, reason: 'wait="$wait"');
+          expect(response.text, contains('wait'));
+        }
+      });
+    });
+
     test('a bad since: 400', () async {
       final rig = await ServeRig.start();
       final token = await rig.pair();

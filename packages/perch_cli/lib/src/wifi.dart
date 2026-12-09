@@ -12,7 +12,15 @@ import 'plugins.dart' show projectId;
 import 'protocol/protocol.dart';
 import 'serve/control_client.dart';
 import 'serve/serve.dart';
+import 'android.dart' show projectDebugApplicationId;
+import 'project_build.dart' show planProjectShell, projectUsesKotlin;
+import 'project_inputs.dart' show nativePluginNames;
+import 'device_label.dart';
+import 'project_settings.dart';
+import 'quiet_phone.dart';
 import 'shell_build.dart' show ShellHost, planGenericShell, resolveFlutterSdk;
+import 'shell_choice.dart';
+import 'shell_options.dart';
 import 'shell_version.dart';
 
 /// The top-level entries of a built bundle that are not published: the
@@ -31,15 +39,20 @@ const Set<String> _notAssets = <String>{
 const Duration _runPollInterval = Duration(milliseconds: 100);
 
 /// Builds the parser for `perch wifi ...`.
-ArgParser buildWifiParser() => ArgParser()
-  ..addCommand('ping')
-  ..addCommand('install')
-  ..addCommand('run')
-  ..addCommand('uninstall');
+ArgParser buildWifiParser() {
+  final parser = ArgParser()
+    ..addCommand('ping')
+    ..addCommand('install')
+    ..addCommand('run')
+    ..addCommand('uninstall');
+  // Which shell the phone runs the project in, as with the adb device.
+  addShellOptions(parser);
+  return parser;
+}
 
 /// Usage text for `perch wifi`.
 String wifiUsage(ArgParser parser) => '''
-Usage: perch wifi <subcommand>
+Usage: perch wifi [--shell generic|project|auto] [--flavor <name>] <subcommand>
 
 The commands the Flutter tool runs for the Wi-Fi device `perch-wifi` (see
 `perch setup --wifi`); they talk to a running `perch serve`.
@@ -48,7 +61,10 @@ Subcommands:
   ping                 Whether a paired phone is in touch.
   install <bundle>     Publish a built bundle to the paired phones.
   run                  Wait for a phone to run it; print its VM service.
-  uninstall            Nothing to do over Wi-Fi.''';
+  uninstall            Nothing to do over Wi-Fi.
+
+Options:
+${parser.usage}''';
 
 /// Runs `perch wifi ...` with already-parsed [results]. Throws
 /// [UsageException] for bad usage.
@@ -88,6 +104,16 @@ Future<int> runWifi(
     );
   }
 
+  final preference = shellOption(results);
+  final flavor = flavorOption(results, usage);
+  if (flavor != null && preference == ShellPreference.generic) {
+    throw UsageException(
+      '--flavor is for the project shell; it cannot be used with --shell '
+      'generic.',
+      usage,
+    );
+  }
+
   switch (command.name) {
     case 'uninstall':
       // A Wi-Fi session is replaced by the next install; nothing to remove.
@@ -98,11 +124,16 @@ Future<int> runWifi(
         return _ping(client, out, err, clock, freshness);
       });
     case 'install':
-      return _guard(err, () => _install(host, rest.single, out, err));
+      return _guard(
+        err,
+        () => _install(host, rest.single, out, err,
+            preference: preference, flavor: flavor, now: clock()),
+      );
     default: // run
       return _guard(err, () async {
         final client = await _client(host);
-        return _run(client, out, err, terminate, runTimeout);
+        return _run(client, out, err, terminate, runTimeout,
+            clock: clock, freshness: freshness);
       });
   }
 }
@@ -148,7 +179,8 @@ Future<int> _ping(
     if (device.status != null &&
         seen != null &&
         now.difference(seen) <= freshness) {
-      out.writeln('${device.model} is connected to perch serve.');
+      out.writeln(
+          '${sanitizeForTerminal(device.model)} is connected to perch serve.');
       return exitOk;
     }
   }
@@ -165,8 +197,11 @@ Future<int> _install(
   ShellHost host,
   String localPath,
   StringSink out,
-  StringSink err,
-) async {
+  StringSink err, {
+  required ShellPreference preference,
+  required String? flavor,
+  required DateTime now,
+}) async {
   final bundle = localPath.length > 1
       ? localPath.replaceFirst(RegExp(r'[/\\]+$'), '')
       : localPath;
@@ -177,6 +212,18 @@ Future<int> _install(
   }
 
   final client = await _client(host);
+  final project = Directory(host.projectDir).absolute.path;
+  // The shell is chosen like the adb flow chooses it.
+  final choice = chooseShell(
+    project,
+    preference: preference,
+    pluginNames: nativePluginNames(project),
+  );
+  if (choice.kind == ShellKind.project) {
+    return _installProject(
+        host, client, project, bundle, kernel, out, err, flavor, now);
+  }
+
   final devices = await client.devices();
   if (devices.isEmpty) {
     err.writeln('No phone is paired with perch serve. $_openPerch');
@@ -186,7 +233,6 @@ Future<int> _install(
   final sdk = await resolveFlutterSdk(host);
   if (sdk == null) return exitProblem;
   final engine = sdk.engineRev12;
-  final project = Directory(host.projectDir).absolute.path;
   // The generic shell perch would build for this project (the adb flow's
   // plan): a phone runs the project only with that engine AND that key
   // (template, recipe, native plugins, manifest additions).
@@ -200,10 +246,38 @@ Future<int> _install(
         id.templateHash == plan.key;
   });
   if (matching.isEmpty) {
-    err.writeln(_mismatch(devices, wanted));
+    err.writeln(_mismatch(devices, wanted, now));
     return exitProblem;
   }
 
+  return _publish(
+    client,
+    project,
+    bundle,
+    kernel,
+    out,
+    err,
+    matching,
+    <String, Object?>{
+      'engineRev': engine,
+      // The phone refuses to run it in a shell with another key.
+      'shellKey': plan.key,
+    },
+  );
+}
+
+/// Publishes the bundle in [bundle] with the build fields [fields] (engine,
+/// shell key, kind, ...) for the [matching] phones.
+Future<int> _publish(
+  ControlClient client,
+  String project,
+  String bundle,
+  File kernel,
+  StringSink out,
+  StringSink err,
+  Iterable<ControlDevice> matching,
+  Map<String, Object?> fields,
+) async {
   final name = _projectName(project);
   final staging = await Directory.systemTemp.createTemp('perch_wifi_');
   try {
@@ -211,20 +285,19 @@ Future<int> _install(
     final rev = await client.publish(<String, Object?>{
       'projectId': projectId(project),
       'projectName': name,
-      'engineRev': engine,
-      // The phone refuses to run it in a shell with another key.
-      'shellKey': plan.key,
+      ...fields,
       'kernelPath': kernel.absolute.path,
       'assetsDir': staging.path,
     });
     out.writeln(
       'Published $name to perch serve as rev $rev '
-      '(${matching.map((d) => d.model).join(', ')} will pick it up).',
+      '(${matching.map((d) => sanitizeForTerminal(d.model)).join(', ')} will '
+      'pick it up).',
     );
     return exitOk;
   } on FileSystemException catch (e) {
     err.writeln(
-      'Could not read the bundle in "$localPath": '
+      'Could not read the bundle in "$bundle": '
       '${e.osError?.message ?? e.message} (${e.path}).',
     );
     return exitProblem;
@@ -233,17 +306,128 @@ Future<int> _install(
   }
 }
 
-String _mismatch(List<ControlDevice> devices, String wanted) {
-  final described = devices.map((d) {
-    final id = parseShellBuildId(d.shellVersionName);
-    return id == null
-        ? '${d.model} has ${d.shellVersionName} (not a Perch shell build)'
-        : '${d.model} has ${d.shellVersionName}';
-  }).join('; ');
+/// `perch setup --shell project[ --flavor <f>]`.
+String _setupCommand(String? flavor) =>
+    'perch setup --shell project${flavor == null ? '' : ' --flavor $flavor'}';
+
+/// `wifi install` with the project shell: the phone must run the project's
+/// own debug app built for this project (`-p<fingerprint>`).
+Future<int> _installProject(
+  ShellHost host,
+  ControlClient client,
+  String project,
+  String bundle,
+  File kernel,
+  StringSink out,
+  StringSink err,
+  String? optionFlavor,
+  DateTime now,
+) async {
+  // The Wi-Fi loader is Kotlin: a Java-only app has only the adb loader.
+  if (!projectUsesKotlin(project)) {
+    err.writeln(
+      'This project needs the project shell (its own app), and its Android '
+      'app has no Kotlin, which the Perch Wi-Fi loader needs. Run it over '
+      'adb instead (`${_setupCommand(optionFlavor)}`, then `flutter run -d '
+      'perch`), or add Kotlin to android/app to use Wi-Fi.',
+    );
+    return exitProblem;
+  }
+  // One perch-wifi entry serves every project: the flavor is this
+  // project's (see resolveProjectFlavor).
+  final resolved = resolveProjectFlavor(
+    project,
+    option: optionFlavor,
+    projectsFile: projectsFilePath(
+      environment: host.environment,
+      operatingSystem: host.operatingSystem,
+    ),
+  );
+  if (resolved.problem != null) {
+    err.writeln(resolved.problem);
+    return exitProblem;
+  }
+  final flavor = resolved.flavor;
+  final sdk = await resolveFlutterSdk(host);
+  if (sdk == null) return exitProblem;
+  final plan = planProjectShell(host, sdk, projectDir: project, flavor: flavor);
+  if (plan == null) return exitProblem;
+  final appId = projectDebugApplicationId(project, flavor, err);
+  if (appId == null) return exitProblem;
+
+  final engine = sdk.engineRev12;
+  final key = plan.fingerprint.fp8;
+  final devices = await client.devices();
+  final matching = devices.where((d) {
+    final id = parseProjectBuildId(d.shellVersionName);
+    return id != null && id.engineRev12 == engine && id.fingerprint == key;
+  });
+  if (matching.isEmpty) {
+    // So the app can pair: the landing page offers it from now on.
+    await client.registerApp(appId, _projectName(project));
+    err
+      ..writeln(
+        devices.isEmpty
+            ? 'No phone is paired with perch serve.'
+            : 'No paired phone has the project shell this project needs '
+                '(${plan.buildName}): '
+                '${devices.map((d) => _described(d, now)).join('; ')}.',
+      )
+      ..writeln(
+        'Install it once over adb (USB or adb wireless debugging): run '
+        '`${_setupCommand(flavor)}`, then `flutter run -d perch`. Then scan '
+        'the QR code `perch serve` shows with the phone and tap "Open '
+        '${_projectName(project)}" to pair the app. $_reinstalled',
+      );
+    return exitProblem;
+  }
+  return _publish(
+    client,
+    project,
+    bundle,
+    kernel,
+    out,
+    err,
+    matching,
+    <String, Object?>{
+      'engineRev': engine,
+      'shellKey': key,
+      'shellKind': kProjectShell,
+      if (flavor != null) 'flavor': flavor,
+      'appId': appId,
+    },
+  );
+}
+
+/// [d] named for people ([deviceLabel]) with the build it runs.
+String _described(ControlDevice d, DateTime now) {
+  final label = deviceLabel(
+    model: d.model,
+    shellVersionName: d.shellVersionName,
+    appId: d.appId,
+    lastSeen: d.lastSeen,
+    now: now,
+  );
+  return parseShellBuildId(d.shellVersionName) == null &&
+          parseProjectBuildId(d.shellVersionName) == null
+      ? '$label has ${sanitizeForTerminal(d.shellVersionName)} (not a Perch build)'
+      : '$label has ${sanitizeForTerminal(d.shellVersionName)}';
+}
+
+/// A phone keeps its pairing when its app is reinstalled; it reports the new
+/// build with its next request.
+const String _reinstalled =
+    'If you just reinstalled it, open the app on the phone once after '
+    'reinstalling (with perch serve running): it then reports its new build, '
+    'no new pairing needed, and this works.';
+
+String _mismatch(List<ControlDevice> devices, String wanted, DateTime now) {
+  final described = devices.map((d) => _described(d, now)).join('; ');
   return 'No paired phone has the Perch shell this project needs '
       '($wanted): $described. Install the matching shell once over adb '
       '(USB or adb wireless debugging): run `perch prepare`, then '
-      '`flutter run -d perch`. Then open Perch on the phone again.';
+      '`flutter run -d perch`. Then open Perch on the phone again. '
+      '$_reinstalled';
 }
 
 /// The `name:` of the project's pubspec, else the directory's name.
@@ -292,9 +476,12 @@ Future<int> _run(
   StringSink out,
   StringSink err,
   Future<void>? terminate,
-  Duration runTimeout,
-) async {
-  final rev = await client.sessionRev();
+  Duration runTimeout, {
+  required DateTime Function() clock,
+  required Duration freshness,
+}) async {
+  final session = await client.session();
+  final rev = session.rev;
   if (rev == 0) {
     err.writeln(
       'Nothing is published to perch serve yet: run `perch wifi install '
@@ -309,8 +496,33 @@ Future<int> _run(
   final watch = Stopwatch()..start();
   final relayed = <String, String>{};
 
+  // Only phones with the build the session is for: another app's (or
+  // another shell's) status says nothing about this run.
+  bool forThisSession(ControlDevice device) {
+    final kind = session.shellKind;
+    final key = session.shellKey;
+    if (kind == null || key == null) return true;
+    // Another project app with the same build (same native code) is not
+    // this run's, when both apps are known.
+    final app = session.appId;
+    if (app != null && device.appId != null && device.appId != app) {
+      return false;
+    }
+    final name = device.shellVersionName;
+    if (kind == kProjectShell) {
+      final id = parseProjectBuildId(name);
+      return id != null &&
+          id.fingerprint == key &&
+          (session.engineRev == null || id.engineRev12 == session.engineRev);
+    }
+    final id = parseShellBuildId(name);
+    return id != null &&
+        id.templateHash == key &&
+        (session.engineRev == null || id.engineRev12 == session.engineRev);
+  }
+
   while (!stopping) {
-    final devices = await client.devices();
+    final devices = (await client.devices()).where(forThisSession);
     ControlDevice? failed;
     for (final device in devices) {
       final status = device.status;
@@ -319,7 +531,8 @@ Future<int> _run(
       if (status.state == DeviceState.running && uri != null) {
         out.writeln('The Dart VM service is listening on $uri');
         if (terminate == null) return exitOk;
-        await terminate;
+        await _watchQuiet(client, forThisSession, out, stop, clock, freshness,
+            () => stopping);
         return exitOk;
       }
       if (status.state == DeviceState.error) failed ??= device;
@@ -328,14 +541,15 @@ Future<int> _run(
           message != null &&
           relayed[device.model] != message) {
         relayed[device.model] = message;
-        out.writeln('${device.model}: $message');
+        out.writeln('${sanitizeForTerminal(device.model)}: '
+            '${sanitizeForTerminal(message)}');
       }
     }
     if (failed != null) {
       final message = failed.status!.message;
       err.writeln(
-        '${failed.model} could not run rev $rev: '
-        '${message == null || message.isEmpty ? 'an error' : message}.',
+        '${sanitizeForTerminal(failed.model)} could not run rev $rev: '
+        '${message == null || message.isEmpty ? 'an error' : sanitizeForTerminal(message)}.',
       );
       return exitProblem;
     }
@@ -354,4 +568,48 @@ Future<int> _run(
   }
   // Stopped by the Flutter tool (or Ctrl-C) while waiting: a normal end.
   return exitOk;
+}
+
+/// While `flutter run` holds the session (until [stop]): when a phone of the
+/// session ([watched]) that runs it goes quiet for [freshness] (the app went
+/// to the background, the phone locked), says so once per lapse of that
+/// phone (by its id: two phones of one model are two), and once per run how
+/// to start again. A phone in touch never does.
+Future<void> _watchQuiet(
+  ControlClient client,
+  bool Function(ControlDevice device) watched,
+  StringSink out,
+  Future<void> stop,
+  DateTime Function() clock,
+  Duration freshness,
+  bool Function() stopping,
+) async {
+  final quiet = QuietPhoneWatch(freshness);
+  while (!stopping()) {
+    await Future.any(<Future<void>>[
+      Future<void>.delayed(_runPollInterval),
+      stop,
+    ]);
+    if (stopping()) return;
+    final List<ControlDevice> devices;
+    try {
+      devices = await client.devices();
+    } on ControlException {
+      continue; // perch serve went away for a moment: look again.
+    }
+    for (final device in devices.where(watched)) {
+      final status = device.status;
+      quiet
+          .check(
+            device.id.isEmpty ? device.model : device.id,
+            model: device.model,
+            running: status != null &&
+                status.state == DeviceState.running &&
+                status.vmServiceUri != null,
+            lastSeen: device.lastSeen,
+            now: clock(),
+          )
+          .forEach(out.writeln);
+    }
+  }
 }

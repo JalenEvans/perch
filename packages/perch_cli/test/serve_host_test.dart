@@ -296,7 +296,7 @@ void main() {
       final first = await ServeRig.start();
       final taken = first.server.port;
       final second = PerchServer(
-        PerchServeConfig(host: '127.0.0.1', port: taken),
+        PerchServeConfig(host: '127.0.0.1', port: taken, devicesFile: null),
       );
       await expectLater(
         second.start(),
@@ -317,7 +317,11 @@ void main() {
     test('a failed start leaves nothing open', () async {
       final first = await ServeRig.start();
       final second = PerchServer(
-        PerchServeConfig(host: '127.0.0.1', port: first.server.port),
+        PerchServeConfig(
+          host: '127.0.0.1',
+          port: first.server.port,
+          devicesFile: null,
+        ),
       );
       await expectLater(second.start(), throwsA(isA<ServeException>()));
       await second.close();

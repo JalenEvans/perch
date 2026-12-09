@@ -23,6 +23,14 @@ class Harness {
         return behavior(executable, arguments);
       };
 
+  /// A home of its own: `perch doctor` reads `~/.perch/serve.json`, setup
+  /// writes `~/.perch/projects.json`; never the user's real ones.
+  late final Directory home = () {
+    final dir = Directory.systemTemp.createTempSync('perch_cli_home_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    return dir;
+  }();
+
   Future<int> runCli(List<String> args) {
     return run(
       args,
@@ -30,6 +38,11 @@ class Harness {
       out: out,
       err: err,
       operatingSystem: operatingSystem,
+      environment: <String, String>{
+        ...Platform.environment, // home-ok: HOME replaced below
+        'HOME': home.path,
+        'USERPROFILE': home.path,
+      },
     );
   }
 }

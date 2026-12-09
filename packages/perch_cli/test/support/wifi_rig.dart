@@ -5,6 +5,7 @@ import 'package:perch_cli/perch_cli.dart';
 import 'package:perch_cli/src/protocol/protocol.dart';
 import 'package:test/test.dart';
 
+import 'project_rig.dart' show testWifiLoader;
 import 'serve_rig.dart';
 import 'shell_rig.dart'
     show
@@ -148,6 +149,7 @@ class WifiRig {
         projectDir: projectDirOverride ?? projectDir,
         clock: serve.clock.call,
         shellTemplate: shellTemplate,
+        loaderTemplate: testWifiLoader,
         terminate: terminate,
         wifiRunTimeout: wifiRunTimeout,
         wifiFreshness: wifiFreshness,

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:perch_cli/perch_cli.dart';
@@ -76,6 +77,40 @@ void main() {
     expect(line(text), isNotNull, reason: text);
     expect(line(text)!.substring(0, 4), 'PASS');
     expect(line(text), contains('SM-S936U'));
+  });
+
+  // The model is the phone's own text: shown without control or bidi
+  // characters (sanitizeForTerminal), whether it paired just now or sits in a
+  // hand-edited devices file.
+  final hostile = 'SM-\x1b[31mS936U${String.fromCharCode(0x202e)}\x07';
+  const clean = 'SM-?[31mS936U??';
+
+  test('a phone model with control characters is printed sanitized', () async {
+    final rig = await serving();
+    await rig.pair(model: hostile);
+    final (_, text) = await doctor(home);
+    expect(line(text), contains('paired: $clean'));
+    expect(text, isNot(contains('\x1b')));
+    expect(text, isNot(contains(String.fromCharCode(0x202e))));
+    expect(text, isNot(contains('\x07')));
+  });
+
+  test('so is one from a hand-edited devices file', () async {
+    final first = await serving();
+    await first.pair();
+    await first.server.close();
+    final file = File(first.devicesFile);
+    final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+    ((json['devices']! as List).single as Map<String, Object?>)['model'] =
+        hostile;
+    file.writeAsStringSync(jsonEncode(json));
+    await ServeRig.start(
+      stateFile: '$home/.perch/serve.json',
+      devicesFile: first.devicesFile,
+    );
+    final (_, text) = await doctor(home);
+    expect(line(text), contains('paired: $clean'));
+    expect(text, isNot(contains('\x1b')));
   });
 
   test('several phones are all named', () async {
