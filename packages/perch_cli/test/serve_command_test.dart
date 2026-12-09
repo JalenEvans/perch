@@ -905,6 +905,24 @@ void main() {
     });
   });
 
+  group('the devices file comes from the injected environment', () {
+    test('perch serve writes <HOME>/.perch/serve-devices.json only', () async {
+      final cli = ServeCli.create();
+      await cli.serve();
+      await cli.pair();
+      await cli.finish();
+      final files = Directory(cli.tmp.path)
+          .listSync(recursive: true)
+          .whereType<File>()
+          .map((f) =>
+              f.path.replaceAll(r'\', '/').substring(cli.tmp.path.length))
+          .toList();
+      expect(files, contains('/home/.perch/serve-devices.json'));
+      expect(files.where((f) => f.contains('serve-devices')),
+          <String>['/home/.perch/serve-devices.json']);
+    });
+  });
+
   group('stopping perch serve (Ctrl-C)', () {
     test('saves when the phone was last seen', () async {
       final cli = ServeCli.create();

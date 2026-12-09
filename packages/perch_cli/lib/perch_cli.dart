@@ -171,7 +171,8 @@ const Duration _defaultServeStatusInterval = Duration(seconds: 1);
 /// `shell build`, and `android install` when the installed shell doesn't
 /// match the project's SDK, run `flutter create`/`flutter build` through
 /// [buildRunner] (default: [Process.run]). They read `FLUTTER_ROOT` and the
-/// home directory from [environment] (default: [Platform.environment]), cache
+/// home directory from [environment] (default: empty; bin/perch.dart passes
+/// the process environment), cache
 /// shells under [cacheRoot] (default: `<home>/.perch/shells`) and overlay
 /// [shellTemplate] (default: the template embedded in perch). A build holds
 /// `<cacheRoot>/.lock`, refreshing its heartbeat every
@@ -231,7 +232,7 @@ Future<int> run(
   Duration? pidPollInterval,
   Duration? pidTimeout,
   BuildRunner? buildRunner,
-  Map<String, String>? environment,
+  Map<String, String> environment = const <String, String>{},
   String? cacheRoot,
   Map<String, String>? shellTemplate,
   DateTime Function()? clock,
@@ -278,7 +279,9 @@ Future<int> run(
     ..addCommand('wifi', wifiParser);
   final usage = _usage(parser);
 
-  final env = environment ?? Platform.environment;
+  // The caller's environment (bin/perch.dart passes the process's); the
+  // library never reads the process environment itself.
+  final env = environment;
   final exists = fileExists ?? _fileExists;
   final reader = readFile ?? _readFile;
 

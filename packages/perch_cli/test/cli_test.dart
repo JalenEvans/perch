@@ -39,7 +39,7 @@ class Harness {
       err: err,
       operatingSystem: operatingSystem,
       environment: <String, String>{
-        ...Platform.environment,
+        ...Platform.environment, // home-ok: HOME replaced below
         'HOME': home.path,
         'USERPROFILE': home.path,
       },

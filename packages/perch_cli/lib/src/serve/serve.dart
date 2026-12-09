@@ -53,7 +53,7 @@ class PerchServeConfig {
     this.controlPort = 0,
     this.serverName = 'perch',
     this.stateFile,
-    String? devicesFile = _defaultDevicesFile,
+    this.devicesFile,
     this.pairingTtl = const Duration(minutes: 10),
     this.pairReplayWindow = const Duration(minutes: 5),
     this.maxPairingAttempts = 5,
@@ -64,35 +64,17 @@ class PerchServeConfig {
     DateTime Function()? clock,
     Random? random,
     void Function(String line)? log,
-  })  : devicesFile = identical(devicesFile, _defaultDevicesFile)
-            ? _homeDevicesFile()
-            : devicesFile,
-        clock = clock ?? DateTime.now,
+  })  : clock = clock ?? DateTime.now,
         random = random ?? Random.secure(),
         log = log ?? _noLog;
 
   static void _noLog(String line) {}
 
-  // Stands for "not given" (null means: keep no file).
-  static const String _defaultDevicesFile = '\u0000default';
-
-  /// `serveDevicesPath` of this machine; null without a home (the devices
-  /// then live in memory only).
-  static String? _homeDevicesFile() {
-    try {
-      return serveDevicesPath(
-        environment: Platform.environment,
-        operatingSystem: Platform.operatingSystem,
-      );
-    } on ServeException {
-      return null;
-    }
-  }
-
   /// Where the paired devices are kept (`serve-devices.json`: their info and
   /// the SHA-256 of their tokens, never a token), so a restarted server still
-  /// knows them; null: kept in memory only. Default: `serveDevicesPath` of
-  /// this machine.
+  /// knows them; null (the default): kept in memory only. `perch serve`
+  /// passes `serveDevicesPath` of the user's home; nothing here reads the
+  /// process environment.
   final String? devicesFile;
 
   /// The address devices reach.

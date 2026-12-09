@@ -315,14 +315,29 @@ void main() {
   });
 
   group('the default', () {
-    test('devicesFile is ~/.perch/serve-devices.json', () {
-      final home =
-          Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'];
-      if (home == null) return;
-      final config = PerchServeConfig(host: '127.0.0.1'); // home-ok: no I/O
-      expect(config.devicesFile, isNotNull);
-      expect(config.devicesFile!.replaceAll(r'\', '/'),
-          endsWith('.perch/serve-devices.json'));
+    test('a bare config keeps no file: nothing is persisted', () async {
+      final config = PerchServeConfig(host: '127.0.0.1', port: 0); // home-ok
+      expect(config.devicesFile, isNull);
+      // Never start a server that would write to the real home: only when
+      // the default is already "no file" does this go on to pair a phone.
+      if (config.devicesFile != null) return;
+      final home = Directory.systemTemp.createTempSync('perch_bare_');
+      addTearDown(() => home.deleteSync(recursive: true));
+      final server = PerchServer(config);
+      await server.start();
+      addTearDown(server.close);
+      await sendHttp(
+        'POST',
+        Uri.parse('http://127.0.0.1:${server.port}/v1/pair'),
+        json: PairRequest(
+          code: server.currentPairingCode,
+          attemptId: 'bare-attempt-0123456789',
+          device: const DeviceInfo(
+              model: 'm', androidSdk: 36, shellVersionName: 'v'),
+        ).toJson(),
+      );
+      expect(server.pairedDevices, hasLength(1));
+      expect(home.listSync(), isEmpty);
     });
 
     test('an explicit file wins', () {

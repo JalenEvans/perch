@@ -147,6 +147,42 @@ void main() {
         reason: 'run() without `environment:` reads the real HOME');
   });
 
+  test('no test reads the process environment outside test/support', () {
+    final problems = <String>[];
+    for (final file in Directory('test').listSync(recursive: true)) {
+      if (file is! File || !file.path.endsWith('.dart')) continue;
+      final path = file.path.replaceAll(r'\\', '/');
+      if (path.contains('test/support/') ||
+          path.endsWith('home_isolation_test.dart')) {
+        continue;
+      }
+      final lines = file.readAsStringSync().split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].contains('Platform.environment') &&
+            !lines[i].contains(marker)) {
+          problems.add('$path:${i + 1}');
+        }
+      }
+    }
+    expect(problems, isEmpty,
+        reason: 'pass an explicit environment; or mark with `// home-ok`');
+  });
+
+  test('lib reads the process environment nowhere (only bin/perch.dart)', () {
+    final problems = <String>[];
+    for (final file in Directory('lib').listSync(recursive: true)) {
+      if (file is! File || !file.path.endsWith('.dart')) continue;
+      final lines = withoutComments(file.readAsStringSync()).split('\n');
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].contains('Platform.environment')) {
+          problems.add('${file.path}:${i + 1}');
+        }
+      }
+    }
+    expect(problems, isEmpty,
+        reason: 'inject the environment from bin/perch.dart');
+  });
+
   test('the serve rig keeps its devices file under its temp directory', () {
     final source = File('test/support/serve_rig.dart').readAsStringSync();
     expect(source, contains('StateError('),

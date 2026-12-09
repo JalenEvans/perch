@@ -59,7 +59,7 @@ class Rig {
       err: err,
       operatingSystem: 'macos',
       environment: <String, String>{
-        ...Platform.environment,
+        ...Platform.environment, // home-ok: HOME replaced below
         'HOME': home.path,
         'USERPROFILE': home.path,
       },
